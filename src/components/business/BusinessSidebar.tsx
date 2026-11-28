@@ -236,12 +236,12 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
   return (
     <Sidebar collapsible="icon" collapsedWidth="4.5rem" className="border-r border-primary/20 h-screen sticky top-0 transition-all duration-700 ease-[cubic-bezier(0.4,0,0.2,1)]">
       <SidebarContent className="bg-card/30 backdrop-blur-sm border-r border-primary/20 min-h-0 overflow-hidden flex flex-col transition-all duration-700 ease-[cubic-bezier(0.4,0,0.2,1)]">
-        <div className="relative p-4 border-b border-primary/20 flex flex-col items-center justify-center min-h-[100px] shrink-0">
-          <div className="absolute right-2 top-2 z-20">
+        <div className="relative p-4 border-b border-primary/20 flex flex-col items-center justify-center min-h-[116px] min-[649px]:min-h-[100px] shrink-0">
+          <div className="absolute right-2 top-auto bottom-2 min-[649px]:top-2 min-[649px]:bottom-auto z-20">
             <SidebarTrigger className="h-7 w-7 text-foreground hover:bg-primary/10" />
           </div>
           {state !== "collapsed" ? (
-            <div className="w-full transition-all duration-500 opacity-100 scale-100">
+            <div className="w-full pr-9 transition-all duration-500 opacity-100 scale-100">
               <BookingLogo showText={false} className="mb-2" />
               <h2 className="font-semibold text-gradient truncate">{companyName}</h2>
               <p className="text-sm text-muted-foreground capitalize">{effectiveUserRole}</p>
