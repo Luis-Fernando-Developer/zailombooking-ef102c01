@@ -112,7 +112,7 @@ export function BusinessLayout({
             </div>
           </header>
         ) : (
-          <div className="absolute top-4 left-4 z-50">
+          <div className="absolute top-4 left-4 z-50 md:hidden">
             <SidebarTrigger className="text-foreground hover:bg-primary/10 bg-card/80 backdrop-blur-md border border-primary/20 rounded-md p-2" />
           </div>
         )}
