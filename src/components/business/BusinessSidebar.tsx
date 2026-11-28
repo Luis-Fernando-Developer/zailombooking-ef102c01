@@ -235,9 +235,9 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
 
   return (
     <Sidebar collapsible="icon" collapsedWidth="4.5rem" className="border-r border-primary/20 h-screen sticky top-0 transition-all duration-700 ease-[cubic-bezier(0.4,0,0.2,1)]">
-      <SidebarContent className="bg-card/30 backdrop-blur-sm border-r border-primary/20 min-h-0 overflow-hidden flex flex-col transition-all duration-700 ease-[cubic-bezier(0.4,0,0.2,1)]">
+      <SidebarContent className="bg-card/30 backdrop-blur-sm border-r border-primary/20 min-h-0 overflow-hidden flex h-14 max-[648px]:h-auto max-[648px]:min-h-14 flex-col transition-all duration-700 ease-[cubic-bezier(0.4,0,0.2,1)]">
         <div className="relative p-4 border-b border-primary/20 flex flex-col items-center justify-center shrink-0">
-          <div className="absolute right-2 top-auto bottom-2 min-[649px]:top-2 min-[649px]:bottom-auto z-20">
+          <div className="absolute right-2 bottom-2 min-[649px]:top-2 min-[649px]:bottom-auto z-20">
             <SidebarTrigger className="h-7 w-7 text-foreground hover:bg-primary/10" />
           </div>
           {state !== "collapsed" ? (
