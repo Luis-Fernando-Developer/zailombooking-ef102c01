@@ -59,6 +59,7 @@ export function PaymentSettings({
     accepted_methods: { pix: true, credit_card: true, debit_card: true, boleto: false },
     own_gateway_provider: "asaas" as Provider,
     payout_flow: "via_company" as "via_company" | "direct_to_autonomous",
+    autonomous_share_pct: 95,
   });
 
   useEffect(() => { load(); }, [companyId]);
@@ -76,6 +77,7 @@ export function PaymentSettings({
         accepted_methods: data.accepted_methods || { pix: true, credit_card: true, debit_card: true, boleto: false },
         own_gateway_provider: (data.own_gateway_provider as Provider) || "asaas",
         payout_flow: data.payout_flow || "via_company",
+        autonomous_share_pct: data.autonomous_share_pct ?? 95,
       });
       setHasStoredKey(!!data.own_gateway_api_key_encrypted);
     }
@@ -86,12 +88,17 @@ export function PaymentSettings({
     if (!canManage) return;
     setSaving(true);
     try {
+      // Percentual do autônomo: 0–100, com 2 casas. É o mesmo campo que o
+      // motor de repasse (process-autonomous-payout) e o Dashboard usam —
+      // antes ele ficava travado nos 95% padrão sem nenhuma tela para editar.
+      const sharePct = Math.min(100, Math.max(0, Number(settings.autonomous_share_pct ?? 95) || 0));
       const payload: any = {
         company_id: companyId,
         payment_mode: settings.payment_mode,
         accepted_methods: settings.accepted_methods,
         own_gateway_provider: settings.own_gateway_provider,
         payout_flow: settings.payout_flow,
+        autonomous_share_pct: Math.round(sharePct * 100) / 100,
       };
       if (apiKeyInput.trim()) payload.own_gateway_api_key_encrypted = apiKeyInput.trim().replace(/[\r\n\t]/g, "");
       const { error } = await (supabase as any).from("company_payment_settings").upsert(payload, { onConflict: "company_id" });
@@ -194,6 +201,26 @@ export function PaymentSettings({
 
       {showPayoutFlow && (
         <div className="space-y-3">
+          <div>
+            <label className="text-sm font-medium">Percentual do autônomo (%)</label>
+            <div className="flex items-center gap-2 mt-1">
+              <Input
+                type="number"
+                min={0}
+                max={100}
+                step={0.5}
+                value={settings.autonomous_share_pct ?? 95}
+                disabled={!canManage}
+                onChange={(e) => setSettings({ ...settings, autonomous_share_pct: e.target.value })}
+                className="w-28"
+              />
+              <p className="text-xs text-muted-foreground">
+                Do valor do serviço, {Number(settings.autonomous_share_pct ?? 95) || 0}% vai para o
+                autônomo e {100 - (Number(settings.autonomous_share_pct ?? 95) || 0)}% fica com a
+                empresa. É o percentual usado pelo motor de repasse e pelo Dashboard.
+              </p>
+            </div>
+          </div>
           {[
             { v: "via_company", title: "Empresa recebe e repassa", desc: "Cliente paga na conta da empresa. A empresa transfere o % combinado para o autônomo." },
             { v: "direct_to_autonomous", title: "Autônomo recebe e repassa", desc: "Cliente paga direto na conta do autônomo. O autônomo transfere o % combinado para a empresa." },

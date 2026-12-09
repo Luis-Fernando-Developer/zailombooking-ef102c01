@@ -73,6 +73,7 @@ export function AutonomousPayoutSettings({ employeeId, companyId }: Props) {
     is_active: false,
   });
   const [resolvedFlow, setResolvedFlow] = useState<"via_company" | "direct_to_autonomous">("via_company");
+  const [companySharePct, setCompanySharePct] = useState<number | null>(null);
 
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [employeeId]);
 
@@ -83,8 +84,11 @@ export function AutonomousPayoutSettings({ employeeId, companyId }: Props) {
         .select("*").eq("employee_id", employeeId).maybeSingle(),
       (supabase as any).from("employees")
         .select("payout_flow_override").eq("id", employeeId).maybeSingle(),
-      (supabase as any).from("company_payment_settings")
-        .select("payout_flow").eq("company_id", companyId).maybeSingle(),
+      (supabase as any)
+        .from("company_payment_settings")
+        .select("payout_flow, autonomous_share_pct")
+        .eq("company_id", companyId)
+        .maybeSingle(),
     ]);
     if (data) {
       setSettings({
@@ -99,6 +103,10 @@ export function AutonomousPayoutSettings({ employeeId, companyId }: Props) {
     setResolvedFlow(
       (emp?.payout_flow_override as any) || (comp?.payout_flow as any) || "via_company"
     );
+    // Percentual do acordo, definido pela empresa. Somente leitura aqui:
+    // o autônomo vê quanto recebe por serviço, mas só a empresa altera
+    // (PaymentSettings). É o mesmo campo usado pelo motor de repasse.
+    setCompanySharePct(comp?.autonomous_share_pct ?? 95);
     setLoading(false);
   }
 
@@ -200,6 +208,12 @@ export function AutonomousPayoutSettings({ employeeId, companyId }: Props) {
             </p>
             <p className="text-[11px] text-muted-foreground mt-1">
               Apenas a empresa pode alterar esse fluxo.
+            </p>
+            <p className="text-[11px] text-muted-foreground mt-1">
+              Seu percentual conforme o acordo da empresa: {companySharePct ?? 95}% do valor do serviço
+              {resolvedFlow === "direct_to_autonomous"
+                ? ` — você repassa ${100 - (companySharePct ?? 95)}% para a empresa.`
+                : " — o restante fica com a empresa."}
             </p>
           </div>
           <div>
