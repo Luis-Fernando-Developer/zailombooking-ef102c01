@@ -2,8 +2,11 @@
 -- 2268: CARTEIRA / LEDGER (item 5 do GPT, com a modelagem do item 1)
 -- Deploy manual via Supabase SQL editor (NÃO aplicar pelo app; ver
 -- ~/workspace/relatorio-carteira-booking-2026-12-09.md, seção "Como aplicar").
--- Requer Postgres 15+ (NULLS NOT DISTINCT e security_invoker em views;
--- o Supabase atual é PG15).
+-- Requer Postgres 15+ (o Supabase atual é PG17).
+-- OBS: o SQL Editor / API do Supabase rejeita "NULLS NOT DISTINCT" e a
+-- opção "security_invoker" de view (erro 42601), então esta migration usa
+-- um sentinela UUID para o employee_id NULL no índice único e embute o
+-- filtro de acesso na view wallet_balances (mesma regra do RLS).
 --
 -- O QUE ESTA MIGRATION CRIA
 --   wallets                 - uma carteira por empresa + uma por autônomo
@@ -56,10 +59,11 @@ CREATE TABLE IF NOT EXISTS public.wallets (
   )
 );
 
--- Uma carteira por empresa e uma por autônomo (NULLS NOT DISTINCT trata o
--- employee_id NULL da carteira da empresa como valor comparável).
+-- Uma carteira por empresa e uma por autônomo. O employee_id NULL da
+-- carteira da empresa vira um UUID sentinela no índice, para o índice
+-- único tratar NULL como valor comparável.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_wallets_owner_unique
-  ON public.wallets (company_id, owner_type, employee_id NULLS NOT DISTINCT);
+  ON public.wallets (company_id, owner_type, COALESCE(employee_id, '00000000-0000-0000-0000-000000000000'::uuid));
 CREATE INDEX IF NOT EXISTS idx_wallets_company ON public.wallets (company_id);
 CREATE INDEX IF NOT EXISTS idx_wallets_employee ON public.wallets (employee_id)
   WHERE employee_id IS NOT NULL;
@@ -160,10 +164,13 @@ GRANT ALL ON public.wallet_zailom_fee_rules TO service_role;
 ALTER TABLE public.wallet_zailom_fee_rules ENABLE ROW LEVEL SECURITY;
 
 -- ---------------------------------------------------------------------
--- 5) View de saldos por categoria (derivada do ledger, nunca escrita)
+-- 5) View de saldos por categoria (derivada do ledger, nunca escrita).
+--    O filtro de acesso está embutido na view (mesma regra do RLS):
+--    quem tem finance.view/finance.manage na empresa, ou o próprio
+--    autônomo dono da carteira. Assim a view é segura mesmo sem a opção
+--    security_invoker, que o SQL Editor não aceita.
 -- ---------------------------------------------------------------------
-CREATE OR REPLACE VIEW public.wallet_balances
-WITH (security_invoker = true) AS
+CREATE OR REPLACE VIEW public.wallet_balances AS
 SELECT
   w.id AS wallet_id,
   w.company_id,
@@ -176,6 +183,10 @@ SELECT
   COALESCE(SUM(CASE WHEN e.category = 'in_transit' THEN CASE WHEN e.direction = 'in' THEN e.amount ELSE -e.amount END ELSE 0 END), 0) AS in_transit
 FROM public.wallets w
 LEFT JOIN public.wallet_ledger_entries e ON e.wallet_id = w.id
+WHERE public.user_has_company_permission(w.company_id, 'finance.view')
+   OR public.user_has_company_permission(w.company_id, 'finance.manage')
+   OR EXISTS (SELECT 1 FROM public.employees emp
+              WHERE emp.id = w.employee_id AND emp.user_id = auth.uid())
 GROUP BY w.id, w.company_id, w.owner_type, w.employee_id;
 
 GRANT SELECT ON public.wallet_balances TO authenticated;
@@ -303,7 +314,7 @@ BEGIN
   -- Carteira da empresa (cria se não existir).
   INSERT INTO public.wallets (company_id, owner_type, employee_id)
   VALUES (p_company_id, 'company', NULL)
-  ON CONFLICT (company_id, owner_type, employee_id NULLS NOT DISTINCT) DO NOTHING
+  ON CONFLICT (company_id, owner_type, COALESCE(employee_id, '00000000-0000-0000-0000-000000000000'::uuid)) DO NOTHING
   RETURNING id INTO v_company_wallet;
   IF v_company_wallet IS NULL THEN
     SELECT id INTO v_company_wallet FROM public.wallets
@@ -317,7 +328,7 @@ BEGIN
   LOOP
     INSERT INTO public.wallets (company_id, owner_type, employee_id)
     VALUES (p_company_id, 'autonomous', r.id)
-    ON CONFLICT (company_id, owner_type, employee_id NULLS NOT DISTINCT) DO NOTHING;
+    ON CONFLICT (company_id, owner_type, COALESCE(employee_id, '00000000-0000-0000-0000-000000000000'::uuid)) DO NOTHING;
   END LOOP;
 
   -- (a/b/c) Pagamentos de agendamentos.
