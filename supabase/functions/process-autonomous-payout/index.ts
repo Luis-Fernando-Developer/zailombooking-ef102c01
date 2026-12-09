@@ -4,7 +4,24 @@
 //
 // Entrada: { booking_id: string }
 // Lê: bookings, booking_payments, company_payment_settings, employee_payment_settings
-// Escreve: autonomous_payouts (linha por execução)
+// Escreve: autonomous_payouts (uma linha por agendamento — ver idempotência abaixo)
+//
+// Idempotência (crítico em código financeiro): antes de inserir, a função
+// verifica se já existe repasse para o booking_id. Se existir, nenhum novo
+// registro é criado e nenhuma transferência é repetida. Uma constraint única
+// parcial em autonomous_payouts(booking_id) (migration 2267) protege contra
+// a condição de corrida entre duas invocações simultâneas: se o INSERT
+// falhar com violação de unicidade, a linha existente é lida e devolvida.
+//
+// Execução de repasse agendado: process-scheduled-payouts (executor do cron)
+// re-invoca esta função para repasses pending com scheduled_for vencido. Nesse
+// caso, se a linha existente estiver vencida, a função EXECUTA a transferência
+// da linha existente em vez de criar outra — nunca cria uma segunda linha.
+//
+// Quem dispara esta função:
+//  - booking-payment-status e asaas-webhook, logo após confirmarem o pagamento
+//    (somente na transição para confirmado), via _shared/trigger-payout.ts;
+//  - process-scheduled-payouts, para repasses agendados vencidos.
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
@@ -156,25 +173,83 @@ serve(async (req) => {
       ? !!company.own_gateway_api_key_encrypted
       : !!(employee?.is_active && employee?.api_key_encrypted)
 
-    // 3) Registro inicial
-    const { data: payoutRow, error: insErr } = await supa
+    // 3) Idempotência: um agendamento só tem UM repasse. Se já existir uma
+    // linha para este booking_id, nunca criar outra nem repetir transferência.
+    const { data: existingPayout } = await supa
       .from('autonomous_payouts')
-      .insert({
-        company_id: booking.company_id,
-        employee_id: booking.employee_id,
-        booking_id: booking.id,
-        amount_total: total,
-        amount_to_employee: amountEmp,
-        amount_to_company: amountCo,
-        company_provider: company.own_gateway_provider,
-        employee_provider: employee?.provider || null,
-        payout_flow: payoutFlow,
-        mode: !senderHasKey ? 'pending' : (sameGateway ? 'native_split' : 'cross_gateway'),
-        status: 'pending',
-        scheduled_for: scheduledFor,
-      })
-      .select().single()
-    if (insErr) return ok({ error: insErr.message }, 500)
+      .select('*')
+      .eq('booking_id', booking.id)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle()
+
+    if (existingPayout) {
+      const existingStatus = String(existingPayout.status ?? '')
+      // Já pago ou em processamento: nada a fazer.
+      if (existingStatus === 'paid' || existingStatus === 'processing') {
+        return ok({ payout: existingPayout, message: 'Repasse já registrado para este agendamento (idempotente)' })
+      }
+      // Falha anterior: não repetir a transferência automaticamente. O repasse
+      // fica visível como 'failed' para análise manual (futura tela de repasses).
+      if (existingStatus === 'failed') {
+        return ok({ payout: existingPayout, error: 'Repasse anterior falhou; aguardando análise manual' })
+      }
+      // Pendente: só há algo a executar se foi agendado e o prazo venceu.
+      // - sem scheduled_for (per_service): pendente = remetente sem credencial;
+      //   nada a executar até a credencial existir.
+      // - scheduled_for no futuro: ainda aguardando o prazo.
+      // - scheduled_for vencido: cai no fluxo de execução abaixo, usando a
+      //   linha existente (executor de repasses agendados).
+      if (existingStatus === 'pending') {
+        const scheduledFor = existingPayout.scheduled_for ? new Date(existingPayout.scheduled_for) : null
+        if (!scheduledFor || scheduledFor.getTime() > Date.now()) {
+          return ok({ payout: existingPayout, message: scheduledFor ? `Agendado para ${existingPayout.scheduled_for} (job processa)` : 'Repasse pendente (remetente sem gateway configurado)' })
+        }
+      } else {
+        // refunded/reversed: histórico encerrado, não recriar.
+        return ok({ payout: existingPayout, message: 'Repasse já encerrado para este agendamento' })
+      }
+    }
+
+    const executingDuePayout = !!existingPayout // pending + scheduled_for vencido
+    let payoutRow: any = existingPayout ?? null
+
+    // 3b) Registro inicial (só quando ainda não existe repasse p/ o booking)
+    if (!executingDuePayout) {
+      const { data: inserted, error: insErr } = await supa
+        .from('autonomous_payouts')
+        .insert({
+          company_id: booking.company_id,
+          employee_id: booking.employee_id,
+          booking_id: booking.id,
+          amount_total: total,
+          amount_to_employee: amountEmp,
+          amount_to_company: amountCo,
+          company_provider: company.own_gateway_provider,
+          employee_provider: employee?.provider || null,
+          payout_flow: payoutFlow,
+          mode: !senderHasKey ? 'pending' : (sameGateway ? 'native_split' : 'cross_gateway'),
+          status: 'pending',
+          scheduled_for: scheduledFor,
+        })
+        .select().single()
+      if (insErr) {
+        // Condição de corrida: outra invocação inseriu primeiro. A constraint
+        // única de 2267 rejeita o segundo INSERT; devolve a linha existente.
+        if ((insErr as any)?.code === '23505') {
+          const { data: raced } = await supa
+            .from('autonomous_payouts')
+            .select('*')
+            .eq('booking_id', booking.id)
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .maybeSingle()
+          if (raced) return ok({ payout: raced, message: 'Repasse já registrado para este agendamento (idempotente)' })
+        }
+        return ok({ error: insErr.message }, 500)
+      }
+      payoutRow = inserted
+    }
 
     // 4) Sem credenciais do remetente -> pending manual
     if (!senderHasKey) {
@@ -183,14 +258,33 @@ serve(async (req) => {
         : 'Autônomo sem gateway configurado — repasse pendente'
       return ok({ payout: payoutRow, message: msg })
     }
-    if (scheduledFor) {
+    // Repasse novo e agendado para o futuro: o executor (cron) processa quando vencer.
+    // Repasse vencido (executingDuePayout): NÃO retorna aqui — cai na execução abaixo.
+    if (scheduledFor && !executingDuePayout) {
       return ok({ payout: payoutRow, message: `Agendado para ${scheduledFor} (job processa)` })
+    }
+
+    // Reserva atômica da execução de repasse vencido: marca 'processing' só se
+    // a linha ainda estiver 'pending'. Se outra execução já reservou, o update
+    // não devolve linha e esta invocação desiste sem transferir duas vezes.
+    if (executingDuePayout) {
+      const { data: claimed } = await supa
+        .from('autonomous_payouts')
+        .update({ status: 'processing' })
+        .eq('id', payoutRow.id)
+        .eq('status', 'pending')
+        .select().single()
+      if (!claimed) {
+        const { data: current } = await supa.from('autonomous_payouts').select('*').eq('id', payoutRow.id).maybeSingle()
+        return ok({ payout: current ?? payoutRow, message: 'Repasse já em execução por outra invocação' })
+      }
+      payoutRow = claimed
     }
 
     // 5) Cenário A: mesmo gateway -> split nativo já configurado na cobrança
     if (sameGateway) {
       await supa.from('autonomous_payouts').update({
-        status: 'paid', paid_at: new Date().toISOString(),
+        status: 'paid', paid_at: new Date().toISOString(), mode: 'native_split',
       }).eq('id', payoutRow.id)
       return ok({ payout: payoutRow, mode: 'native_split', flow: payoutFlow })
     }
@@ -212,7 +306,7 @@ serve(async (req) => {
     try {
       const externalId = await runTransfer(senderProvider, senderKey, transferAmount, destinationPix)
       await supa.from('autonomous_payouts').update({
-        status: 'paid', external_payout_id: externalId, paid_at: new Date().toISOString(),
+        status: 'paid', external_payout_id: externalId, paid_at: new Date().toISOString(), mode: 'cross_gateway',
       }).eq('id', payoutRow.id)
       return ok({ payout: { ...payoutRow, external_payout_id: externalId }, mode: 'cross_gateway', flow: payoutFlow })
     } catch (e: any) {

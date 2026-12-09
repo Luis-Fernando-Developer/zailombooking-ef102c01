@@ -2,6 +2,7 @@
 // Roda no Supabase externo do projeto — nenhuma dependência de infra Lovable.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { triggerAutonomousPayout } from "../_shared/trigger-payout.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -188,6 +189,7 @@ serve(async (req) => {
     // Antes os erros dos UPDATEs eram ignorados, permitindo que o frontend
     // chamasse confirm_online_booking_payment enquanto booking_payments ainda
     // estava como pending.
+    let payout: any = null;
     if (paid) {
       if (paymentRow?.id) {
         const { error: paymentUpdateError } = await supabase
@@ -238,6 +240,22 @@ serve(async (req) => {
           });
         }
       }
+
+      // Confirmação persistida nesta chamada: dispara o motor de repasse.
+      // Best-effort e idempotente (trava por booking_id em
+      // process-autonomous-payout): se o disparo falhar, a confirmação do
+      // pagamento NÃO falha — o erro só é registrado e devolvido no campo
+      // payout. Não disparar no early-return de local.is_paid: pagamentos
+      // confirmados antes deste recurso não ganham repasse automático
+      // (backfill de legados precisa de decisão consciente, não de polling).
+      if (booking_id) {
+        payout = await triggerAutonomousPayout(
+          Deno.env.get("SUPABASE_URL") ?? "",
+          serviceRoleKey,
+          booking_id,
+          "BOOKING_STATUS",
+        );
+      }
     }
 
     return json({
@@ -247,6 +265,7 @@ serve(async (req) => {
       transaction_status: remoteStatus || local.transaction_status,
       booking_status: local.booking_status,
       payment_status: paid ? "confirmed" : local.payment_status,
+      ...(payout ? { payout } : {}),
     });
   } catch (error: any) {
     console.error("[BOOKING_STATUS] Error:", error?.message);
