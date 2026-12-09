@@ -38,6 +38,8 @@ import OrganizationalStructure from "./pages/business/OrganizationalStructure";
 import BusinessClients from "./pages/business/Clients";
 import BusinessReports from "./pages/business/Reports";
 import BusinessFinance from "./pages/business/Finance";
+import BusinessCompanyWallet from "./pages/business/CompanyWallet";
+import BusinessAutonomousWallet from "./pages/business/AutonomousWallet";
 import BusinessSettings from "./pages/business/Settings";
 import BillingManagement from "./pages/business/BillingManagement";
 import BusinessProfile from "./pages/business/Profile";
@@ -113,6 +115,8 @@ const App = () => (
             <Route path="/:slug/admin/clientes" element={<RequireBusinessAuth><BusinessClients /></RequireBusinessAuth>} />
             <Route path="/:slug/admin/relatorios" element={<RequireBusinessAuth><BusinessReports /></RequireBusinessAuth>} />
             <Route path="/:slug/admin/financeiro" element={<RequireBusinessAuth><BusinessFinance /></RequireBusinessAuth>} />
+            <Route path="/:slug/admin/carteira" element={<RequireBusinessAuth><BusinessCompanyWallet /></RequireBusinessAuth>} />
+            <Route path="/:slug/admin/minha-carteira" element={<RequireBusinessAuth><BusinessAutonomousWallet /></RequireBusinessAuth>} />
             <Route path="/:slug/admin/realocacao" element={<RequireBusinessAuth><RequireRole allow={['owner','manager','supervisor']}><BusinessRealocacao /></RequireRole></RequireBusinessAuth>} />
             <Route path="/:slug/admin/servicos" element={<RequireBusinessAuth><BusinessServices /></RequireBusinessAuth>} />
             <Route path="/:slug/admin/cupons" element={<RequireBusinessAuth><BusinessCoupons /></RequireBusinessAuth>} />

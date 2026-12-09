@@ -97,6 +97,8 @@ const menuItems: MenuItem[] = [
   },
   { title: "Relatórios", url: "/admin/relatorios", icon: BarChart3, permission: "reports.view_basic" },
   { title: "Financeiro", url: "/admin/financeiro", icon: Wallet, permission: "finance.view" },
+  { title: "Carteira", url: "/admin/carteira", icon: Wallet, permission: "finance.view" },
+  { title: "Minha Carteira", url: "/admin/minha-carteira", icon: Wallet, permission: "wallet.own" },
   { title: "Configurações", url: "/admin/configuracoes", icon: Settings, permission: "settings.view" },
 ];
 
@@ -132,6 +134,29 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
 
   const sidebarUser = currentUser !== undefined ? currentUser : resolvedUser;
   const { hasPermission, permissionCodes, loading: permissionsLoading, userRole: permissionUserRole } = usePermissions(companyId, sidebarUser);
+
+  // "Minha Carteira" só aparece para quem é autônomo nesta empresa — não é
+  // uma permissão finance.*, porque o autônomo vê só a própria carteira.
+  const [isAutonomous, setIsAutonomous] = useState(false);
+  useEffect(() => {
+    if (!companyId || !sidebarUser?.id) {
+      setIsAutonomous(false);
+      return;
+    }
+    let cancelled = false;
+    supabase
+      .from("employees")
+      .select("employee_type")
+      .eq("company_id", companyId)
+      .eq("user_id", sidebarUser.id)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (!cancelled) setIsAutonomous((data as any)?.employee_type === "autonomo");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [companyId, sidebarUser?.id]);
 
   const effectiveUserRole =
     userRole === 'owner' || userRole === 'admin'
@@ -181,6 +206,7 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
 
   const canAccessPermission = (permission?: PermissionCode) => {
     if (!permission) return false;
+    if (permission === 'wallet.own') return isAutonomous;
     if (effectiveUserRole === 'owner' || permissionCodes.has('*')) return true;
 
     // Configurações e Cupons ficam visíveis se o colaborador tiver alguma

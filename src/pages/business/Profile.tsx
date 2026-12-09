@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { useParams } from "react-router-dom";
+import { useParams, Link } from "react-router-dom";
 import { BusinessLayout } from "@/components/business/BusinessLayout";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -9,7 +9,7 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Save, User, Camera, Briefcase, Loader2 } from "lucide-react";
+import { Save, User, Camera, Briefcase, Loader2, Wallet } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 import { AutonomousPayoutSettings } from "@/components/business/AutonomousPayoutSettings";
@@ -34,6 +34,7 @@ interface Employee {
   email: string;
   phone?: string;
   role: string;
+  employee_type?: string;
   avatar_url?: string;
   created_at: string;
   is_active: boolean;
@@ -494,6 +495,26 @@ export default function BusinessProfile() {
           {/* Conta de recebimento — visível para autônomos (qualquer role != owner) ou owner com profissional ativo */}
           {(employee.role !== 'owner' || profileData.is_active) && (
             <AutonomousPayoutSettings employeeId={employee.id} companyId={employee.company.id} />
+          )}
+
+          {/* Atalho para a carteira do autônomo */}
+          {employee.employee_type === 'autonomo' && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <Wallet className="w-5 h-5" />
+                  Minha carteira
+                </CardTitle>
+                <CardDescription>
+                  Faturamento bruto, extrato, repasses a receber e valor líquido dos seus serviços.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Link to={`/${employee.company.slug}/admin/minha-carteira`}>
+                  <Button>Abrir minha carteira</Button>
+                </Link>
+              </CardContent>
+            </Card>
           )}
 
           {/* Informações da Empresa */}
