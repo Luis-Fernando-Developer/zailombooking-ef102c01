@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { triggerAutonomousPayout } from "../_shared/trigger-payout.ts"
 
 async function getGatewayConfig(
   adminClient: any,
@@ -432,6 +433,18 @@ serve(async (req) => {
           } catch (e) {
             console.error(`[ASAAS_WEBHOOK][${requestId}] booking_confirmed notify error:`, (e as any)?.message);
           }
+        }
+
+        // Confirmação de pagamento persistida nesta chamada: dispara o motor
+        // de repasse. Best-effort e idempotente (trava por booking_id em
+        // process-autonomous-payout): falha no disparo não desfaz a
+        // confirmação. Só na transição real para confirmado — webhooks
+        // repetidos do Asaas para um pagamento já confirmado não recriam
+        // repasse, e agendamentos confirmados antes deste recurso não ganham
+        // repasse automático (backfill de legados precisa de decisão
+        // consciente).
+        if (!paymentWasAlreadyConfirmed) {
+          await triggerAutonomousPayout(supabaseUrl, supabaseServiceKey, bookingId, `ASAAS_WEBHOOK][${requestId}`);
         }
       }
     }

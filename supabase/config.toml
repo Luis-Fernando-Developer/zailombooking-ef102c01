@@ -58,3 +58,9 @@ verify_jwt = false
 
 [functions.manage-company-domain]
 verify_jwt = true
+
+[functions.process-autonomous-payout]
+verify_jwt = true
+
+[functions.process-scheduled-payouts]
+verify_jwt = false
