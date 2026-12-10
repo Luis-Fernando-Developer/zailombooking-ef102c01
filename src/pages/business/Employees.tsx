@@ -12,9 +12,15 @@ import { useToast } from "@/hooks/use-toast";
 import { AddEmployeeDialog } from "@/components/business/AddEmployeeDialog";
 import { EditEmployeeDialog } from "@/components/business/EditEmployeeDialog";
 import { SelfEditEmployeeDialog } from "@/components/business/SelfEditEmployeeDialog";
+import { useHrStructure } from "@/hooks/useHrStructure";
+import { effectiveBaseSalary, formatBRL } from "@/lib/hrSalary";
 
 interface Employee {
   id: string; name: string; email: string | null; phone?: string | null; role: string | null; is_active: boolean | null; created_at: string; invite_accepted?: boolean | null; employee_type?: string; avatar_url?: string;
+  org_group_id?: string | null;
+  org_position_id?: string | null;
+  org_function_id?: string | null;
+  base_salary_override?: number | null; overtime_hour_value_override?: number | null;
 }
 interface Company { id: string; name: string; slug: string; }
 interface CurrentEmployee { id: string; role: string; company: Company; }
@@ -32,6 +38,32 @@ export default function BusinessEmployees() {
   const [canManagePermissions, setCanManagePermissions] = useState(false);
   const [resendingInviteId, setResendingInviteId] = useState<string | null>(null);
   const { toast } = useToast();
+  const hr = useHrStructure(company?.id ?? null);
+
+  /** Cadeia (setor › categoria › cargo › função) e base efetiva do colaborador. */
+  const hrInfo = (employee: Employee) => {
+    const group = hr.groups.find((g) => g.id === employee.org_group_id);
+    const position = hr.positions.find((p) => p.id === employee.org_position_id);
+    const fn = hr.functions.find((f) => f.id === employee.org_function_id);
+    const sector = group ? hr.sectors.find((s) => s.id === group.sector_id) : undefined;
+    const chain = [sector?.name, group?.name, position?.name, fn?.name]
+      .filter(Boolean)
+      .join(" › ");
+    const base =
+      employee.employee_type === "fixo"
+        ? effectiveBaseSalary(
+            { group: group ?? null, position: position ?? null, function: fn ?? null },
+            employee.base_salary_override,
+          )
+        : null;
+    return {
+      chain,
+      base,
+      hasOverride:
+        employee.base_salary_override !== null &&
+        employee.base_salary_override !== undefined,
+    };
+  };
 
   useEffect(() => { fetchData(); }, [slug]);
 
@@ -155,7 +187,36 @@ export default function BusinessEmployees() {
                 </div></div>
                 {(isSelf(employee) || canEditOtherEmployees) && employee.role !== 'owner' && <div className="flex gap-1">{!isSelf(employee) && canEditOtherEmployees && employee.invite_accepted === false && <Button variant="outline" size="sm" onClick={() => handleResendInvitation(employee)} disabled={resendingInviteId === employee.id}><Send className="w-4 h-4 mr-1" />{resendingInviteId === employee.id ? "Enviando..." : "Reenviar convite"}</Button>}<Button variant="ghost" size="sm" onClick={() => handleEditEmployee(employee)}><Edit className="w-4 h-4" /></Button>{!isSelf(employee) && canEditOtherEmployees && <AlertDialog><AlertDialogTrigger asChild><Button variant="ghost" size="sm" className="text-destructive hover:text-destructive"><Trash2 className="w-4 h-4" /></Button></AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Confirmar exclusão</AlertDialogTitle><AlertDialogDescription>Tem certeza que deseja remover o colaborador {employee.name}? Esta ação não pode ser desfeita.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Cancelar</AlertDialogCancel><AlertDialogAction onClick={() => handleDeleteEmployee(employee.id)} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">Excluir</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>}</div>}
               </div></CardHeader>
-              <CardContent><div className="grid gap-3 md:grid-cols-2"><div className="flex items-center gap-2 text-sm"><Mail className="w-4 h-4 text-primary" /><span>{employee.email}</span></div>{employee.phone && <div className="flex items-center gap-2 text-sm"><Phone className="w-4 h-4 text-primary" /><span>{employee.phone}</span></div>}</div></CardContent>
+              <CardContent>
+                <div className="grid gap-3 md:grid-cols-2"><div className="flex items-center gap-2 text-sm"><Mail className="w-4 h-4 text-primary" /><span>{employee.email}</span></div>{employee.phone && <div className="flex items-center gap-2 text-sm"><Phone className="w-4 h-4 text-primary" /><span>{employee.phone}</span></div>}</div>
+                {(() => {
+                  const info = hrInfo(employee);
+                  if (!info.chain && info.base === null) return null;
+                  return (
+                    <div className="mt-3 space-y-1 border-t pt-3 text-sm">
+                      {info.chain && <p className="text-muted-foreground">{info.chain}</p>}
+                      {info.base !== null && (
+                        <p>
+                          Salário base:{" "}
+                          <span className="font-medium">{formatBRL(info.base)}</span>
+                          {info.hasOverride && (
+                            <Badge variant="outline" className="ml-2">
+                              valor próprio
+                            </Badge>
+                          )}
+                          {employee.overtime_hour_value_override !== null &&
+                            employee.overtime_hour_value_override !== undefined && (
+                              <span className="text-muted-foreground">
+                                {" "}
+                                · HE {formatBRL(employee.overtime_hour_value_override)}/h
+                              </span>
+                            )}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
+              </CardContent>
             </Card>
           ))}
         </div>

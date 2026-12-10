@@ -58,6 +58,7 @@ import BusinessNotifications from "./pages/business/Notifications";
 import BusinessChat from "./pages/business/Chat";
 import BusinessMarketing from "./pages/business/Marketing";
 import HumanResources from "./pages/business/HumanResources";
+import HrPayrollSettings from "./pages/business/HrPayrollSettings";
 import HrDocuments from "./pages/business/HrDocuments";
 import HrEvaluations from "./pages/business/HrEvaluations";
 import HrHistory from "./pages/business/HrHistory";
@@ -123,6 +124,14 @@ const App = () => (
             <Route path="/:slug/admin/colaboradores" element={<RequireBusinessAuth><RequireRole allow={['owner','manager','supervisor']}><BusinessEmployees /></RequireRole></RequireBusinessAuth>} />
             <Route path="/:slug/admin/estrutura-organizacional" element={<RequireBusinessAuth><OrganizationalStructure /></RequireBusinessAuth>} />
             <Route path="/:slug/admin/recursos-humanos" element={<RequireBusinessAuth><HumanResources /></RequireBusinessAuth>} />
+            <Route
+              path="/:slug/admin/recursos-humanos/folha"
+              element={
+                <RequireBusinessAuth>
+                  <HrPayrollSettings />
+                </RequireBusinessAuth>
+              }
+            />
             <Route path="/:slug/admin/recursos-humanos/documentos" element={<RequireBusinessAuth><HrDocuments /></RequireBusinessAuth>} />
             <Route path="/:slug/admin/recursos-humanos/avaliacoes" element={<RequireBusinessAuth><HrEvaluations /></RequireBusinessAuth>} />
             <Route path="/:slug/admin/recursos-humanos/historico" element={<RequireBusinessAuth><HrHistory /></RequireBusinessAuth>} />

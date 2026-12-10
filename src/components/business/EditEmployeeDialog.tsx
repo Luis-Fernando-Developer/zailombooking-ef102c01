@@ -10,6 +10,20 @@ import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 import { composeFullName, sanitizeNoSpaces, splitFullName, validateNoSpaces } from "@/lib/employeeName";
 import { BriefcaseBusiness, Contact, Handshake, InfoIcon, Package2Icon, Plug, ShieldCheck, User2 } from "lucide-react";
+import {
+  EMPTY_HR_CHAIN,
+  HrChainSelector,
+  type HrChainValue,
+} from "@/components/business/HrChainSelector";
+
+function parseMoneyInput(text: string): number | null {
+  if (!text.trim()) return null;
+  const n = Number(text.replace(",", "."));
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+function moneyInput(value: number | null | undefined): string {
+  return value === null || value === undefined ? "" : String(value);
+}
 
 interface Service { id: string; name: string; }
 interface Permission { id: string; code: string; name: string; description: string | null; module: string; sort_order: number; }
@@ -19,6 +33,10 @@ interface Employee {
   email: string; phone?: string; role: string; employee_type: string; is_active: boolean; avatar_url?: string;
   system_profile_id?: string | null; base_occupation_id?: string | null; internal_job_title?: string | null;
   payout_flow_override?: string | null; termination_effective_date?: string | null; termination_reason?: string | null;
+  org_group_id?: string | null;
+  org_position_id?: string | null;
+  org_function_id?: string | null;
+  base_salary_override?: number | null; overtime_hour_value_override?: number | null;
 }
 interface SystemProfile { id: string; code: string; name: string; }
 interface BaseOccupation { id: string; name: string; company_id: string | null; }
@@ -42,12 +60,21 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
   const [selectedPermissions, setSelectedPermissions] = useState<string[]>([]);
   const [selectedPreset, setSelectedPreset] = useState("");
   const { toast } = useToast();
+  const [hrChain, setHrChain] = useState<HrChainValue>(EMPTY_HR_CHAIN);
   const [formData, setFormData] = useState({ first_name: "", second_name: "", last_name: "", nickname: "", email: "", phone: "", role: "employee" as string, employee_type: "fixo" as string, is_active: true, services: [] as string[], system_profile_id: "", base_occupation_id: "", internal_job_title: "", payout_flow_override: "" as "" | "via_company" | "direct_to_autonomous", termination_effective_date: "", termination_reason: "" });
 
   useEffect(() => {
     if (open && employee) {
       const fallback = splitFullName(employee.name || "");
       setSelectedPermissions([]); setSelectedPreset("");
+      setHrChain({
+        sectorId: "",
+        groupId: employee.org_group_id || "",
+        positionId: employee.org_position_id || "",
+        functionId: employee.org_function_id || "",
+        baseSalaryOverride: moneyInput(employee.base_salary_override),
+        overtimeHourValueOverride: moneyInput(employee.overtime_hour_value_override),
+      });
       setFormData({ first_name: employee.first_name ?? fallback.first_name, second_name: employee.second_name ?? fallback.second_name, last_name: employee.last_name ?? fallback.last_name, nickname: employee.nickname ?? "", email: employee.email, phone: employee.phone || "", role: employee.role as any, employee_type: employee.employee_type as any, is_active: employee.is_active, services: [], system_profile_id: employee.system_profile_id || "", base_occupation_id: employee.base_occupation_id || "", internal_job_title: employee.internal_job_title || "", payout_flow_override: (employee.payout_flow_override as any) || "", termination_effective_date: employee.termination_effective_date || "", termination_reason: employee.termination_reason || "" });
       fetchServices(); fetchEmployeeServices(); fetchSystemProfiles(); fetchOccupations(); fetchPermissions(); fetchEmployeePermissions();
     }
@@ -79,8 +106,41 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
     for (const [field, label] of [["first_name", "Primeiro nome"], ["second_name", "Segundo nome"], ["last_name", "Sobrenome"]] as const) { if (!validateNoSpaces((formData as any)[field])) { toast({ title: `${label} inválido`, description: `${label} não pode conter espaços. Use apenas uma palavra.`, variant: "destructive" }); return; } }
     const fullName = composeFullName(formData); if (!fullName) { toast({ title: "Nome obrigatório", description: "Informe ao menos o primeiro nome.", variant: "destructive" }); return; }
     setLoading(true);
+    // Overrides de salário/hora extra: só valem para fixo; autônomo usa repasse.
+    const payoutOverride =
+      formData.employee_type === "autonomo" ? formData.payout_flow_override || null : null;
+    const baseOverride =
+      formData.employee_type === "fixo" ? parseMoneyInput(hrChain.baseSalaryOverride) : null;
+    const overtimeOverride =
+      formData.employee_type === "fixo" ? parseMoneyInput(hrChain.overtimeHourValueOverride) : null;
     try {
-      const { error: employeeError } = await supabase.from('employees').update({ name: fullName, first_name: formData.first_name || null, second_name: formData.second_name || null, last_name: formData.last_name || null, nickname: formData.nickname || null, email: formData.email, phone: formData.phone, role: formData.role, employee_type: formData.employee_type, is_active: formData.is_active, system_profile_id: formData.system_profile_id || null, base_occupation_id: formData.base_occupation_id || null, internal_job_title: formData.internal_job_title || null, payout_flow_override: formData.employee_type === 'autonomo' ? (formData.payout_flow_override || null) : null, termination_effective_date: formData.termination_effective_date || null, termination_reason: formData.termination_reason || null }).eq('id', employee.id);
+      const { error: employeeError } = await supabase
+        .from("employees")
+        .update({
+          name: fullName,
+          first_name: formData.first_name || null,
+          second_name: formData.second_name || null,
+          last_name: formData.last_name || null,
+          nickname: formData.nickname || null,
+          email: formData.email,
+          phone: formData.phone,
+          role: formData.role,
+          employee_type: formData.employee_type,
+          is_active: formData.is_active,
+          system_profile_id: formData.system_profile_id || null,
+          base_occupation_id: formData.base_occupation_id || null,
+          internal_job_title: formData.internal_job_title || null,
+          payout_flow_override: payoutOverride,
+          termination_effective_date: formData.termination_effective_date || null,
+          termination_reason: formData.termination_reason || null,
+          // Cadeia de RH (setor → categoria → cargo → função) + salário.
+          org_group_id: hrChain.groupId || null,
+          org_position_id: hrChain.positionId || null,
+          org_function_id: hrChain.functionId || null,
+          base_salary_override: baseOverride,
+          overtime_hour_value_override: overtimeOverride,
+        })
+        .eq("id", employee.id);
       if (employeeError) throw employeeError;
       const { error: deleteError } = await supabase.from('employee_services').delete().eq('employee_id', employee.id); if (deleteError) throw deleteError;
       if (formData.services.length > 0) { const serviceInserts = formData.services.map(serviceId => ({ employee_id: employee.id, service_id: serviceId })); const { error: servicesError } = await supabase.from('employee_services').insert(serviceInserts); if (servicesError) throw servicesError; }
@@ -315,6 +375,12 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
                   </p>
                 </div>
               </div>
+              <HrChainSelector
+                companyId={companyId}
+                value={hrChain}
+                onChange={setHrChain}
+                employeeType={formData.employee_type as "fixo" | "autonomo"}
+              />
             </div>
 
             <div className="flex space-x-2 items-center">

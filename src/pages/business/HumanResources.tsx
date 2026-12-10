@@ -1,6 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { Activity, Archive, ArrowRight, CalendarDays, CheckCircle2, ClipboardList, Clock3, FileText, HeartPulse, Plus, Users } from "lucide-react";
+import {
+  Activity,
+  Archive,
+  ArrowRight,
+  Banknote,
+  CalendarDays,
+  CheckCircle2,
+  ClipboardList,
+  Clock3,
+  FileText,
+  HeartPulse,
+  Plus,
+  Users,
+} from "lucide-react";
 import { BusinessLayout } from "@/components/business/BusinessLayout";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -13,6 +26,15 @@ interface Company { id:string; name:string; slug:string; owner_email?:string|nul
 interface Employee { id:string; name:string; role:string|null; is_active:boolean|null; created_at:string }
 const hrModules=[
  {title:"Colaboradores",description:"Cadastro, edição, status, serviços e permissões dos colaboradores.",permission:"hr.manage_employees",icon:Users,path:"colaboradores",action:"Gerenciar"},
+ {
+  title: "Folha / Salários",
+  description:
+    "Salários da cadeia (setor, categoria, cargo e função), horas extras, dias de pagamento, deduções/benefícios e reservas na carteira.",
+  permission: "hr.manage_employees",
+  icon: Banknote,
+  path: "recursos-humanos/folha",
+  action: "Configurar",
+},
  {title:"Férias",description:"Organização, solicitações, aprovações e histórico de férias.",permission:"hr.manage_vacations",icon:CalendarDays,path:"ausencias",action:"Gerenciar"},
  {title:"Afastamentos",description:"Registro e acompanhamento de afastamentos e ocorrências.",permission:"hr.manage_absences",icon:HeartPulse,path:"ausencias",action:"Gerenciar"},
  {title:"Jornada / Ponto",description:"Jornadas, escalas, ponto, horas extras e banco de horas.",permission:"hr.manage_attendance",icon:Clock3,path:"horarios",action:"Gerenciar"},

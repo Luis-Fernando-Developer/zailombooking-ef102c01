@@ -12,6 +12,17 @@ import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 import { usePlanLimits } from "@/hooks/usePlanLimits";
 import { composeFullName, sanitizeNoSpaces, validateNoSpaces } from "@/lib/employeeName";
+import {
+  EMPTY_HR_CHAIN,
+  HrChainSelector,
+  type HrChainValue,
+} from "@/components/business/HrChainSelector";
+
+function parseMoneyInput(text: string): number | null {
+  if (!text.trim()) return null;
+  const n = Number(text.replace(",", "."));
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
 
 interface Service {
   id: string;
@@ -89,6 +100,7 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
   const [permissionPresets, setPermissionPresets] = useState<PermissionPreset[]>([]);
   const [selectedPermissions, setSelectedPermissions] = useState<string[]>([]);
   const [selectedPreset, setSelectedPreset] = useState("");
+  const [hrChain, setHrChain] = useState<HrChainValue>(EMPTY_HR_CHAIN);
   const { toast } = useToast();
   const { guard } = usePlanLimits(companyId);
   
@@ -260,6 +272,12 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
     if (formData.is_active && !(await guard("employees"))) return;
     setLoading(true);
 
+    // Overrides de salário/hora extra: só valem para fixo; autônomo usa repasse.
+    const baseOverride =
+      formData.employee_type === "fixo" ? parseMoneyInput(hrChain.baseSalaryOverride) : null;
+    const overtimeOverride =
+      formData.employee_type === "fixo" ? parseMoneyInput(hrChain.overtimeHourValueOverride) : null;
+
     try {
       const normalizedEmail = formData.email.trim().toLowerCase();
       const { data: identityData, error: identityError } = await supabase.functions.invoke(
@@ -290,6 +308,12 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
           system_profile_id: formData.system_profile_id || null,
           base_occupation_id: formData.base_occupation_id || null,
           internal_job_title: formData.internal_job_title || null,
+          // Cadeia de RH (setor → categoria → cargo → função) + salário.
+          org_group_id: hrChain.groupId || null,
+          org_position_id: hrChain.positionId || null,
+          org_function_id: hrChain.functionId || null,
+          base_salary_override: baseOverride,
+          overtime_hour_value_override: overtimeOverride,
         }], { onConflict: 'company_id,email' })
         .select();
 
@@ -382,6 +406,7 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
       });
       setSelectedPermissions([]);
       setSelectedPreset("");
+      setHrChain(EMPTY_HR_CHAIN);
 
       setOpen(false);
       onEmployeeAdded();
@@ -532,6 +557,13 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
             </Select>
             <p className="text-xs text-muted-foreground">A função é apenas um rótulo. As permissões abaixo definem o acesso.</p>
           </div>
+
+          <HrChainSelector
+            companyId={companyId}
+            value={hrChain}
+            onChange={setHrChain}
+            employeeType={formData.employee_type}
+          />
 
           <div className="space-y-2 rounded-lg border p-3">
             <Label htmlFor="permission_preset">Preset de Permissões</Label>
