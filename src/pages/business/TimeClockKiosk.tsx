@@ -14,7 +14,6 @@ import {
   Delete,
   KeyRound,
   Loader2,
-  LogOut,
   Search,
   WifiOff,
 } from "lucide-react";
@@ -181,19 +180,6 @@ export default function TimeClockKiosk() {
       setError("Sem conexão com o servidor. Verifique a internet e tente de novo.");
       setScreen({ kind: "activation" });
     }
-  };
-
-  const exitKiosk = () => {
-    if (
-      !window.confirm("Sair do quiosque? Será preciso o token do aparelho para ativar de novo.")
-    ) {
-      return;
-    }
-    stopCamera();
-    localStorage.removeItem(TOKEN_STORAGE_KEY);
-    setToken(null);
-    setData(null);
-    setScreen({ kind: "activation" });
   };
 
   const openSetPin = (employee: KioskEmployee) => {
@@ -385,11 +371,6 @@ export default function TimeClockKiosk() {
               <Badge variant="destructive" className="gap-1">
                 <WifiOff className="h-3.5 w-3.5" /> Sem internet
               </Badge>
-            )}
-            {token && (
-              <Button variant="ghost" size="sm" onClick={exitKiosk}>
-                <LogOut className="mr-1 h-4 w-4" /> Sair do quiosque
-              </Button>
             )}
           </div>
         </header>
