@@ -1,7 +1,9 @@
 // Ponto real (quiosque selfie + PIN) — tipos e helpers compartilhados
 // entre a tela do tablet e o painel do gestor. A validação de verdade
 // (sequência, PIN, horário) acontece no servidor: Edge Function
-// time-clock-kiosk + RPCs da migration 2270.
+// time-clock-kiosk + RPCs das migrations 2270/2271. O colaborador
+// define o próprio PIN com código de credencial de uso único gerado
+// pelo gestor (2271).
 
 export type PunchType = "clock_in" | "break_start" | "break_end" | "clock_out";
 export type NextAction = PunchType | "done";
@@ -62,6 +64,23 @@ export interface KioskPunchResult {
   next_action: NextAction;
 }
 
+export interface KioskSetPinResult {
+  ok: true;
+  server_time: string;
+  employee_name: string;
+  pin_set: true;
+}
+
+/** Estado do código de credencial mais recente (painel do gestor). */
+export type PinCodeState = "pending" | "used" | "expired" | "invalidated";
+
+export const PIN_CODE_STATE_LABEL: Record<PinCodeState, string> = {
+  pending: "Aguardando uso",
+  used: "Usado",
+  expired: "Expirado",
+  invalidated: "Invalidado",
+};
+
 export interface KioskError {
   ok: false;
   error: string;
@@ -78,7 +97,15 @@ export function kioskErrorMessage(error: KioskError): string {
     case "employee_not_found":
       return "Colaborador não encontrado neste aparelho.";
     case "no_pin":
-      return "Você ainda não tem PIN de ponto. Peça ao gestor para cadastrar.";
+      return "Você ainda não tem PIN de ponto. Peça ao gestor um código para definir seu PIN.";
+    case "invalid_code":
+      return error.attempts_left != null
+        ? `Código inválido. Confira o código recebido do gestor. Restam ${error.attempts_left} tentativa(s).`
+        : "Código inválido. Confira o código recebido do gestor.";
+    case "code_locked":
+      return "Código bloqueado por tentativas erradas. Aguarde 15 minutos ou peça um novo código ao gestor.";
+    case "invalid_new_pin":
+      return "O PIN deve ter de 4 a 8 dígitos.";
     case "invalid_pin":
       return error.attempts_left != null
         ? `PIN incorreto. Restam ${error.attempts_left} tentativa(s).`
@@ -132,6 +159,17 @@ export function kioskPunch(
     employee_id: employeeId,
     pin,
     selfie_base64: selfieBase64,
+  });
+}
+
+/** Colaborador define o próprio PIN com o código recebido do gestor. */
+export function kioskSetPin(deviceToken: string, employeeId: string, code: string, newPin: string) {
+  return kioskRequest<KioskSetPinResult>({
+    action: "set_pin",
+    device_token: deviceToken,
+    employee_id: employeeId,
+    code,
+    new_pin: newPin,
   });
 }
 

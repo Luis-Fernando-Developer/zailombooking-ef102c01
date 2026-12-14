@@ -14,6 +14,11 @@
 //        para o bucket privado e registra o ponto com horário do
 //        servidor; a sequência é validada no banco
 //        (hr_time_clock_register_punch, migration 2270).
+//   { action: "set_pin", device_token, employee_id, code, new_pin }
+//     -> o colaborador define o próprio PIN com o código de credencial
+//        de uso único gerado pelo gestor no painel (migration 2271);
+//        o bootstrap indica has_pin por colaborador para a tela saber
+//        se pede código (sem PIN) ou PIN.
 //
 // verify_jwt = false (o quiosque não tem sessão de usuário; a
 // autenticação é o token do aparelho + PIN do colaborador).
@@ -224,6 +229,59 @@ Deno.serve(async (req) => {
         punched_at: punchResult.punched_at,
         employee_name: punchResult.employee_name,
         next_action: punchResult.next_action,
+      });
+    }
+
+    if (action === "set_pin") {
+      const employeeId = String(body.employee_id ?? "");
+      const code = String(body.code ?? "");
+      const newPin = String(body.new_pin ?? "");
+      if (!employeeId) return json({ ok: false, error: "employee_not_found" }, 400);
+      if (!/^[0-9]{4,8}$/.test(newPin)) {
+        return json({ ok: false, error: "invalid_new_pin" }, 400);
+      }
+
+      const { data: employee, error: employeeError } = await supabase
+        .from("employees")
+        .select("id, company_id, name, employee_type, is_active")
+        .eq("id", employeeId)
+        .maybeSingle();
+      if (employeeError) throw employeeError;
+      if (
+        !employee ||
+        employee.company_id !== device.company_id ||
+        employee.employee_type !== "fixo" ||
+        employee.is_active === false
+      ) {
+        return json({ ok: false, error: "employee_not_found" }, 404);
+      }
+
+      // Código de uso único + novo PIN são validados no banco
+      // (hr_time_clock_redeem_pin_code, migration 2271): erro genérico
+      // para código inválido/expirado/usado e trava após 5 tentativas.
+      const { data: redeemResult, error: redeemError } = await supabase.rpc(
+        "hr_time_clock_redeem_pin_code",
+        { p_employee_id: employeeId, p_code: code, p_new_pin: newPin },
+      );
+      if (redeemError) throw redeemError;
+      if (!redeemResult?.ok) {
+        const redeemErrorCode = redeemResult?.error ?? "invalid_code";
+        return json(
+          {
+            ok: false,
+            error: redeemErrorCode,
+            attempts_left: redeemResult?.attempts_left ?? null,
+            locked_until: redeemResult?.locked_until ?? null,
+          },
+          redeemErrorCode === "code_locked" ? 429 : redeemErrorCode === "invalid_new_pin" ? 400 : 401,
+        );
+      }
+
+      return json({
+        ok: true,
+        server_time: new Date().toISOString(),
+        employee_name: employee.name,
+        pin_set: true,
       });
     }
 

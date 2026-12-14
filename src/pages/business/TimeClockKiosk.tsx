@@ -2,11 +2,22 @@
 // Rota: /:slug/ponto — sem sessão do gestor; o aparelho se autentica
 // com o token criado em RH → Ponto (guardado neste aparelho).
 // A validação de sequência/PIN/horário é do servidor
-// (Edge Function time-clock-kiosk + migration 2270). Sem internet o
+// (Edge Function time-clock-kiosk + migrations 2270/2271). Quem ainda
+// não tem PIN (ou esqueceu) define o próprio PIN aqui, com o código
+// de credencial de uso único recebido do gestor. Sem internet o
 // quiosque bloqueia o registro (sem fila offline no MVP).
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
-import { Camera, CheckCircle2, Delete, Loader2, LogOut, Search, WifiOff } from "lucide-react";
+import {
+  Camera,
+  CheckCircle2,
+  Delete,
+  KeyRound,
+  Loader2,
+  LogOut,
+  Search,
+  WifiOff,
+} from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -21,6 +32,7 @@ import {
   kioskBootstrap,
   kioskErrorMessage,
   kioskPunch,
+  kioskSetPin,
   type KioskBootstrap,
   type KioskEmployee,
   type KioskPunchResult,
@@ -34,6 +46,7 @@ type Screen =
   | { kind: "blocked"; message: string }
   | { kind: "idle" }
   | { kind: "pin"; employee: KioskEmployee }
+  | { kind: "setpin"; employee: KioskEmployee }
   | { kind: "camera"; employee: KioskEmployee; pin: string }
   | { kind: "submitting"; employee: KioskEmployee }
   | { kind: "success"; result: KioskPunchResult };
@@ -50,6 +63,11 @@ export default function TimeClockKiosk() {
   const [now, setNow] = useState(() => new Date());
   const [search, setSearch] = useState("");
   const [pin, setPin] = useState("");
+  const [credentialCode, setCredentialCode] = useState("");
+  const [newPin, setNewPin] = useState("");
+  const [confirmPin, setConfirmPin] = useState("");
+  const [pinStage, setPinStage] = useState<"new" | "confirm">("new");
+  const [settingPin, setSettingPin] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [online, setOnline] = useState(() => navigator.onLine);
 
@@ -178,11 +196,22 @@ export default function TimeClockKiosk() {
     setScreen({ kind: "activation" });
   };
 
+  const openSetPin = (employee: KioskEmployee) => {
+    setError(null);
+    setPin("");
+    setCredentialCode("");
+    setNewPin("");
+    setConfirmPin("");
+    setPinStage("new");
+    setScreen({ kind: "setpin", employee });
+  };
+
   const selectEmployee = (employee: KioskEmployee) => {
     setError(null);
     setPin("");
     if (!employee.has_pin) {
-      setError("Você ainda não tem PIN de ponto. Peça ao gestor para cadastrar.");
+      // Primeiro PIN: define aqui com o código recebido do gestor.
+      openSetPin(employee);
       return;
     }
     if (employee.next_action === "done") {
@@ -233,6 +262,67 @@ export default function TimeClockKiosk() {
         "Sem conexão com o servidor. O ponto NÃO foi registrado — verifique a internet e tente de novo.",
       );
       setScreen({ kind: "idle" });
+    }
+  };
+
+  // Define/redefine o próprio PIN com o código do gestor e já segue
+  // para bater o ponto com selfie usando o PIN novo.
+  const submitSetPin = async (employee: KioskEmployee) => {
+    if (!token || settingPin) return;
+    if (credentialCode.replace(/[^A-Za-z0-9]/g, "").length < 8) {
+      setError("Digite o código completo que você recebeu do gestor (ex.: ABCD-EFGH).");
+      return;
+    }
+    if (newPin.length < 4) {
+      setError("O PIN deve ter de 4 a 8 dígitos.");
+      setPinStage("new");
+      return;
+    }
+    if (confirmPin !== newPin) {
+      setError("Os PINs não conferem. Digite o novo PIN de novo.");
+      setNewPin("");
+      setConfirmPin("");
+      setPinStage("new");
+      return;
+    }
+    setSettingPin(true);
+    setError(null);
+    try {
+      const result = await kioskSetPin(token, employee.id, credentialCode, newPin);
+      if (!result.ok) {
+        setError(kioskErrorMessage(result));
+        setNewPin("");
+        setConfirmPin("");
+        setPinStage("new");
+        return;
+      }
+      const definedPin = newPin;
+      setCredentialCode("");
+      setNewPin("");
+      setConfirmPin("");
+      setPinStage("new");
+      const updated = { ...employee, has_pin: true };
+      setData((current) =>
+        current
+          ? {
+              ...current,
+              employees: current.employees.map((e) => (e.id === updated.id ? updated : e)),
+            }
+          : current,
+      );
+      if (updated.next_action === "done") {
+        setError("PIN definido! Sua jornada de hoje já está concluída.");
+        setScreen({ kind: "idle" });
+        void loadBootstrap(token);
+        return;
+      }
+      await startCamera(updated, definedPin);
+    } catch {
+      setError(
+        "Sem conexão com o servidor. O PIN NÃO foi definido — verifique a internet e tente de novo.",
+      );
+    } finally {
+      setSettingPin(false);
     }
   };
 
@@ -304,7 +394,7 @@ export default function TimeClockKiosk() {
           </div>
         </header>
 
-        {error && screen.kind !== "pin" && (
+        {error && screen.kind !== "pin" && screen.kind !== "setpin" && (
           <div className="mt-4 rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm">
             {error}
           </div>
@@ -380,8 +470,8 @@ export default function TimeClockKiosk() {
               </div>
               {employees.length === 0 ? (
                 <p className="text-center text-muted-foreground">
-                  Nenhum colaborador encontrado. Se você é novo, peça ao gestor para cadastrar seu
-                  PIN de ponto.
+                  Nenhum colaborador encontrado. Se você é novo, peça ao gestor um código para
+                  definir seu PIN de ponto.
                 </p>
               ) : (
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
@@ -399,9 +489,15 @@ export default function TimeClockKiosk() {
                         </AvatarFallback>
                       </Avatar>
                       <span className="w-full truncate font-medium">{employee.name}</span>
-                      <Badge variant={employee.next_action === "done" ? "secondary" : "outline"}>
-                        {NEXT_ACTION_LABEL[employee.next_action]}
-                      </Badge>
+                      {!employee.has_pin ? (
+                        <Badge variant="outline" className="gap-1">
+                          <KeyRound className="h-3 w-3" /> Definir PIN
+                        </Badge>
+                      ) : (
+                        <Badge variant={employee.next_action === "done" ? "secondary" : "outline"}>
+                          {NEXT_ACTION_LABEL[employee.next_action]}
+                        </Badge>
+                      )}
                       {employee.last_punch && (
                         <span className="text-xs text-muted-foreground">
                           Último: {PUNCH_LABEL[employee.last_punch.punch_type]} às{" "}
@@ -483,6 +579,128 @@ export default function TimeClockKiosk() {
                 >
                   Continuar
                 </Button>
+              </div>
+              <Button variant="link" onClick={() => openSetPin(screen.employee)}>
+                <KeyRound className="mr-1 h-4 w-4" />
+                Esqueci meu PIN — definir com código do gestor
+              </Button>
+            </div>
+          )}
+
+          {screen.kind === "setpin" && (
+            <div className="mx-auto w-full max-w-sm space-y-5 text-center">
+              <Avatar className="mx-auto h-20 w-20">
+                {screen.employee.avatar_url && (
+                  <AvatarImage src={screen.employee.avatar_url} alt="" />
+                )}
+                <AvatarFallback className="text-2xl">
+                  {initials(screen.employee.name)}
+                </AvatarFallback>
+              </Avatar>
+              <div>
+                <p className="text-xl font-semibold">{screen.employee.name}</p>
+                <p className="text-muted-foreground">
+                  {screen.employee.has_pin
+                    ? "Redefina seu PIN com o código recebido do gestor."
+                    : "Defina seu PIN com o código recebido do gestor."}
+                </p>
+              </div>
+              <div className="space-y-2 text-left">
+                <Label htmlFor="credential-code">Código recebido do gestor</Label>
+                <Input
+                  id="credential-code"
+                  value={credentialCode}
+                  onChange={(e) => setCredentialCode(e.target.value.toUpperCase().slice(0, 9))}
+                  placeholder="Ex.: ABCD-EFGH"
+                  autoComplete="off"
+                  autoCapitalize="characters"
+                  className="text-center text-lg tracking-widest"
+                />
+              </div>
+              <p className="font-medium">
+                {pinStage === "new" ? "Digite seu novo PIN" : "Confirme seu novo PIN"}
+              </p>
+              <div className="flex justify-center gap-2" aria-label="Novo PIN">
+                {Array.from({
+                  length: Math.max(4, (pinStage === "new" ? newPin : confirmPin).length),
+                }).map((_, i) => (
+                  <span
+                    key={i}
+                    className={`h-4 w-4 rounded-full border ${
+                      i < (pinStage === "new" ? newPin : confirmPin).length
+                        ? "bg-primary"
+                        : "bg-transparent"
+                    }`}
+                  />
+                ))}
+              </div>
+              {error && <p className="text-sm text-destructive">{error}</p>}
+              <div className="grid grid-cols-3 gap-2">
+                {["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "del"].map((key) =>
+                  key === "" ? (
+                    <span key="empty" />
+                  ) : (
+                    <Button
+                      key={key}
+                      variant="outline"
+                      size="lg"
+                      className="h-14 text-xl"
+                      onClick={() => {
+                        const apply = (current: string) =>
+                          key === "del" ? current.slice(0, -1) : (current + key).slice(0, 8);
+                        if (pinStage === "new") setNewPin(apply);
+                        else setConfirmPin(apply);
+                      }}
+                    >
+                      {key === "del" ? <Delete className="h-5 w-5" /> : key}
+                    </Button>
+                  ),
+                )}
+              </div>
+              <div className="flex gap-2">
+                <Button
+                  variant="ghost"
+                  className="flex-1"
+                  disabled={settingPin}
+                  onClick={() => {
+                    setCredentialCode("");
+                    setNewPin("");
+                    setConfirmPin("");
+                    setPinStage("new");
+                    setError(null);
+                    setScreen({ kind: "idle" });
+                  }}
+                >
+                  Cancelar
+                </Button>
+                {pinStage === "new" ? (
+                  <Button
+                    className="flex-1"
+                    size="lg"
+                    disabled={newPin.length < 4 || settingPin}
+                    onClick={() => {
+                      setError(null);
+                      setConfirmPin("");
+                      setPinStage("confirm");
+                    }}
+                  >
+                    Continuar
+                  </Button>
+                ) : (
+                  <Button
+                    className="flex-1"
+                    size="lg"
+                    disabled={confirmPin.length < 4 || settingPin}
+                    onClick={() => void submitSetPin(screen.employee)}
+                  >
+                    {settingPin ? (
+                      <Loader2 className="mr-2 h-5 w-5 animate-spin" />
+                    ) : (
+                      <KeyRound className="mr-2 h-5 w-5" />
+                    )}
+                    Definir PIN e registrar
+                  </Button>
+                )}
               </div>
             </div>
           )}

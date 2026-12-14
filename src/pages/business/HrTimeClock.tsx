@@ -1,7 +1,9 @@
 // Painel do gestor do ponto real (quiosque selfie + PIN).
 // Rota: /:slug/admin/recursos-humanos/ponto
-// Hoje, espelho com selfies, ajuste auditado, aparelhos/PINs e
-// fechamento de período. Dados e regras: migration 2270.
+// Hoje, espelho com selfies, ajuste auditado, aparelhos/códigos de PIN
+// e fechamento de período. Dados e regras: migrations 2270/2271. O
+// gestor não define o PIN: gera um código de credencial de uso único
+// e o colaborador define o próprio PIN no tablet.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
@@ -53,6 +55,7 @@ import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 import { usePermissions } from "@/hooks/use-permissions";
 import {
+  PIN_CODE_STATE_LABEL,
   PUNCH_LABEL,
   SUMMARY_STATUS_LABEL,
   formatDateBR,
@@ -60,6 +63,7 @@ import {
   formatTime,
   initials,
   todaySaoPaulo,
+  type PinCodeState,
   type PunchType,
   type SummaryStatus,
 } from "@/lib/timeClock";
@@ -160,7 +164,15 @@ export default function HrTimeClock() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [closures, setClosures] = useState<Closure[]>([]);
   const [pinStatus, setPinStatus] = useState<
-    Record<string, { has_pin: boolean; locked_until: string | null }>
+    Record<
+      string,
+      {
+        has_pin: boolean;
+        locked_until: string | null;
+        code_state: PinCodeState | null;
+        code_expires_at: string | null;
+      }
+    >
   >({});
   const [selfieUrls, setSelfieUrls] = useState<Record<string, string>>({});
 
@@ -172,8 +184,11 @@ export default function HrTimeClock() {
 
   const [deviceName, setDeviceName] = useState("");
   const [newToken, setNewToken] = useState<string | null>(null);
-  const [pinEmployee, setPinEmployee] = useState<Employee | null>(null);
-  const [pinValue, setPinValue] = useState("");
+  const [newPinCode, setNewPinCode] = useState<{
+    employeeName: string;
+    code: string;
+    expiresAt: string;
+  } | null>(null);
 
   const [adjustOpen, setAdjustOpen] = useState(false);
   const [adjustEmployeeId, setAdjustEmployeeId] = useState("");
@@ -294,13 +309,28 @@ export default function HrTimeClock() {
     setAdjustments((adjustmentsRes.data ?? []) as Adjustment[]);
     setDevices((devicesRes.data ?? []) as Device[]);
     setClosures((closuresRes.data ?? []) as Closure[]);
-    const pins: Record<string, { has_pin: boolean; locked_until: string | null }> = {};
+    const pins: Record<
+      string,
+      {
+        has_pin: boolean;
+        locked_until: string | null;
+        code_state: PinCodeState | null;
+        code_expires_at: string | null;
+      }
+    > = {};
     for (const row of (pinsRes.data ?? []) as Array<{
       employee_id: string;
       has_pin: boolean;
       locked_until: string | null;
+      code_state?: PinCodeState | null;
+      code_expires_at?: string | null;
     }>) {
-      pins[row.employee_id] = { has_pin: row.has_pin, locked_until: row.locked_until };
+      pins[row.employee_id] = {
+        has_pin: row.has_pin,
+        locked_until: row.locked_until,
+        code_state: row.code_state ?? null,
+        code_expires_at: row.code_expires_at ?? null,
+      };
     }
     setPinStatus(pins);
   }, [company, periodStart, periodEnd]);
@@ -441,23 +471,33 @@ export default function HrTimeClock() {
     void loadTimeClock();
   };
 
-  const savePin = async () => {
-    if (!pinEmployee) return;
-    const { error } = await supabase.rpc("hr_time_clock_set_pin", {
-      p_employee_id: pinEmployee.id,
-      p_pin: pinValue,
+  // O gestor gera o código de credencial (uso único, 7 dias, mostrado
+  // uma vez) e entrega ao colaborador, que define o próprio PIN no
+  // tablet. Gerar um novo invalida o anterior ainda não usado.
+  const generatePinCode = async (employee: Employee) => {
+    if (pinStatus[employee.id]?.code_state === "pending") {
+      const confirmed = window.confirm(
+        `${employee.name} já tem um código aguardando uso. Gerar um novo invalida o anterior. Continuar?`,
+      );
+      if (!confirmed) return;
+    }
+    const { data, error } = await supabase.rpc("hr_time_clock_generate_pin_code", {
+      p_employee_id: employee.id,
     });
     if (error) {
       toast({
-        title: "Não foi possível salvar o PIN",
+        title: "Não foi possível gerar o código",
         description: error.message,
         variant: "destructive",
       });
       return;
     }
-    toast({ title: `PIN de ${pinEmployee.name} salvo` });
-    setPinEmployee(null);
-    setPinValue("");
+    const generated = data as { code: string; expires_at: string };
+    setNewPinCode({
+      employeeName: employee.name,
+      code: generated.code,
+      expiresAt: generated.expires_at,
+    });
     void loadTimeClock();
   };
 
@@ -1017,16 +1057,46 @@ export default function HrTimeClock() {
               <CardHeader>
                 <CardTitle>PINs dos colaboradores</CardTitle>
                 <CardDescription>
-                  PIN pessoal de 4 a 8 dígitos, guardado com hash. Cinco erros bloqueiam por 15
-                  minutos.
+                  O colaborador define o próprio PIN no tablet com um código de credencial de uso
+                  único gerado aqui (validade de 7 dias, mostrado uma única vez). Serve para o
+                  primeiro PIN e para redefinir quando esquecer. PIN de 4 a 8 dígitos, guardado com
+                  hash; cinco erros bloqueiam por 15 minutos.
                 </CardDescription>
               </CardHeader>
-              <CardContent>
+              <CardContent className="space-y-4">
+                {newPinCode && (
+                  <div className="rounded-md border border-primary/40 bg-primary/5 p-4">
+                    <p className="text-sm font-medium">
+                      Código de {newPinCode.employeeName} — copie e entregue ao colaborador agora,
+                      ele não será mostrado de novo (válido até{" "}
+                      {formatDateBR(newPinCode.expiresAt.slice(0, 10))}):
+                    </p>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <code className="rounded bg-muted px-3 py-1 text-lg font-semibold tracking-widest">
+                        {newPinCode.code}
+                      </code>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(newPinCode.code);
+                          toast({ title: "Código copiado" });
+                        }}
+                      >
+                        <Copy className="mr-1 h-4 w-4" /> Copiar
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => setNewPinCode(null)}>
+                        Já entreguei
+                      </Button>
+                    </div>
+                  </div>
+                )}
                 <Table>
                   <TableHeader>
                     <TableRow>
                       <TableHead>Colaborador</TableHead>
                       <TableHead>PIN</TableHead>
+                      <TableHead>Código de credencial</TableHead>
                       <TableHead className="text-right">Ações</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -1049,18 +1119,31 @@ export default function HrTimeClock() {
                               <Badge variant="secondary">Sem PIN</Badge>
                             )}
                           </TableCell>
+                          <TableCell>
+                            {status?.code_state ? (
+                              <Badge
+                                variant={status.code_state === "pending" ? "outline" : "secondary"}
+                              >
+                                {PIN_CODE_STATE_LABEL[status.code_state]}
+                                {status.code_state === "pending" && status.code_expires_at
+                                  ? ` até ${formatDateBR(status.code_expires_at.slice(0, 10))}`
+                                  : ""}
+                              </Badge>
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
+                          </TableCell>
                           <TableCell className="text-right">
                             {canManage && (
                               <Button
                                 size="sm"
                                 variant="outline"
-                                onClick={() => {
-                                  setPinEmployee(employee);
-                                  setPinValue("");
-                                }}
+                                onClick={() => void generatePinCode(employee)}
                               >
                                 <KeyRound className="mr-1 h-4 w-4" />
-                                {status?.has_pin ? "Redefinir PIN" : "Cadastrar PIN"}
+                                {status?.code_state === "pending"
+                                  ? "Gerar novo código"
+                                  : "Gerar código"}
                               </Button>
                             )}
                           </TableCell>
@@ -1152,36 +1235,6 @@ export default function HrTimeClock() {
           </TabsContent>
         </Tabs>
       </div>
-
-      <Dialog open={pinEmployee !== null} onOpenChange={(open) => !open && setPinEmployee(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>PIN de {pinEmployee?.name}</DialogTitle>
-            <DialogDescription>
-              PIN pessoal de 4 a 8 dígitos para bater o ponto no quiosque.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-2">
-            <Label htmlFor="pin-value">PIN</Label>
-            <Input
-              id="pin-value"
-              inputMode="numeric"
-              autoComplete="off"
-              value={pinValue}
-              onChange={(e) => setPinValue(e.target.value.replace(/\D/g, "").slice(0, 8))}
-              placeholder="Ex.: 1234"
-            />
-          </div>
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setPinEmployee(null)}>
-              Cancelar
-            </Button>
-            <Button onClick={() => void savePin()} disabled={pinValue.length < 4}>
-              Salvar PIN
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       <Dialog open={adjustOpen} onOpenChange={setAdjustOpen}>
         <DialogContent>
