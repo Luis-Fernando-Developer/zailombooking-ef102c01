@@ -74,6 +74,12 @@ const menuItems: MenuItem[] = [
     icon: Banknote,
     permission: "hr.view",
   },
+  {
+    title: "Ponto",
+    url: "/admin/recursos-humanos/ponto",
+    icon: CalendarClock,
+    permission: "hr.view",
+  },
   { title: "Solicitações", url: "/admin/solicitacoes", icon: Inbox, permission: "reallocation.view" },
   { title: "Notificações", url: "/admin/notificacoes", icon: Bell, permission: "dashboard.view" },
   { title: "Bate-papo", url: "/admin/bate-papo", icon: MessageSquare, permission: "chat.view" },

@@ -1,0 +1,1288 @@
+// Painel do gestor do ponto real (quiosque selfie + PIN).
+// Rota: /:slug/admin/recursos-humanos/ponto
+// Hoje, espelho com selfies, ajuste auditado, aparelhos/PINs e
+// fechamento de período. Dados e regras: migration 2270.
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import {
+  CalendarClock,
+  Camera,
+  Copy,
+  KeyRound,
+  Lock,
+  MonitorSmartphone,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Unlock,
+} from "lucide-react";
+import { BusinessLayout } from "@/components/business/BusinessLayout";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import { supabase } from "@/lib/supabaseClient";
+import { useToast } from "@/hooks/use-toast";
+import { usePermissions } from "@/hooks/use-permissions";
+import {
+  PUNCH_LABEL,
+  SUMMARY_STATUS_LABEL,
+  formatDateBR,
+  formatMinutes,
+  formatTime,
+  initials,
+  todaySaoPaulo,
+  type PunchType,
+  type SummaryStatus,
+} from "@/lib/timeClock";
+
+interface Company {
+  id: string;
+  name: string;
+  slug: string;
+  owner_email?: string | null;
+}
+interface Employee {
+  id: string;
+  name: string;
+  avatar_url: string | null;
+  is_active: boolean | null;
+}
+interface Summary {
+  employee_id: string;
+  work_date: string;
+  status: SummaryStatus;
+  clock_in_at: string | null;
+  break_start_at: string | null;
+  break_end_at: string | null;
+  clock_out_at: string | null;
+  worked_minutes: number | null;
+  break_minutes: number | null;
+  expected_minutes: number | null;
+  late_minutes: number;
+  early_leave_minutes: number;
+  overtime_minutes: number;
+  overtime_pay_mode: "money" | "bank" | null;
+  is_complete: boolean;
+  is_absent: boolean;
+}
+interface EffectivePunch {
+  id: string;
+  employee_id: string;
+  punch_type: PunchType;
+  original_punched_at: string;
+  effective_punched_at: string;
+  is_voided: boolean;
+  last_adjustment_reason: string | null;
+  work_date: string;
+  selfie_path: string | null;
+  source: "kiosk" | "manual";
+}
+interface Adjustment {
+  id: string;
+  employee_id: string;
+  work_date: string;
+  adjustment_type: "correct_time" | "add_punch" | "void_punch";
+  punch_type: PunchType;
+  original_punched_at: string | null;
+  corrected_punched_at: string | null;
+  reason: string;
+  created_at: string;
+}
+interface Device {
+  id: string;
+  name: string;
+  is_active: boolean;
+  last_seen_at: string | null;
+  created_at: string;
+}
+interface Closure {
+  id: string;
+  period_start: string;
+  period_end: string;
+  action: "close" | "reopen";
+  reason: string | null;
+  created_at: string;
+}
+
+const ADJUSTMENT_LABEL: Record<Adjustment["adjustment_type"], string> = {
+  correct_time: "Correção de horário",
+  add_punch: "Registro adicionado",
+  void_punch: "Registro anulado",
+};
+
+function monthRange() {
+  const today = todaySaoPaulo();
+  return { start: `${today.slice(0, 8)}01`, end: today };
+}
+
+export default function HrTimeClock() {
+  const { slug } = useParams<{ slug: string }>();
+  const { toast } = useToast();
+  const [company, setCompany] = useState<Company | null>(null);
+  const [currentUser, setCurrentUser] = useState<{ id: string; email?: string } | null>(null);
+  const [userRole, setUserRole] = useState("employee");
+  const [loading, setLoading] = useState(true);
+  const [migrationMissing, setMigrationMissing] = useState(false);
+
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [summaries, setSummaries] = useState<Summary[]>([]);
+  const [punches, setPunches] = useState<EffectivePunch[]>([]);
+  const [adjustments, setAdjustments] = useState<Adjustment[]>([]);
+  const [devices, setDevices] = useState<Device[]>([]);
+  const [closures, setClosures] = useState<Closure[]>([]);
+  const [pinStatus, setPinStatus] = useState<
+    Record<string, { has_pin: boolean; locked_until: string | null }>
+  >({});
+  const [selfieUrls, setSelfieUrls] = useState<Record<string, string>>({});
+
+  const initial = monthRange();
+  const [periodStart, setPeriodStart] = useState(initial.start);
+  const [periodEnd, setPeriodEnd] = useState(initial.end);
+  const [employeeFilter, setEmployeeFilter] = useState("all");
+  const [refreshing, setRefreshing] = useState(false);
+
+  const [deviceName, setDeviceName] = useState("");
+  const [newToken, setNewToken] = useState<string | null>(null);
+  const [pinEmployee, setPinEmployee] = useState<Employee | null>(null);
+  const [pinValue, setPinValue] = useState("");
+
+  const [adjustOpen, setAdjustOpen] = useState(false);
+  const [adjustEmployeeId, setAdjustEmployeeId] = useState("");
+  const [adjustDate, setAdjustDate] = useState(todaySaoPaulo());
+  const [adjustType, setAdjustType] = useState<Adjustment["adjustment_type"]>("add_punch");
+  const [adjustPunchType, setAdjustPunchType] = useState<PunchType>("clock_in");
+  const [adjustTime, setAdjustTime] = useState("08:00");
+  const [adjustReason, setAdjustReason] = useState("");
+
+  const [closeStart, setCloseStart] = useState(initial.start);
+  const [closeEnd, setCloseEnd] = useState(initial.end);
+  const [closeReason, setCloseReason] = useState("");
+
+  const {
+    hasPermission,
+    loading: permissionLoading,
+    userRole: permissionRole,
+  } = usePermissions(company?.id, currentUser as never);
+  const isAdministrator =
+    userRole === "owner" ||
+    userRole === "admin" ||
+    permissionRole === "owner" ||
+    permissionRole === "admin";
+  const canView =
+    isAdministrator || hasPermission("hr.view") || hasPermission("hr.manage_attendance");
+  const canManage =
+    isAdministrator ||
+    hasPermission("hr.manage_attendance") ||
+    hasPermission("hr.manage_employees");
+
+  const loadData = useCallback(async () => {
+    if (!slug) return;
+    setLoading(true);
+    try {
+      const [{ data: companyData, error: companyError }, { data: authData }] = await Promise.all([
+        supabase.from("companies").select("id,name,slug,owner_email").eq("slug", slug).single(),
+        supabase.auth.getUser(),
+      ]);
+      if (companyError) throw companyError;
+      if (!companyData || !authData.user) return;
+      setCompany(companyData as Company);
+      setCurrentUser(authData.user);
+      const { data: employee } = await supabase
+        .from("employees")
+        .select("id,role")
+        .eq("company_id", companyData.id)
+        .eq("user_id", authData.user.id)
+        .maybeSingle();
+      const isOwner =
+        String(companyData.owner_email ?? "")
+          .trim()
+          .toLowerCase() ===
+        String(authData.user.email ?? "")
+          .trim()
+          .toLowerCase();
+      setUserRole(isOwner ? "owner" : employee?.role || "employee");
+
+      const { data: fixed } = await supabase
+        .from("employees")
+        .select("id,name,avatar_url,is_active")
+        .eq("company_id", companyData.id)
+        .eq("employee_type", "fixo")
+        .order("name");
+      setEmployees((fixed ?? []) as Employee[]);
+    } catch (error) {
+      console.error("Erro ao carregar o ponto:", error);
+    } finally {
+      setLoading(false);
+    }
+  }, [slug]);
+
+  const loadTimeClock = useCallback(async () => {
+    if (!company) return;
+    const [summariesRes, punchesRes, adjustmentsRes, devicesRes, closuresRes, pinsRes] =
+      await Promise.all([
+        supabase
+          .from("hr_time_clock_daily_summaries")
+          .select("*")
+          .eq("company_id", company.id)
+          .gte("work_date", periodStart)
+          .lte("work_date", periodEnd)
+          .order("work_date", { ascending: false }),
+        supabase
+          .from("hr_time_clock_effective_punches")
+          .select("*")
+          .eq("company_id", company.id)
+          .gte("work_date", periodStart)
+          .lte("work_date", periodEnd)
+          .order("effective_punched_at", { ascending: true }),
+        supabase
+          .from("hr_time_clock_adjustments")
+          .select("*")
+          .eq("company_id", company.id)
+          .gte("work_date", periodStart)
+          .lte("work_date", periodEnd)
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("hr_time_clock_devices")
+          .select("id,name,is_active,last_seen_at,created_at")
+          .eq("company_id", company.id)
+          .order("created_at"),
+        supabase
+          .from("hr_time_clock_period_closures")
+          .select("*")
+          .eq("company_id", company.id)
+          .order("created_at", { ascending: false })
+          .limit(20),
+        supabase.rpc("hr_time_clock_pin_status", { p_company_id: company.id }),
+      ]);
+
+    if (summariesRes.error || devicesRes.error) {
+      setMigrationMissing(true);
+      return;
+    }
+    setMigrationMissing(false);
+    setSummaries((summariesRes.data ?? []) as Summary[]);
+    setPunches((punchesRes.data ?? []) as EffectivePunch[]);
+    setAdjustments((adjustmentsRes.data ?? []) as Adjustment[]);
+    setDevices((devicesRes.data ?? []) as Device[]);
+    setClosures((closuresRes.data ?? []) as Closure[]);
+    const pins: Record<string, { has_pin: boolean; locked_until: string | null }> = {};
+    for (const row of (pinsRes.data ?? []) as Array<{
+      employee_id: string;
+      has_pin: boolean;
+      locked_until: string | null;
+    }>) {
+      pins[row.employee_id] = { has_pin: row.has_pin, locked_until: row.locked_until };
+    }
+    setPinStatus(pins);
+  }, [company, periodStart, periodEnd]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+  useEffect(() => {
+    if (company && canView) void loadTimeClock();
+  }, [company, canView, loadTimeClock]);
+
+  // URLs assinadas das selfies (bucket privado; só gestor lê).
+  useEffect(() => {
+    if (!canManage) return;
+    const missing = punches.filter((p) => p.selfie_path && !selfieUrls[p.id]);
+    if (missing.length === 0) return;
+    void (async () => {
+      const entries: Record<string, string> = {};
+      for (const punch of missing.slice(0, 60)) {
+        const { data } = await supabase.storage
+          .from("time-clock-selfies")
+          .createSignedUrl(punch.selfie_path as string, 3600);
+        if (data?.signedUrl) entries[punch.id] = data.signedUrl;
+      }
+      if (Object.keys(entries).length > 0) {
+        setSelfieUrls((current) => ({ ...current, ...entries }));
+      }
+    })();
+  }, [punches, canManage, selfieUrls]);
+
+  const employeeName = useCallback(
+    (id: string) => employees.find((e) => e.id === id)?.name ?? "Colaborador",
+    [employees],
+  );
+
+  const today = todaySaoPaulo();
+  const todaySummaries = useMemo(
+    () => summaries.filter((s) => s.work_date === today),
+    [summaries, today],
+  );
+  const filteredSummaries = useMemo(
+    () => summaries.filter((s) => employeeFilter === "all" || s.employee_id === employeeFilter),
+    [summaries, employeeFilter],
+  );
+  const filteredPunches = useMemo(
+    () => punches.filter((p) => employeeFilter === "all" || p.employee_id === employeeFilter),
+    [punches, employeeFilter],
+  );
+  const totals = useMemo(() => {
+    const sum = (fn: (s: Summary) => number) =>
+      filteredSummaries.reduce((acc, s) => acc + fn(s), 0);
+    return {
+      worked: sum((s) => s.worked_minutes ?? 0),
+      overtimeMoney: sum((s) => (s.overtime_pay_mode === "money" ? s.overtime_minutes : 0)),
+      overtimeBank: sum((s) => (s.overtime_pay_mode === "bank" ? s.overtime_minutes : 0)),
+      late: sum((s) => s.late_minutes),
+      absences: filteredSummaries.filter((s) => s.is_absent).length,
+      incomplete: filteredSummaries.filter((s) => s.status === "incomplete").length,
+    };
+  }, [filteredSummaries]);
+
+  const periodIsClosed = useMemo(() => {
+    const covering = closures.filter(
+      (c) => closeStart >= c.period_start && closeEnd <= c.period_end,
+    );
+    return covering.length > 0 && covering[0].action === "close";
+  }, [closures, closeStart, closeEnd]);
+
+  const refreshSummaries = async () => {
+    if (!company) return;
+    setRefreshing(true);
+    const { error } = await supabase.rpc("hr_time_clock_refresh_summaries", {
+      p_company_id: company.id,
+      p_start: periodStart,
+      p_end: periodEnd,
+    });
+    setRefreshing(false);
+    if (error) {
+      toast({
+        title: "Não foi possível recalcular",
+        description: error.message,
+        variant: "destructive",
+      });
+      return;
+    }
+    toast({ title: "Resumo recalculado" });
+    void loadTimeClock();
+  };
+
+  const createDevice = async () => {
+    if (!company || !deviceName.trim()) return;
+    const { data, error } = await supabase.rpc("hr_time_clock_create_device", {
+      p_company_id: company.id,
+      p_name: deviceName.trim(),
+    });
+    if (error) {
+      toast({
+        title: "Não foi possível criar o aparelho",
+        description: error.message,
+        variant: "destructive",
+      });
+      return;
+    }
+    setNewToken((data as { device_token: string }).device_token);
+    setDeviceName("");
+    void loadTimeClock();
+  };
+
+  const rotateDevice = async (device: Device) => {
+    const { data, error } = await supabase.rpc("hr_time_clock_rotate_device", {
+      p_device_id: device.id,
+    });
+    if (error) {
+      toast({
+        title: "Não foi possível gerar novo token",
+        description: error.message,
+        variant: "destructive",
+      });
+      return;
+    }
+    setNewToken((data as { device_token: string }).device_token);
+    void loadTimeClock();
+  };
+
+  const toggleDevice = async (device: Device, active: boolean) => {
+    const { error } = await supabase
+      .from("hr_time_clock_devices")
+      .update({ is_active: active, updated_at: new Date().toISOString() })
+      .eq("id", device.id);
+    if (error) {
+      toast({
+        title: "Não foi possível atualizar o aparelho",
+        description: error.message,
+        variant: "destructive",
+      });
+      return;
+    }
+    void loadTimeClock();
+  };
+
+  const savePin = async () => {
+    if (!pinEmployee) return;
+    const { error } = await supabase.rpc("hr_time_clock_set_pin", {
+      p_employee_id: pinEmployee.id,
+      p_pin: pinValue,
+    });
+    if (error) {
+      toast({
+        title: "Não foi possível salvar o PIN",
+        description: error.message,
+        variant: "destructive",
+      });
+      return;
+    }
+    toast({ title: `PIN de ${pinEmployee.name} salvo` });
+    setPinEmployee(null);
+    setPinValue("");
+    void loadTimeClock();
+  };
+
+  const submitAdjustment = async () => {
+    if (!company || !adjustEmployeeId) return;
+    const corrected =
+      adjustType === "void_punch"
+        ? null
+        : new Date(`${adjustDate}T${adjustTime}:00-03:00`).toISOString();
+    const { error } = await supabase.rpc("hr_time_clock_adjust_punch", {
+      p_company_id: company.id,
+      p_employee_id: adjustEmployeeId,
+      p_work_date: adjustDate,
+      p_adjustment_type: adjustType,
+      p_punch_type: adjustPunchType,
+      p_corrected_punched_at: corrected,
+      p_reason: adjustReason,
+    });
+    if (error) {
+      toast({
+        title: "Não foi possível ajustar",
+        description: error.message,
+        variant: "destructive",
+      });
+      return;
+    }
+    toast({ title: "Ajuste registrado com auditoria" });
+    setAdjustOpen(false);
+    setAdjustReason("");
+    void loadTimeClock();
+  };
+
+  const closePeriod = async () => {
+    if (!company) return;
+    const { data, error } = await supabase.rpc("hr_time_clock_close_period", {
+      p_company_id: company.id,
+      p_start: closeStart,
+      p_end: closeEnd,
+      p_reason: closeReason || null,
+    });
+    if (error) {
+      toast({
+        title: "Não foi possível fechar",
+        description: error.message,
+        variant: "destructive",
+      });
+      return;
+    }
+    const incomplete = (data as { incomplete_days?: number })?.incomplete_days ?? 0;
+    toast({
+      title: "Período fechado",
+      description:
+        incomplete > 0
+          ? `Atenção: ${incomplete} dia(s) incompleto(s) no período — eles não geram horas até serem resolvidos.`
+          : "Registros do período travados para ajuste.",
+    });
+    setCloseReason("");
+    void loadTimeClock();
+  };
+
+  const reopenPeriod = async () => {
+    if (!company) return;
+    const { error } = await supabase.rpc("hr_time_clock_reopen_period", {
+      p_company_id: company.id,
+      p_start: closeStart,
+      p_end: closeEnd,
+      p_reason: closeReason,
+    });
+    if (error) {
+      toast({
+        title: "Não foi possível reabrir",
+        description: error.message,
+        variant: "destructive",
+      });
+      return;
+    }
+    toast({ title: "Período reaberto (registrado no histórico)" });
+    setCloseReason("");
+    void loadTimeClock();
+  };
+
+  if (loading || permissionLoading) {
+    return (
+      <BusinessLayout
+        companySlug={slug || ""}
+        companyName="Carregando..."
+        companyId=""
+        userRole="loading"
+      >
+        <div className="flex min-h-[60vh] items-center justify-center">
+          <div className="h-8 w-8 animate-spin rounded-full border-b-2 border-primary" />
+        </div>
+      </BusinessLayout>
+    );
+  }
+
+  if (!company || !currentUser || !canView) {
+    return (
+      <BusinessLayout
+        companySlug={slug || ""}
+        companyName={company?.name || "Acesso Negado"}
+        companyId={company?.id || ""}
+        userRole={isAdministrator ? "owner" : userRole}
+        currentUser={currentUser as never}
+      >
+        <div className="flex min-h-[60vh] items-center justify-center p-6">
+          <Card className="w-full max-w-md">
+            <CardHeader>
+              <CardTitle>Acesso Negado</CardTitle>
+              <CardDescription>Você não possui permissão para visualizar o ponto.</CardDescription>
+            </CardHeader>
+          </Card>
+        </div>
+      </BusinessLayout>
+    );
+  }
+
+  const kioskUrl = `${window.location.origin}/${company.slug}/ponto`;
+
+  return (
+    <BusinessLayout
+      companySlug={company.slug}
+      companyName={company.name}
+      companyId={company.id}
+      userRole={isAdministrator ? "owner" : userRole}
+      currentUser={currentUser as never}
+    >
+      <div className="w-full space-y-6 p-4 sm:p-6 sm:px-10">
+        <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+          <div>
+            <h1 className="text-3xl font-bold text-gradient">Ponto</h1>
+            <p className="mt-1 text-muted-foreground">
+              Quiosque selfie + PIN, espelho com auditoria e resumo ligado à folha.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button asChild variant="outline">
+              <Link to={`/${company.slug}/ponto`} target="_blank" rel="noreferrer">
+                <MonitorSmartphone className="mr-2 h-4 w-4" /> Abrir quiosque
+              </Link>
+            </Button>
+            {canManage && (
+              <>
+                <Button
+                  variant="outline"
+                  onClick={() => void refreshSummaries()}
+                  disabled={refreshing}
+                >
+                  <RefreshCw className={`mr-2 h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
+                  Recalcular resumo
+                </Button>
+                <Button variant="neon" onClick={() => setAdjustOpen(true)}>
+                  <Plus className="mr-2 h-4 w-4" /> Ajustar ponto
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {migrationMissing && (
+          <Card className="border-amber-500/50">
+            <CardHeader>
+              <CardTitle>Migration 2270 ainda não aplicada</CardTitle>
+              <CardDescription>
+                Aplique a migration do ponto no Supabase para ativar aparelhos, registros e resumo.
+                A tela já está pronta.
+              </CardDescription>
+            </CardHeader>
+          </Card>
+        )}
+
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="space-y-1">
+            <Label className="text-xs text-muted-foreground">Início</Label>
+            <Input
+              type="date"
+              value={periodStart}
+              onChange={(e) => setPeriodStart(e.target.value)}
+            />
+          </div>
+          <div className="space-y-1">
+            <Label className="text-xs text-muted-foreground">Fim</Label>
+            <Input type="date" value={periodEnd} onChange={(e) => setPeriodEnd(e.target.value)} />
+          </div>
+          <div className="space-y-1">
+            <Label className="text-xs text-muted-foreground">Colaborador</Label>
+            <Select value={employeeFilter} onValueChange={setEmployeeFilter}>
+              <SelectTrigger className="w-56">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Todos</SelectItem>
+                {employees.map((employee) => (
+                  <SelectItem key={employee.id} value={employee.id}>
+                    {employee.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+
+        <Tabs defaultValue="today">
+          <TabsList>
+            <TabsTrigger value="today">Hoje</TabsTrigger>
+            <TabsTrigger value="mirror">Espelho e resumo</TabsTrigger>
+            <TabsTrigger value="devices">Aparelhos e PINs</TabsTrigger>
+            <TabsTrigger value="closing">Fechamento</TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="today">
+            <Card>
+              <CardHeader>
+                <CardTitle>Hoje ({formatDateBR(today)})</CardTitle>
+                <CardDescription>
+                  Quem entrou, quem está em intervalo, quem já saiu e quem faltou ou atrasou.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Colaborador</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead>Entrada</TableHead>
+                      <TableHead>Intervalo</TableHead>
+                      <TableHead>Saída</TableHead>
+                      <TableHead>Trabalhado</TableHead>
+                      <TableHead>Atraso</TableHead>
+                      <TableHead>Hora extra</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {employees
+                      .filter((e) => employeeFilter === "all" || e.id === employeeFilter)
+                      .map((employee) => {
+                        const summary = todaySummaries.find((s) => s.employee_id === employee.id);
+                        return (
+                          <TableRow key={employee.id}>
+                            <TableCell>
+                              <div className="flex items-center gap-2">
+                                <Avatar className="h-8 w-8">
+                                  {employee.avatar_url && (
+                                    <AvatarImage src={employee.avatar_url} alt="" />
+                                  )}
+                                  <AvatarFallback>{initials(employee.name)}</AvatarFallback>
+                                </Avatar>
+                                <span className="font-medium">{employee.name}</span>
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              <Badge
+                                variant={
+                                  summary?.status === "incomplete" ? "destructive" : "outline"
+                                }
+                              >
+                                {summary ? SUMMARY_STATUS_LABEL[summary.status] : "Sem registro"}
+                              </Badge>
+                            </TableCell>
+                            <TableCell>{formatTime(summary?.clock_in_at)}</TableCell>
+                            <TableCell>
+                              {formatTime(summary?.break_start_at)} –{" "}
+                              {formatTime(summary?.break_end_at)}
+                            </TableCell>
+                            <TableCell>{formatTime(summary?.clock_out_at)}</TableCell>
+                            <TableCell>{formatMinutes(summary?.worked_minutes)}</TableCell>
+                            <TableCell>{formatMinutes(summary?.late_minutes ?? 0)}</TableCell>
+                            <TableCell>
+                              {summary && summary.overtime_minutes > 0
+                                ? `${formatMinutes(summary.overtime_minutes)} (${summary.overtime_pay_mode === "bank" ? "banco" : "dinheiro"})`
+                                : "—"}
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="mirror" className="space-y-6">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+              {[
+                ["Horas trabalhadas", formatMinutes(totals.worked)],
+                ["Hora extra (dinheiro)", formatMinutes(totals.overtimeMoney)],
+                ["Hora extra (banco)", formatMinutes(totals.overtimeBank)],
+                ["Atrasos", formatMinutes(totals.late)],
+                ["Faltas / incompletos", `${totals.absences} / ${totals.incomplete}`],
+              ].map(([label, value]) => (
+                <Card key={label}>
+                  <CardContent className="p-5">
+                    <p className="text-sm text-muted-foreground">{label}</p>
+                    <p className="mt-1 text-2xl font-bold">{value}</p>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>Resumo diário</CardTitle>
+                <CardDescription>
+                  Alimenta jornada, hora extra e banco de horas da base de RH. Dia incompleto não
+                  gera horas até ser resolvido.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Data</TableHead>
+                      <TableHead>Colaborador</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead>Entrada</TableHead>
+                      <TableHead>Intervalo</TableHead>
+                      <TableHead>Saída</TableHead>
+                      <TableHead>Trabalhado</TableHead>
+                      <TableHead>Esperado</TableHead>
+                      <TableHead>Extra</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filteredSummaries.map((summary) => (
+                      <TableRow key={`${summary.employee_id}-${summary.work_date}`}>
+                        <TableCell>{formatDateBR(summary.work_date)}</TableCell>
+                        <TableCell className="font-medium">
+                          {employeeName(summary.employee_id)}
+                        </TableCell>
+                        <TableCell>
+                          <Badge
+                            variant={summary.status === "incomplete" ? "destructive" : "outline"}
+                          >
+                            {SUMMARY_STATUS_LABEL[summary.status]}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>{formatTime(summary.clock_in_at)}</TableCell>
+                        <TableCell>{formatMinutes(summary.break_minutes)}</TableCell>
+                        <TableCell>{formatTime(summary.clock_out_at)}</TableCell>
+                        <TableCell>{formatMinutes(summary.worked_minutes)}</TableCell>
+                        <TableCell>{formatMinutes(summary.expected_minutes)}</TableCell>
+                        <TableCell>
+                          {summary.overtime_minutes > 0
+                            ? `${formatMinutes(summary.overtime_minutes)} (${summary.overtime_pay_mode === "bank" ? "banco" : "dinheiro"})`
+                            : "—"}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                    {filteredSummaries.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={9} className="text-center text-muted-foreground">
+                          Sem resumo no período. Use "Recalcular resumo".
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>Registros e selfies</CardTitle>
+                <CardDescription>
+                  Registro original nunca é apagado; correção e anulação ficam no histórico.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Selfie</TableHead>
+                      <TableHead>Data</TableHead>
+                      <TableHead>Colaborador</TableHead>
+                      <TableHead>Tipo</TableHead>
+                      <TableHead>Horário efetivo</TableHead>
+                      <TableHead>Origem</TableHead>
+                      <TableHead>Ajuste</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filteredPunches.map((punch) => (
+                      <TableRow key={punch.id} className={punch.is_voided ? "opacity-50" : ""}>
+                        <TableCell>
+                          {punch.selfie_path && selfieUrls[punch.id] ? (
+                            <a href={selfieUrls[punch.id]} target="_blank" rel="noreferrer">
+                              <img
+                                src={selfieUrls[punch.id]}
+                                alt="Selfie do registro"
+                                className="h-12 w-12 rounded-md object-cover"
+                              />
+                            </a>
+                          ) : (
+                            <Camera className="h-5 w-5 text-muted-foreground" />
+                          )}
+                        </TableCell>
+                        <TableCell>{formatDateBR(punch.work_date)}</TableCell>
+                        <TableCell className="font-medium">
+                          {employeeName(punch.employee_id)}
+                        </TableCell>
+                        <TableCell>{PUNCH_LABEL[punch.punch_type]}</TableCell>
+                        <TableCell>
+                          {formatTime(punch.effective_punched_at)}
+                          {punch.effective_punched_at !== punch.original_punched_at && (
+                            <span className="block text-xs text-muted-foreground">
+                              original {formatTime(punch.original_punched_at)}
+                            </span>
+                          )}
+                        </TableCell>
+                        <TableCell>{punch.source === "kiosk" ? "Quiosque" : "Manual"}</TableCell>
+                        <TableCell>
+                          {punch.is_voided ? (
+                            <Badge variant="destructive">Anulado</Badge>
+                          ) : punch.last_adjustment_reason ? (
+                            <span className="text-xs text-muted-foreground">
+                              {punch.last_adjustment_reason}
+                            </span>
+                          ) : (
+                            "—"
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                    {filteredPunches.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={7} className="text-center text-muted-foreground">
+                          Nenhum registro no período.
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </TableBody>
+                </Table>
+                {adjustments.length > 0 && (
+                  <div className="mt-6 space-y-2">
+                    <h3 className="font-semibold">Histórico de ajustes</h3>
+                    {adjustments
+                      .filter((a) => employeeFilter === "all" || a.employee_id === employeeFilter)
+                      .map((adjustment) => (
+                        <p key={adjustment.id} className="text-sm text-muted-foreground">
+                          {formatDateBR(adjustment.work_date)} ·{" "}
+                          {employeeName(adjustment.employee_id)} ·{" "}
+                          {ADJUSTMENT_LABEL[adjustment.adjustment_type]} (
+                          {PUNCH_LABEL[adjustment.punch_type]})
+                          {adjustment.original_punched_at &&
+                            ` de ${formatTime(adjustment.original_punched_at)}`}
+                          {adjustment.corrected_punched_at &&
+                            ` para ${formatTime(adjustment.corrected_punched_at)}`}
+                          {" — "}
+                          {adjustment.reason}
+                        </p>
+                      ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="devices" className="space-y-6">
+            <Card>
+              <CardHeader>
+                <CardTitle>Aparelhos de ponto</CardTitle>
+                <CardDescription>
+                  Crie o aparelho, copie o token (ele só aparece uma vez) e ative o tablet em{" "}
+                  <span className="font-medium">{kioskUrl}</span>.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {canManage && (
+                  <div className="flex flex-wrap gap-2">
+                    <Input
+                      value={deviceName}
+                      onChange={(e) => setDeviceName(e.target.value)}
+                      placeholder="Nome do aparelho (ex.: Recepção)"
+                      className="max-w-xs"
+                    />
+                    <Button onClick={() => void createDevice()} disabled={!deviceName.trim()}>
+                      <Plus className="mr-2 h-4 w-4" /> Criar aparelho
+                    </Button>
+                  </div>
+                )}
+                {newToken && (
+                  <div className="rounded-md border border-primary/40 bg-primary/5 p-4">
+                    <p className="text-sm font-medium">
+                      Token do aparelho — copie agora, ele não será mostrado de novo:
+                    </p>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <code className="break-all rounded bg-muted px-2 py-1 text-sm">
+                        {newToken}
+                      </code>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(newToken);
+                          toast({ title: "Token copiado" });
+                        }}
+                      >
+                        <Copy className="mr-1 h-4 w-4" /> Copiar
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => setNewToken(null)}>
+                        Já copiei
+                      </Button>
+                    </div>
+                  </div>
+                )}
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Aparelho</TableHead>
+                      <TableHead>Ativo</TableHead>
+                      <TableHead>Último uso</TableHead>
+                      <TableHead className="text-right">Ações</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {devices.map((device) => (
+                      <TableRow key={device.id}>
+                        <TableCell className="font-medium">{device.name}</TableCell>
+                        <TableCell>
+                          <Switch
+                            checked={device.is_active}
+                            disabled={!canManage}
+                            onCheckedChange={(checked) => void toggleDevice(device, checked)}
+                          />
+                        </TableCell>
+                        <TableCell>
+                          {device.last_seen_at
+                            ? `${formatDateBR(device.last_seen_at.slice(0, 10))} ${formatTime(device.last_seen_at)}`
+                            : "Nunca"}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          {canManage && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => void rotateDevice(device)}
+                            >
+                              <RotateCcw className="mr-1 h-4 w-4" /> Novo token
+                            </Button>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                    {devices.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={4} className="text-center text-muted-foreground">
+                          Nenhum aparelho criado ainda.
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>PINs dos colaboradores</CardTitle>
+                <CardDescription>
+                  PIN pessoal de 4 a 8 dígitos, guardado com hash. Cinco erros bloqueiam por 15
+                  minutos.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Colaborador</TableHead>
+                      <TableHead>PIN</TableHead>
+                      <TableHead className="text-right">Ações</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {employees.map((employee) => {
+                      const status = pinStatus[employee.id];
+                      const locked =
+                        status?.locked_until && new Date(status.locked_until) > new Date();
+                      return (
+                        <TableRow key={employee.id}>
+                          <TableCell className="font-medium">{employee.name}</TableCell>
+                          <TableCell>
+                            {locked ? (
+                              <Badge variant="destructive">
+                                Bloqueado até {formatTime(status.locked_until)}
+                              </Badge>
+                            ) : status?.has_pin ? (
+                              <Badge variant="outline">Cadastrado</Badge>
+                            ) : (
+                              <Badge variant="secondary">Sem PIN</Badge>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {canManage && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  setPinEmployee(employee);
+                                  setPinValue("");
+                                }}
+                              >
+                                <KeyRound className="mr-1 h-4 w-4" />
+                                {status?.has_pin ? "Redefinir PIN" : "Cadastrar PIN"}
+                              </Button>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="closing" className="space-y-6">
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  {periodIsClosed ? <Lock className="h-5 w-5" /> : <Unlock className="h-5 w-5" />}
+                  Fechamento do período
+                </CardTitle>
+                <CardDescription>
+                  Fechar trava registros e ajustes das datas escolhidas. Reabrir exige motivo e fica
+                  no histórico.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="flex flex-wrap items-end gap-3">
+                  <div className="space-y-1">
+                    <Label className="text-xs text-muted-foreground">Início</Label>
+                    <Input
+                      type="date"
+                      value={closeStart}
+                      onChange={(e) => setCloseStart(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs text-muted-foreground">Fim</Label>
+                    <Input
+                      type="date"
+                      value={closeEnd}
+                      onChange={(e) => setCloseEnd(e.target.value)}
+                    />
+                  </div>
+                  <Badge variant={periodIsClosed ? "destructive" : "outline"}>
+                    {periodIsClosed ? "Período fechado" : "Período aberto"}
+                  </Badge>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs text-muted-foreground">
+                    Motivo (obrigatório para reabrir)
+                  </Label>
+                  <Textarea
+                    value={closeReason}
+                    onChange={(e) => setCloseReason(e.target.value)}
+                    placeholder="Ex.: fechamento da folha de dezembro"
+                  />
+                </div>
+                {canManage && (
+                  <div className="flex gap-2">
+                    <Button onClick={() => void closePeriod()} disabled={periodIsClosed}>
+                      <Lock className="mr-2 h-4 w-4" /> Fechar período
+                    </Button>
+                    <Button
+                      variant="outline"
+                      onClick={() => void reopenPeriod()}
+                      disabled={!periodIsClosed || closeReason.trim().length < 3}
+                    >
+                      <Unlock className="mr-2 h-4 w-4" /> Reabrir período
+                    </Button>
+                  </div>
+                )}
+                {closures.length > 0 && (
+                  <div className="space-y-2">
+                    <h3 className="flex items-center gap-2 font-semibold">
+                      <CalendarClock className="h-4 w-4" /> Histórico
+                    </h3>
+                    {closures.map((closure) => (
+                      <p key={closure.id} className="text-sm text-muted-foreground">
+                        {closure.action === "close" ? "Fechamento" : "Reabertura"} de{" "}
+                        {formatDateBR(closure.period_start)} a {formatDateBR(closure.period_end)}
+                        {closure.reason ? ` — ${closure.reason}` : ""} (
+                        {formatDateBR(closure.created_at.slice(0, 10))}{" "}
+                        {formatTime(closure.created_at)})
+                      </p>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+        </Tabs>
+      </div>
+
+      <Dialog open={pinEmployee !== null} onOpenChange={(open) => !open && setPinEmployee(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>PIN de {pinEmployee?.name}</DialogTitle>
+            <DialogDescription>
+              PIN pessoal de 4 a 8 dígitos para bater o ponto no quiosque.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <Label htmlFor="pin-value">PIN</Label>
+            <Input
+              id="pin-value"
+              inputMode="numeric"
+              autoComplete="off"
+              value={pinValue}
+              onChange={(e) => setPinValue(e.target.value.replace(/\D/g, "").slice(0, 8))}
+              placeholder="Ex.: 1234"
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setPinEmployee(null)}>
+              Cancelar
+            </Button>
+            <Button onClick={() => void savePin()} disabled={pinValue.length < 4}>
+              Salvar PIN
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={adjustOpen} onOpenChange={setAdjustOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Ajustar ponto</DialogTitle>
+            <DialogDescription>
+              O registro original nunca é apagado: o ajuste fica no histórico com motivo.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="space-y-1">
+              <Label>Colaborador</Label>
+              <Select value={adjustEmployeeId} onValueChange={setAdjustEmployeeId}>
+                <SelectTrigger>
+                  <SelectValue placeholder="Selecione" />
+                </SelectTrigger>
+                <SelectContent>
+                  {employees.map((employee) => (
+                    <SelectItem key={employee.id} value={employee.id}>
+                      {employee.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label>Data</Label>
+                <Input
+                  type="date"
+                  value={adjustDate}
+                  onChange={(e) => setAdjustDate(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label>Tipo de registro</Label>
+                <Select
+                  value={adjustPunchType}
+                  onValueChange={(value) => setAdjustPunchType(value as PunchType)}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(Object.keys(PUNCH_LABEL) as PunchType[]).map((type) => (
+                      <SelectItem key={type} value={type}>
+                        {PUNCH_LABEL[type]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label>Ajuste</Label>
+                <Select
+                  value={adjustType}
+                  onValueChange={(value) => setAdjustType(value as Adjustment["adjustment_type"])}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="add_punch">Adicionar registro esquecido</SelectItem>
+                    <SelectItem value="correct_time">Corrigir horário</SelectItem>
+                    <SelectItem value="void_punch">Anular registro</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              {adjustType !== "void_punch" && (
+                <div className="space-y-1">
+                  <Label>Horário</Label>
+                  <Input
+                    type="time"
+                    value={adjustTime}
+                    onChange={(e) => setAdjustTime(e.target.value)}
+                  />
+                </div>
+              )}
+            </div>
+            <div className="space-y-1">
+              <Label>Motivo</Label>
+              <Textarea
+                value={adjustReason}
+                onChange={(e) => setAdjustReason(e.target.value)}
+                placeholder="Ex.: esqueceu de registrar a saída"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setAdjustOpen(false)}>
+              Cancelar
+            </Button>
+            <Button
+              onClick={() => void submitAdjustment()}
+              disabled={!adjustEmployeeId || adjustReason.trim().length < 3}
+            >
+              Registrar ajuste
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </BusinessLayout>
+  );
+}

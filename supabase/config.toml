@@ -64,3 +64,6 @@ verify_jwt = true
 
 [functions.process-scheduled-payouts]
 verify_jwt = false
+
+[functions.time-clock-kiosk]
+verify_jwt = false

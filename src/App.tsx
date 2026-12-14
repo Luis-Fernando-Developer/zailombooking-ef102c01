@@ -59,6 +59,8 @@ import BusinessChat from "./pages/business/Chat";
 import BusinessMarketing from "./pages/business/Marketing";
 import HumanResources from "./pages/business/HumanResources";
 import HrPayrollSettings from "./pages/business/HrPayrollSettings";
+import HrTimeClock from "./pages/business/HrTimeClock";
+import TimeClockKiosk from "./pages/business/TimeClockKiosk";
 import HrDocuments from "./pages/business/HrDocuments";
 import HrEvaluations from "./pages/business/HrEvaluations";
 import HrHistory from "./pages/business/HrHistory";
@@ -133,6 +135,15 @@ const App = () => (
               }
             />
             <Route path="/:slug/admin/recursos-humanos/documentos" element={<RequireBusinessAuth><HrDocuments /></RequireBusinessAuth>} />
+            <Route
+              path="/:slug/admin/recursos-humanos/ponto"
+              element={
+                <RequireBusinessAuth>
+                  <HrTimeClock />
+                </RequireBusinessAuth>
+              }
+            />
+            <Route path="/:slug/ponto" element={<TimeClockKiosk />} />
             <Route path="/:slug/admin/recursos-humanos/avaliacoes" element={<RequireBusinessAuth><HrEvaluations /></RequireBusinessAuth>} />
             <Route path="/:slug/admin/recursos-humanos/historico" element={<RequireBusinessAuth><HrHistory /></RequireBusinessAuth>} />
             <Route path="/:slug/admin/configuracoes" element={<RequireBusinessAuth><RequireRole allow={['owner','manager']}><BusinessSettings /></RequireRole></RequireBusinessAuth>} />

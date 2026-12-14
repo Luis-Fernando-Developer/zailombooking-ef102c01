@@ -38,6 +38,15 @@ const hrModules=[
  {title:"Férias",description:"Organização, solicitações, aprovações e histórico de férias.",permission:"hr.manage_vacations",icon:CalendarDays,path:"ausencias",action:"Gerenciar"},
  {title:"Afastamentos",description:"Registro e acompanhamento de afastamentos e ocorrências.",permission:"hr.manage_absences",icon:HeartPulse,path:"ausencias",action:"Gerenciar"},
  {title:"Jornada / Ponto",description:"Jornadas, escalas, ponto, horas extras e banco de horas.",permission:"hr.manage_attendance",icon:Clock3,path:"horarios",action:"Gerenciar"},
+ {
+  title: "Ponto (quiosque)",
+  description:
+    "Ponto real no tablet com selfie + PIN, espelho com auditoria, aparelhos e fechamento de período.",
+  permission: "hr.manage_attendance",
+  icon: Clock3,
+  path: "recursos-humanos/ponto",
+  action: "Gerenciar",
+},
  {title:"Documentos",description:"Documentos administrativos e histórico documental dos colaboradores.",permission:"hr.manage_documents",icon:FileText,path:"recursos-humanos/documentos",action:"Gerenciar"},
  {title:"Avaliações",description:"Avaliações de desempenho, feedbacks e histórico profissional.",permission:"hr.manage_evaluations",icon:ClipboardList,path:"recursos-humanos/avaliacoes",action:"Gerenciar"},
  {title:"Histórico",description:"Linha do tempo das principais alterações administrativas do colaborador.",permission:"hr.manage_employees",icon:Activity,path:"recursos-humanos/historico",action:"Ver histórico"},
