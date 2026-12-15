@@ -198,3 +198,90 @@ export function payrollItemAmount(calc: "percent" | "fixed", value: number, base
   if (calc === "percent") return roundMoney((base * value) / 100);
   return roundMoney(value);
 }
+
+/**
+ * Faixa da tabela progressiva do INSS (hr_inss_brackets, migration
+ * 2277). A tabela mora no banco, versionada por ano de competência,
+ * para atualizar quando o governo publicar tabela nova sem mexer no
+ * código. salary_to é o teto da faixa; acima do teto da última faixa
+ * o desconto trava.
+ */
+export interface HrInssBracket {
+  id?: string;
+  competence_year: number;
+  bracket_order: number;
+  salary_from: number;
+  salary_to: number;
+  /** Alíquota da faixa em % (ex.: 7.5, 9, 12, 14). */
+  rate: number;
+}
+
+export interface HrInssResult {
+  /** Desconto total, arredondado em centavos. */
+  amount: number;
+  /** Alíquota efetiva sobre o bruto, em % (ex.: 7,9 para bruto 2.307). */
+  effectiveRate: number;
+  /** Alíquota da faixa mais alta alcançada pelo salário, em %. */
+  bracketRate: number;
+  /** true quando o bruto passou do teto da última faixa. */
+  capped: boolean;
+  /** Ano da tabela usada. */
+  competenceYear: number;
+}
+
+/**
+ * Faixas vigentes: as do maior ano de competência que já começou
+ * (<= ano atual). Tabela de ano futuro cadastrada adiantada não entra
+ * antes da hora. Sem nenhuma faixa vigente, retorna [].
+ */
+export function currentInssBrackets(
+  brackets: HrInssBracket[],
+  currentYear: number = new Date().getFullYear(),
+): HrInssBracket[] {
+  const years = brackets
+    .map((b) => b.competence_year)
+    .filter((y) => y <= currentYear);
+  if (years.length === 0) return [];
+  const year = Math.max(...years);
+  return brackets
+    .filter((b) => b.competence_year === year)
+    .sort((a, b) => a.bracket_order - b.bracket_order);
+}
+
+/**
+ * INSS progressivo por fatia sobre o bruto (salário de contribuição):
+ * cada alíquota incide só sobre a parte do salário dentro da faixa.
+ * Ex. tabela 2026: bruto 2.307 → 121,58 (7,5% até 1.621) + 61,74
+ * (9% sobre 686) = 183,32. Retorna null sem faixas válidas — quem
+ * chama mostra aviso em vez de número errado.
+ */
+export function inssProgressive(
+  gross: number | null | undefined,
+  brackets: HrInssBracket[],
+): HrInssResult | null {
+  if (gross === null || gross === undefined || gross <= 0) return null;
+  const sorted = [...brackets]
+    .filter((b) => b.salary_to > 0 && b.rate >= 0)
+    .sort((a, b) => a.bracket_order - b.bracket_order);
+  if (sorted.length === 0) return null;
+
+  let previousTo = 0;
+  let total = 0;
+  let bracketRate = sorted[0].rate;
+  for (const bracket of sorted) {
+    const slice = Math.max(0, Math.min(gross, bracket.salary_to) - previousTo);
+    if (slice > 0) {
+      total += (slice * bracket.rate) / 100;
+      bracketRate = bracket.rate;
+    }
+    previousTo = Math.max(previousTo, bracket.salary_to);
+  }
+  const amount = roundMoney(total);
+  return {
+    amount,
+    effectiveRate: Math.round((amount / gross) * 1000) / 10,
+    bracketRate,
+    capped: gross > sorted[sorted.length - 1].salary_to,
+    competenceYear: sorted[0].competence_year,
+  };
+}

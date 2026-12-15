@@ -58,12 +58,16 @@ import {
 import {
   ADDITIONAL_SCOPE_LABEL,
   additionalsForEmployee,
+  currentInssBrackets,
   formatBRL,
   formatRegistration,
+  inssProgressive,
   payrollItemAmount,
   roundMoney,
   salaryBreakdown,
   type HrAdditionalScope,
+  type HrInssBracket,
+  type HrInssResult,
   type HrSalaryAdditional,
 } from "@/lib/hrSalary";
 
@@ -402,11 +406,13 @@ function AdditionalsEditor({
 const ITEM_PRESETS: Array<{
   name: string;
   kind: "deduction" | "benefit";
-  calc: "percent" | "fixed";
+  calc: "percent" | "fixed" | "inss";
   value: number;
   applies_to: "base" | "gross";
 }> = [
-  { name: "INSS", kind: "deduction", calc: "percent", value: 14, applies_to: "base" },
+  // INSS não é percentual fixo: é a tabela progressiva do governo
+  // sobre o bruto, calculada por funcionário (migration 2277).
+  { name: "INSS", kind: "deduction", calc: "inss", value: 0, applies_to: "gross" },
   { name: "Vale Transporte", kind: "deduction", calc: "percent", value: 6, applies_to: "base" },
   { name: "Vale Alimentação", kind: "benefit", calc: "fixed", value: 0, applies_to: "base" },
 ];
@@ -444,7 +450,7 @@ export default function HrPayrollSettings() {
   const [newItem, setNewItem] = useState({
     name: "",
     kind: "deduction" as "deduction" | "benefit",
-    calc: "percent" as "percent" | "fixed",
+    calc: "percent" as "percent" | "fixed" | "inss",
     value: "",
     applies_to: "base" as "base" | "gross",
   });
@@ -458,6 +464,17 @@ export default function HrPayrollSettings() {
     null,
   );
   const [deletingItem, setDeletingItem] = useState(false);
+  // Editor da tabela do INSS: ano em edição e rascunho das faixas.
+  const [inssYear, setInssYear] = useState<number | null>(null);
+  const [inssDraft, setInssDraft] = useState<Array<{
+    salary_from: string;
+    salary_to: string;
+    rate: string;
+  }> | null>(null);
+  const [newInssYear, setNewInssYear] = useState("");
+  const [savingInss, setSavingInss] = useState(false);
+  const [confirmInssSave, setConfirmInssSave] = useState(false);
+  const [seedingInss, setSeedingInss] = useState(false);
   const [busySectorId, setBusySectorId] = useState<string | null>(null);
   const [settingsDraft, setSettingsDraft] = useState({
     pay_mode: "single" as "single" | "advance",
@@ -571,26 +588,44 @@ export default function HrPayrollSettings() {
           baseSalaryOverride: emp.base_salary_override,
           additionals: additionalsForEmployee(hr.additionals, emp),
         });
-        const itemLines =
+        const itemLines: Array<{
+          item: (typeof hr.itemTypes)[number];
+          amount: number | null;
+          inss: HrInssResult | null;
+        }> =
           breakdown.gross !== null && breakdown.base !== null
             ? hr.itemTypes
                 .filter((item) => item.active)
-                .map((item) => ({
-                  item,
-                  amount: payrollItemAmount(
-                    item.calc,
-                    item.value,
-                    item.applies_to === "base" ? breakdown.base! : breakdown.gross!,
-                  ),
-                }))
+                .map((item) => {
+                  if (item.calc === "inss") {
+                    const inss = inssProgressive(
+                      breakdown.gross,
+                      currentInssBrackets(hr.inssBrackets),
+                    );
+                    return { item, amount: inss ? inss.amount : null, inss };
+                  }
+                  return {
+                    item,
+                    amount: payrollItemAmount(
+                      item.calc,
+                      item.value,
+                      item.applies_to === "base" ? breakdown.base! : breakdown.gross!,
+                    ),
+                    inss: null,
+                  };
+                })
             : [];
+        // Sem a tabela do INSS carregada, o líquido fica sem número:
+        // mostrar aviso é melhor que desconto errado.
+        const netBlockedByInss = itemLines.some((line) => line.amount === null);
         const netEstimate =
-          breakdown.gross !== null
+          breakdown.gross !== null && !netBlockedByInss
             ? roundMoney(
                 breakdown.gross +
                   itemLines.reduce(
                     (sum, line) =>
-                      sum + (line.item.kind === "benefit" ? line.amount : -line.amount),
+                      sum +
+                      (line.item.kind === "benefit" ? line.amount! : -line.amount!),
                     0,
                   ),
               )
@@ -603,9 +638,27 @@ export default function HrPayrollSettings() {
                 ? `a categoria "${group.name}" está sem base salarial definida`
                 : "sem categoria vinculada e sem valor próprio"
               : "a base está zerada";
-        return { employee: emp, group, position, fn, breakdown, itemLines, netEstimate, noReserveReason };
+        return {
+          employee: emp,
+          group,
+          position,
+          fn,
+          breakdown,
+          itemLines,
+          netEstimate,
+          netBlockedByInss,
+          noReserveReason,
+        };
       });
-  }, [employees, hr.groups, hr.positions, hr.functions, hr.additionals, hr.itemTypes]);
+  }, [
+    employees,
+    hr.groups,
+    hr.positions,
+    hr.functions,
+    hr.additionals,
+    hr.itemTypes,
+    hr.inssBrackets,
+  ]);
 
   const fixedRows = employeeRows.filter((row) => row.employee.employee_type === "fixo");
   const autonomousRows = employeeRows.filter((row) => row.employee.employee_type !== "fixo");
@@ -766,8 +819,9 @@ export default function HrPayrollSettings() {
       name: newItem.name.trim(),
       kind: newItem.kind,
       calc: newItem.calc,
-      value: Number(newItem.value || 0),
-      applies_to: newItem.applies_to,
+      // INSS progressivo não tem valor próprio: a conta vem das faixas.
+      value: newItem.calc === "inss" ? 0 : Number(newItem.value || 0),
+      applies_to: newItem.calc === "inss" ? ("gross" as const) : newItem.applies_to,
     };
     if (!item.name) {
       toast({
@@ -872,6 +926,209 @@ export default function HrPayrollSettings() {
       hr.reload();
     }
   };
+
+
+  // ---- Tabela progressiva do INSS (faixas no banco, migration 2277) ----
+  const INSS_2026_TEMPLATE: HrInssBracket[] = [
+    { competence_year: 2026, bracket_order: 1, salary_from: 0, salary_to: 1621.0, rate: 7.5 },
+    { competence_year: 2026, bracket_order: 2, salary_from: 1621.01, salary_to: 2902.84, rate: 9 },
+    { competence_year: 2026, bracket_order: 3, salary_from: 2902.85, salary_to: 4354.27, rate: 12 },
+    { competence_year: 2026, bracket_order: 4, salary_from: 4354.28, salary_to: 8475.55, rate: 14 },
+  ];
+
+  const inssYears = Array.from(new Set(hr.inssBrackets.map((b) => b.competence_year))).sort(
+    (a, b) => b - a,
+  );
+  const inssCurrent = currentInssBrackets(hr.inssBrackets);
+  const inssCurrentYear = inssCurrent[0]?.competence_year ?? null;
+  // Aviso de virada de ano dentro do próprio painel: o governo
+  // atualiza as faixas todo ano em janeiro; sem tabela do ano
+  // corrente, o dono vê o alerta e cadastra ele mesmo.
+  const inssCalendarYear = new Date().getFullYear();
+  const inssMissingCurrentYear =
+    hr.inssReady && hr.inssBrackets.length > 0 && !inssYears.includes(inssCalendarYear);
+  const inssUsingPreviousYear =
+    inssCurrentYear !== null && inssCurrentYear < inssCalendarYear;
+  const scrollToInssEditor = () => {
+    document
+      .getElementById("inss-brackets-editor")
+      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+  const startInssCurrentYear = () => {
+    const base = inssCurrent.length > 0 ? inssCurrent : INSS_2026_TEMPLATE;
+    setInssYear(inssCalendarYear);
+    setInssDraft(
+      base.map((b) => ({
+        salary_from: String(b.salary_from),
+        salary_to: String(b.salary_to),
+        rate: String(b.rate),
+      })),
+    );
+    scrollToInssEditor();
+  };
+  const inssEditingYear = inssYear ?? inssCurrentYear ?? inssYears[0] ?? null;
+  const inssRows =
+    inssDraft ??
+    hr.inssBrackets
+      .filter((b) => b.competence_year === inssEditingYear)
+      .sort((a, b) => a.bracket_order - b.bracket_order)
+      .map((b) => ({
+        salary_from: String(b.salary_from),
+        salary_to: String(b.salary_to),
+        rate: String(b.rate),
+      }));
+
+  const seedInss2026 = async () => {
+    if (!company || seedingInss) return;
+    setSeedingInss(true);
+    const { error } = await supabase.from("hr_inss_brackets").upsert(INSS_2026_TEMPLATE, {
+      onConflict: "competence_year,bracket_order",
+      ignoreDuplicates: true,
+    });
+    setSeedingInss(false);
+    if (error) {
+      toast({
+        title: "Não foi possível cadastrar a tabela do INSS",
+        description: error.message,
+        variant: "destructive",
+      });
+      return;
+    }
+    toast({ title: "Tabela do INSS de 2026 cadastrada" });
+    hr.reload();
+  };
+
+  const startNewInssYear = () => {
+    const year = Number(newInssYear);
+    if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+      toast({ title: "Informe o ano da nova tabela", variant: "destructive" });
+      return;
+    }
+    if (inssYears.includes(year)) {
+      toast({
+        title: `A tabela de ${year} já existe`,
+        description: "Selecione o ano acima para editar as faixas dele.",
+        variant: "destructive",
+      });
+      return;
+    }
+    const base = inssCurrent.length > 0 ? inssCurrent : INSS_2026_TEMPLATE;
+    setInssYear(year);
+    setInssDraft(
+      base.map((b) => ({
+        salary_from: String(b.salary_from),
+        salary_to: String(b.salary_to),
+        rate: String(b.rate),
+      })),
+    );
+    setNewInssYear("");
+    toast({
+      title: `Nova tabela de ${year}`,
+      description: "Ajuste as faixas copiadas e salve. Ela só vale a partir desse ano.",
+    });
+  };
+
+  const parseInssDraft = () => {
+    const rows = inssRows.map((row, index) => ({
+      bracket_order: index + 1,
+      salary_from: Number(row.salary_from.replace(",", ".")),
+      salary_to: Number(row.salary_to.replace(",", ".")),
+      rate: Number(row.rate.replace(",", ".")),
+    }));
+    const invalid =
+      rows.length === 0 ||
+      rows.some(
+        (row, index) =>
+          !Number.isFinite(row.salary_from) ||
+          !Number.isFinite(row.salary_to) ||
+          !Number.isFinite(row.rate) ||
+          row.salary_from < 0 ||
+          row.salary_to <= row.salary_from ||
+          row.rate < 0 ||
+          row.rate > 100 ||
+          (index > 0 && row.salary_to <= rows[index - 1].salary_to),
+      );
+    return invalid ? null : rows;
+  };
+
+  const saveInssBrackets = async () => {
+    if (!company || savingInss || inssEditingYear === null) return;
+    const rows = parseInssDraft();
+    if (!rows) {
+      toast({
+        title: "Faixas inválidas",
+        description:
+          "Confira os valores: cada faixa precisa de teto maior que o início, tetos em ordem crescente e alíquota entre 0% e 100%.",
+        variant: "destructive",
+      });
+      setConfirmInssSave(false);
+      return;
+    }
+    setSavingInss(true);
+    const { error } = await supabase.from("hr_inss_brackets").upsert(
+      rows.map((row) => ({
+        competence_year: inssEditingYear,
+        ...row,
+        updated_at: new Date().toISOString(),
+      })),
+      { onConflict: "competence_year,bracket_order" },
+    );
+    // Faixas removidas no editor saem do banco também.
+    const { error: deleteError } = error
+      ? { error: null }
+      : await supabase
+          .from("hr_inss_brackets")
+          .delete()
+          .eq("competence_year", inssEditingYear)
+          .gt("bracket_order", rows.length);
+    setSavingInss(false);
+    setConfirmInssSave(false);
+    const finalError = error || deleteError;
+    if (finalError) {
+      toast({
+        title: "Não foi possível salvar a tabela do INSS",
+        description: finalError.message,
+        variant: "destructive",
+      });
+      return;
+    }
+    toast({
+      title: `Tabela do INSS de ${inssEditingYear} salva`,
+      description: "O líquido estimado já usa as faixas novas.",
+    });
+    setInssDraft(null);
+    hr.reload();
+  };
+
+
+  const inssYearAlert = inssMissingCurrentYear ? (
+    <div className="rounded-lg border border-amber-500/60 bg-amber-500/10 p-3 space-y-2">
+      <p className="text-sm font-medium text-amber-700">
+        A tabela do INSS de {inssCalendarYear} ainda não foi cadastrada.
+      </p>
+      <p className="text-sm text-muted-foreground">
+        O governo atualiza as faixas todo ano, em janeiro. Enquanto a tabela de{" "}
+        {inssCalendarYear} não for cadastrada, o desconto continua usando a tabela de{" "}
+        {inssCurrentYear ?? "ano anterior"} e o líquido pode ficar diferente do desconto real.
+        Confira os valores na{" "}
+        <a
+          href="https://www.gov.br/inss/pt-br/direitos-e-deveres/inscricao-e-contribuicao/tabela-de-contribuicao-mensal"
+          target="_blank"
+          rel="noreferrer"
+          className="underline font-medium"
+        >
+          tabela oficial do INSS
+        </a>{" "}
+        e cadastre as faixas novas aqui mesmo. A tabela é única para todas as empresas:
+        atualizar uma vez vale para todas.
+      </p>
+      {canManage && (
+        <Button size="sm" variant="outline" onClick={startInssCurrentYear}>
+          Cadastrar tabela de {inssCalendarYear}
+        </Button>
+      )}
+    </div>
+  ) : null;
 
   const syncReserves = async () => {
     if (!company || syncing) return;
@@ -1306,11 +1563,13 @@ export default function HrPayrollSettings() {
             </CardTitle>
             <CardDescription>
               Tipos que a empresa aplica na folha. Percentual incide sobre a base ou o bruto;
-              valor fixo é em reais. O cálculo automático do INSS na folha fica para o passo da
-              folha de pagamento — aqui ficam os tipos configurados.
+              valor fixo é em reais. O INSS é calculado automaticamente pela tabela progressiva
+              do governo sobre o bruto de cada funcionário — as faixas ficam logo abaixo e são
+              atualizadas quando o governo publicar tabela nova.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
+            {inssYearAlert}
             <div className="flex flex-wrap gap-2">
               {ITEM_PRESETS.map((preset) => (
                 <Button
@@ -1340,7 +1599,12 @@ export default function HrPayrollSettings() {
                     {item.kind === "deduction" ? "Desconto" : "Benefício"}
                   </Badge>
                   <span className="font-medium flex-1 min-w-[120px]">{item.name}</span>
-                  {canManage ? (
+                  {item.calc === "inss" ? (
+                    <span className="text-sm text-muted-foreground">
+                      Tabela progressiva do governo · sobre o bruto
+                      {inssCurrentYear ? ` · tabela de ${inssCurrentYear}` : ""}
+                    </span>
+                  ) : canManage ? (
                     <div className="flex items-center gap-2">
                       <Label className="text-sm text-muted-foreground">
                         {item.calc === "percent"
@@ -1433,7 +1697,10 @@ export default function HrPayrollSettings() {
                   <Select
                     value={newItem.calc}
                     onValueChange={(v) =>
-                      setNewItem((prev) => ({ ...prev, calc: v as "percent" | "fixed" }))
+                      setNewItem((prev) => ({
+                        ...prev,
+                        calc: v as "percent" | "fixed" | "inss",
+                      }))
                     }
                   >
                     <SelectTrigger>
@@ -1442,6 +1709,7 @@ export default function HrPayrollSettings() {
                     <SelectContent>
                       <SelectItem value="percent">Percentual (%)</SelectItem>
                       <SelectItem value="fixed">Valor fixo (R$)</SelectItem>
+                      <SelectItem value="inss">INSS progressivo (tabela do governo)</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
@@ -1451,9 +1719,10 @@ export default function HrPayrollSettings() {
                     type="number"
                     min="0"
                     step="0.01"
-                    value={newItem.value}
+                    value={newItem.calc === "inss" ? "" : newItem.value}
+                    disabled={newItem.calc === "inss"}
                     onChange={(e) => setNewItem((prev) => ({ ...prev, value: e.target.value }))}
-                    placeholder="0"
+                    placeholder={newItem.calc === "inss" ? "automático" : "0"}
                   />
                 </div>
                 <Button
@@ -1465,6 +1734,219 @@ export default function HrPayrollSettings() {
                 </Button>
               </div>
             )}
+
+            {/* Tabela progressiva do INSS: faixas no banco, por ano */}
+            <div id="inss-brackets-editor" className="rounded-lg border p-3 space-y-3 scroll-mt-24">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="font-medium flex-1 min-w-[160px]">Tabela do INSS (progressiva)</p>
+                {inssCurrentYear && (
+                  <Badge variant="secondary">vigente: {inssCurrentYear}</Badge>
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Cada alíquota incide só sobre a fatia do bruto dentro da faixa; acima do teto da
+                última faixa o desconto trava. Esta tabela é única para todas as empresas — a
+                regra do governo é a mesma para todo mundo, então atualizar uma vez vale para
+                todas. Quando o governo publicar tabela nova, em janeiro, cadastre o ano novo
+                aqui — o cálculo passa a usar as faixas novas automaticamente a partir daquele
+                ano.
+              </p>
+              {!hr.inssReady ? (
+                <p className="text-sm text-amber-700">
+                  A tabela do INSS ainda não está disponível no banco. Enquanto isso, o líquido
+                  estimado fica sem número quando o INSS está ativo, para não mostrar desconto
+                  errado.
+                </p>
+              ) : hr.inssBrackets.length === 0 && inssDraft === null ? (
+                <div className="space-y-2">
+                  <p className="text-sm text-amber-700">
+                    Nenhuma faixa cadastrada ainda.
+                  </p>
+                  {canManage && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={seedingInss}
+                      onClick={() => void seedInss2026()}
+                    >
+                      {seedingInss ? "Cadastrando..." : "Cadastrar tabela de 2026 do governo"}
+                    </Button>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div className="space-y-1">
+                      <Label>Ano da tabela</Label>
+                      <Select
+                        value={inssEditingYear ? String(inssEditingYear) : undefined}
+                        onValueChange={(v) => {
+                          setInssYear(Number(v));
+                          setInssDraft(null);
+                        }}
+                      >
+                        <SelectTrigger className="w-32">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {Array.from(
+                            new Set([
+                              ...inssYears,
+                              ...(inssEditingYear ? [inssEditingYear] : []),
+                            ]),
+                          )
+                            .sort((a, b) => b - a)
+                            .map((year) => (
+                              <SelectItem key={year} value={String(year)}>
+                                {year}
+                                {year === inssCurrentYear ? " (vigente)" : ""}
+                              </SelectItem>
+                            ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    {canManage && (
+                      <div className="flex items-end gap-2">
+                        <div className="space-y-1">
+                          <Label>Novo ano</Label>
+                          <Input
+                            type="number"
+                            min="2000"
+                            max="2100"
+                            className="w-28"
+                            value={newInssYear}
+                            onChange={(e) => setNewInssYear(e.target.value)}
+                            placeholder="2027"
+                          />
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={!newInssYear || savingInss}
+                          onClick={startNewInssYear}
+                        >
+                          <Plus className="w-4 h-4 mr-1" />
+                          Cadastrar ano
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                  <div className="space-y-2">
+                    {inssRows.map((row, index) => (
+                      <div
+                        key={index}
+                        className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-end"
+                      >
+                        <div className="space-y-1">
+                          <Label>Faixa {index + 1} · de (R$)</Label>
+                          <Input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            disabled={!canManage || savingInss}
+                            value={row.salary_from}
+                            onChange={(e) =>
+                              setInssDraft(
+                                inssRows.map((r, i) =>
+                                  i === index ? { ...r, salary_from: e.target.value } : r,
+                                ),
+                              )
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label>até (R$)</Label>
+                          <Input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            disabled={!canManage || savingInss}
+                            value={row.salary_to}
+                            onChange={(e) =>
+                              setInssDraft(
+                                inssRows.map((r, i) =>
+                                  i === index ? { ...r, salary_to: e.target.value } : r,
+                                ),
+                              )
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label>Alíquota (%)</Label>
+                          <Input
+                            type="number"
+                            min="0"
+                            max="100"
+                            step="0.1"
+                            disabled={!canManage || savingInss}
+                            value={row.rate}
+                            onChange={(e) =>
+                              setInssDraft(
+                                inssRows.map((r, i) =>
+                                  i === index ? { ...r, rate: e.target.value } : r,
+                                ),
+                              )
+                            }
+                          />
+                        </div>
+                        {canManage && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="text-destructive justify-self-start"
+                            disabled={savingInss || inssRows.length <= 1}
+                            onClick={() =>
+                              setInssDraft(inssRows.filter((_, i) => i !== index))
+                            }
+                            aria-label={`Remover faixa ${index + 1}`}
+                          >
+                            <Trash2 className="w-4 h-4 mr-1" />
+                            Remover
+                          </Button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                  {canManage && (
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={savingInss}
+                        onClick={() =>
+                          setInssDraft([
+                            ...inssRows,
+                            { salary_from: "", salary_to: "", rate: "" },
+                          ])
+                        }
+                      >
+                        <Plus className="w-4 h-4 mr-1" />
+                        Adicionar faixa
+                      </Button>
+                      <Button
+                        size="sm"
+                        disabled={savingInss || inssDraft === null}
+                        onClick={() => setConfirmInssSave(true)}
+                      >
+                        {savingInss
+                          ? "Salvando..."
+                          : `Salvar tabela de ${inssEditingYear ?? ""}`}
+                      </Button>
+                      {inssDraft !== null && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={savingInss}
+                          onClick={() => setInssDraft(null)}
+                        >
+                          Descartar alterações
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           </CardContent>
         </Card>
 
@@ -1476,16 +1958,18 @@ export default function HrPayrollSettings() {
               Funcionários e salários
             </CardTitle>
             <CardDescription>
-              Bruto e líquido estimado de cada fixo ativo, com a conta aberta. O líquido é uma
-              estimativa com os descontos e benefícios configurados acima — o INSS progressivo de
-              verdade entra na folha processada. Autônomos não entram na reserva de salário.
+              Bruto e líquido estimado de cada fixo ativo, com a conta aberta. O INSS já entra
+              pela tabela progressiva do governo; o líquido continua estimativa porque IRRF e
+              demais regras entram na folha processada. Autônomos não entram na reserva de
+              salário.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
+            {inssYearAlert}
             {fixedRows.length === 0 && (
               <p className="text-sm text-muted-foreground">Nenhum colaborador fixo ativo.</p>
             )}
-            {fixedRows.map(({ employee, group, position, fn, breakdown, itemLines, netEstimate, noReserveReason }) => {
+            {fixedRows.map(({ employee, group, position, fn, breakdown, itemLines, netEstimate, netBlockedByInss, noReserveReason }) => {
               const expanded = expandedEmployees.has(employee.id);
               const registration = formatRegistration(employee.registration_number);
               const chain = [group?.name, position?.name, fn?.name].filter(Boolean).join(" › ");
@@ -1517,12 +2001,25 @@ export default function HrPayrollSettings() {
                       {hasGross ? (
                         <>
                           <p className="font-bold">Bruto {formatBRL(breakdown.gross)}</p>
-                          <p className="text-sm text-muted-foreground">
-                            Líquido {formatBRL(netEstimate)}{" "}
-                            <Badge variant="outline" className="ml-1">
-                              estimativa
-                            </Badge>
-                          </p>
+                          {netBlockedByInss ? (
+                            <p className="text-sm text-amber-700">
+                              Líquido indisponível — tabela do INSS não carregada
+                            </p>
+                          ) : (
+                            <p className="text-sm text-muted-foreground">
+                              Líquido {formatBRL(netEstimate)}{" "}
+                              <Badge variant="outline" className="ml-1">
+                                estimativa
+                              </Badge>
+                            </p>
+                          )}
+                          {inssUsingPreviousYear &&
+                            itemLines.some((line) => line.item.calc === "inss") && (
+                              <p className="text-xs text-amber-700">
+                                INSS pela tabela de {inssCurrentYear} — falta cadastrar{" "}
+                                {inssCalendarYear}
+                              </p>
+                            )}
                         </>
                       ) : (
                         <Badge variant="outline" className="text-amber-700 border-amber-500/50">
@@ -1588,14 +2085,18 @@ export default function HrPayrollSettings() {
                             <span>Salário bruto (entra na reserva)</span>
                             <span>{formatBRL(breakdown.gross)}</span>
                           </div>
-                          {itemLines.map(({ item, amount }) => (
+                          {itemLines.map(({ item, amount, inss }) => (
                             <div key={item.id} className="flex justify-between gap-2">
                               <span className="text-muted-foreground">
                                 {item.kind === "benefit" ? "+" : "−"} {item.name}
                                 {item.calc === "percent" &&
                                   ` (${item.value}% sobre ${item.applies_to === "base" ? "a base" : "o bruto"})`}
+                                {item.calc === "inss" &&
+                                  (inss
+                                    ? ` (tabela progressiva ${inss.competenceYear}${inss.competenceYear < inssCalendarYear ? ` — ano anterior, falta cadastrar ${inssCalendarYear}` : ""}, faixa de ${String(inss.bracketRate).replace(".", ",")}%, alíquota efetiva de ${String(inss.effectiveRate).replace(".", ",")}%${inss.capped ? ", no teto" : ""})`
+                                    : " (tabela do governo não carregada)")}
                               </span>
-                              <span>{formatBRL(amount)}</span>
+                              <span>{amount === null ? "—" : formatBRL(amount)}</span>
                             </div>
                           ))}
                           <div className="flex justify-between gap-2 border-t pt-1 font-medium">
@@ -1605,11 +2106,13 @@ export default function HrPayrollSettings() {
                                 estimativa
                               </Badge>
                             </span>
-                            <span>{formatBRL(netEstimate)}</span>
+                            <span>
+                              {netBlockedByInss ? "indisponível" : formatBRL(netEstimate)}
+                            </span>
                           </div>
                           <p className="text-xs text-muted-foreground">
-                            Estimativa com os tipos configurados; INSS progressivo e demais regras
-                            da folha entram na folha processada.
+                            Estimativa com os tipos configurados e o INSS progressivo da tabela do
+                            governo; IRRF e demais regras entram na folha processada.
                           </p>
                         </div>
                       ) : (
@@ -1795,6 +2298,38 @@ export default function HrPayrollSettings() {
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               {deletingItem ? "Excluindo..." : "Excluir"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={confirmInssSave}
+        onOpenChange={(open) => {
+          if (!open && !savingInss) setConfirmInssSave(false);
+        }}
+      >
+        <AlertDialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-lg">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Salvar a tabela do INSS de {inssEditingYear}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              As faixas salvas passam a valer para o desconto de INSS de todos os colaboradores
+              de todas as empresas no líquido estimado
+              {inssEditingYear === inssCurrentYear
+                ? " imediatamente, porque é o ano vigente."
+                : ` a partir de ${inssEditingYear}.`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={savingInss}>Cancelar</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={savingInss}
+              onClick={(e) => {
+                e.preventDefault();
+                void saveInssBrackets();
+              }}
+            >
+              {savingInss ? "Salvando..." : "Salvar tabela"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -10,6 +10,7 @@ import { supabase } from "@/lib/supabaseClient";
 import {
   DEFAULT_MONTHLY_HOURS,
   DEFAULT_OVERTIME_RULE,
+  type HrInssBracket,
   type HrOvertimeRule,
   type HrSalaryAdditional,
 } from "@/lib/hrSalary";
@@ -48,7 +49,8 @@ export interface HrPayrollItemType {
   id: string;
   name: string;
   kind: "deduction" | "benefit";
-  calc: "percent" | "fixed";
+  /** "inss" = tabela progressiva do governo sobre o bruto (2277). */
+  calc: "percent" | "fixed" | "inss";
   value: number;
   applies_to: "base" | "gross";
   active: boolean;
@@ -64,6 +66,10 @@ export interface HrStructure {
   overtimeRules: Record<string, HrOvertimeRule>;
   payrollSettings: HrPayrollSettings;
   itemTypes: HrPayrollItemType[];
+  /** Faixas do INSS de todos os anos cadastrados (hr_inss_brackets). */
+  inssBrackets: HrInssBracket[];
+  /** false quando a migration 2277 ainda não foi aplicada. */
+  inssReady: boolean;
   /** false quando a migration 2269 ainda não foi aplicada (sem base da categoria). */
   salaryReady: boolean;
   /** false quando a migration 2276 ainda não foi aplicada (sem adicionais nomeados). */
@@ -119,6 +125,8 @@ export function useHrStructure(companyId: string | null): HrStructure {
     monthly_hours: DEFAULT_MONTHLY_HOURS,
   });
   const [itemTypes, setItemTypes] = useState<HrPayrollItemType[]>([]);
+  const [inssBrackets, setInssBrackets] = useState<HrInssBracket[]>([]);
+  const [inssReady, setInssReady] = useState(false);
   const [salaryReady, setSalaryReady] = useState(false);
   const [loading, setLoading] = useState(true);
 
@@ -129,7 +137,7 @@ export function useHrStructure(companyId: string | null): HrStructure {
     }
     setLoading(true);
     try {
-      const [sectorRes, groupRes, positionRes, functionRes, additionalsRes, overtimeRes, settingsRes, itemsRes] =
+      const [sectorRes, groupRes, positionRes, functionRes, additionalsRes, overtimeRes, settingsRes, itemsRes, inssRes] =
         await Promise.all([
           supabase
             .from("company_sectors")
@@ -166,6 +174,13 @@ export function useHrStructure(companyId: string | null): HrStructure {
             .eq("company_id", companyId)
             .order("position")
             .order("name"),
+          // Tabela do INSS é única/global: a regra do governo é a
+          // mesma para todas as empresas (migration 2277).
+          supabase
+            .from("hr_inss_brackets")
+            .select("id,competence_year,bracket_order,salary_from,salary_to,rate")
+            .order("competence_year")
+            .order("bracket_order"),
         ]);
       if (sectorRes.error) throw sectorRes.error;
       // A tabela de funções só existe depois da migration 2269 aplicada.
@@ -205,7 +220,27 @@ export function useHrStructure(companyId: string | null): HrStructure {
           monthly_hours: settingsRes.data.monthly_hours ?? DEFAULT_MONTHLY_HOURS,
         });
       }
-      setItemTypes((itemsRes.data || []) as HrPayrollItemType[]);
+      setItemTypes(
+        ((itemsRes.data || []) as HrPayrollItemType[]).map((item) => ({
+          ...item,
+          value: Number(item.value ?? 0),
+        })),
+      );
+      // Faixas do INSS só existem depois da migration 2277; sem ela,
+      // o líquido mostra aviso em vez de desconto errado.
+      setInssReady(!inssRes.error);
+      setInssBrackets(
+        inssRes.error
+          ? []
+          : ((inssRes.data || []) as HrInssBracket[]).map((b) => ({
+              ...b,
+              competence_year: Number(b.competence_year),
+              bracket_order: Number(b.bracket_order),
+              salary_from: Number(b.salary_from ?? 0),
+              salary_to: Number(b.salary_to ?? 0),
+              rate: Number(b.rate ?? 0),
+            })),
+      );
     } catch (error) {
       console.error("Erro ao carregar estrutura de RH:", error);
     } finally {
@@ -226,6 +261,8 @@ export function useHrStructure(companyId: string | null): HrStructure {
     overtimeRules,
     payrollSettings,
     itemTypes,
+    inssBrackets,
+    inssReady,
     salaryReady,
     additionalsReady,
     loading,
