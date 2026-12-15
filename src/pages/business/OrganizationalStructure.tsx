@@ -5,7 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { Plus, GripVertical, Building2, Users, Pencil, Trash2 } from "lucide-react";
+import { Plus, GripVertical, Building2, Users, Pencil, Trash2, ArrowRightLeft } from "lucide-react";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -19,6 +19,7 @@ type Employee = { id: string; name: string; role: string | null; is_active: bool
 type OrgPosition = { id: string; group_id: string; name: string; max_members: number | null };
 type OrgFunction = { id: string; position_id: string };
 type DeleteTarget = { kind: "sector" | "group" | "position"; id: string; name: string; blockedReason: string | null; warning: string | null };
+type MoveTarget = { kind: "group" | "position"; id: string; name: string; currentParentId: string };
 
 export default function OrganizationalStructure() {
   const { slug } = useParams<{ slug: string }>();
@@ -33,6 +34,9 @@ export default function OrganizationalStructure() {
   const [overtimeSectorIds, setOvertimeSectorIds] = useState<string[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [moveTarget, setMoveTarget] = useState<MoveTarget | null>(null);
+  const [moveDestination, setMoveDestination] = useState("");
+  const [moving, setMoving] = useState(false);
   const [newPositions, setNewPositions] = useState<Record<string, string>>({});
   const [newSector, setNewSector] = useState("");
   const [newGroups, setNewGroups] = useState<Record<string, string>>({});
@@ -182,6 +186,39 @@ export default function OrganizationalStructure() {
     }
   }
 
+  function askMoveGroup(group: Group) {
+    setMoveDestination("");
+    setMoveTarget({ kind: "group", id: group.id, name: group.name, currentParentId: group.sector_id });
+  }
+
+  function askMovePosition(position: OrgPosition) {
+    setMoveDestination("");
+    setMoveTarget({ kind: "position", id: position.id, name: position.name, currentParentId: position.group_id });
+  }
+
+  async function confirmMove() {
+    if (!company || !moveTarget || !moveDestination || moving) return;
+    setMoving(true);
+    try {
+      const { error } = moveTarget.kind === "group"
+        ? await supabase.rpc("org_move_group", { _company_id: company.id, _group_id: moveTarget.id, _target_sector_id: moveDestination })
+        : await supabase.rpc("org_move_group_position", { _company_id: company.id, _position_id: moveTarget.id, _target_group_id: moveDestination });
+      if (error) {
+        toast({
+          title: moveTarget.kind === "group" ? "Não foi possível mover o grupo" : "Não foi possível mover o cargo",
+          description: error.message,
+          variant: "destructive",
+        });
+        return;
+      }
+      toast({ title: moveTarget.kind === "group" ? `Grupo "${moveTarget.name}" movido` : `Cargo "${moveTarget.name}" movido` });
+      setMoveTarget(null);
+      await load();
+    } finally {
+      setMoving(false);
+    }
+  }
+
   async function moveEmployee(employeeId: string, groupId: string, positionId: string | null = null) {
     if (!company) return;
     const employee = employees.find(e => e.id === employeeId);
@@ -223,7 +260,7 @@ export default function OrganizationalStructure() {
               <CardContent className="space-y-3">
                 {groups.filter(g => g.sector_id === sector.id).map(group => (
                   <div key={group.id} className="rounded-xl border bg-muted/30 p-3 space-y-2" onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); const id = e.dataTransfer.getData("text/employee-id"); if (id) moveEmployee(id, group.id); }}>
-                    <div className="flex items-center justify-between"><h3 className="font-semibold text-sm">{group.name}</h3>{isAdmin && <div className="flex items-center"><Button size="icon" variant="ghost" onClick={() => renameGroup(group)} aria-label="Renomear grupo"><Pencil className="w-3.5 h-3.5" /></Button><Button size="icon" variant="ghost" onClick={() => askDeleteGroup(group)} aria-label={`Excluir grupo ${group.name}`}><Trash2 className="w-3.5 h-3.5 text-destructive" /></Button></div>}</div>
+                    <div className="flex items-center justify-between"><h3 className="font-semibold text-sm">{group.name}</h3>{isAdmin && <div className="flex items-center"><Button size="icon" variant="ghost" onClick={() => renameGroup(group)} aria-label="Renomear grupo"><Pencil className="w-3.5 h-3.5" /></Button>{sectors.length > 1 && <Button size="icon" variant="ghost" onClick={() => askMoveGroup(group)} aria-label={`Mover grupo ${group.name} para outro setor`} title="Mover para outro setor"><ArrowRightLeft className="w-3.5 h-3.5" /></Button>}<Button size="icon" variant="ghost" onClick={() => askDeleteGroup(group)} aria-label={`Excluir grupo ${group.name}`}><Trash2 className="w-3.5 h-3.5 text-destructive" /></Button></div>}</div>
                     <div className="space-y-2 min-h-10">
                       {groupedEmployees(group.id).map(employee => (
                         <div key={employee.id} draggable onDragStart={e => e.dataTransfer.setData("text/employee-id", employee.id)} className="rounded-lg bg-background border p-2 flex items-center gap-2 cursor-grab active:cursor-grabbing">
@@ -243,7 +280,7 @@ export default function OrganizationalStructure() {
                         <div key={position.id} className="rounded-md border bg-background p-2">
                           <div className="flex items-center justify-between gap-2">
                             <p className="text-sm font-medium">{position.name}</p>
-                            {isAdmin && <Button size="icon" variant="ghost" onClick={() => askDeletePosition(position)} aria-label={`Excluir cargo ${position.name}`}><Trash2 className="w-3.5 h-3.5 text-destructive" /></Button>}
+                            {isAdmin && <div className="flex items-center">{groups.length > 1 && <Button size="icon" variant="ghost" onClick={() => askMovePosition(position)} aria-label={`Mover cargo ${position.name} para outro grupo`} title="Mover para outro grupo"><ArrowRightLeft className="w-3.5 h-3.5" /></Button>}<Button size="icon" variant="ghost" onClick={() => askDeletePosition(position)} aria-label={`Excluir cargo ${position.name}`}><Trash2 className="w-3.5 h-3.5 text-destructive" /></Button></div>}
                           </div>
                         </div>
                       ))}
@@ -295,6 +332,43 @@ export default function OrganizationalStructure() {
                 </AlertDialogAction>
               </>
             )}
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog open={moveTarget !== null} onOpenChange={open => { if (!open && !moving) setMoveTarget(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {moveTarget?.kind === "group" ? `Mover o grupo "${moveTarget.name}"` : `Mover o cargo "${moveTarget?.name}"`}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {moveTarget?.kind === "group"
+                ? "Os cargos e colaboradores do grupo acompanham. A partir da mudança, valem a regra de hora extra e o adicional salarial do setor de destino."
+                : "As funções do cargo e os colaboradores vinculados a ele acompanham para o grupo de destino."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <select
+            aria-label={moveTarget?.kind === "group" ? "Setor de destino" : "Grupo de destino"}
+            className="w-full rounded-md border bg-background px-2 py-2 text-sm"
+            value={moveDestination}
+            onChange={e => setMoveDestination(e.target.value)}
+            disabled={moving}
+          >
+            <option value="">{moveTarget?.kind === "group" ? "Escolha o setor de destino" : "Escolha o grupo de destino"}</option>
+            {moveTarget?.kind === "group"
+              ? sectors.filter(s => s.id !== moveTarget.currentParentId).map(s => <option key={s.id} value={s.id}>{s.name}</option>)
+              : groups.filter(g => g.id !== moveTarget?.currentParentId).map(g => (
+                  <option key={g.id} value={g.id}>{g.name} — {sectors.find(s => s.id === g.sector_id)?.name || "setor"}</option>
+                ))}
+          </select>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={moving}>Cancelar</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={moving || !moveDestination}
+              onClick={e => { e.preventDefault(); void confirmMove(); }}
+            >
+              {moving ? "Movendo..." : "Mover"}
+            </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
