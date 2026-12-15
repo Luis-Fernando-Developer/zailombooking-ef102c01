@@ -19,7 +19,8 @@ const LEGEND: Array<[string, string]> = [
   ["T", "Trabalho"],
   ["F", "Folga"],
   ["A", "Ausência"],
-  ["FA", "Férias"],
+  ["FE", "Férias"],
+  ["DO", "Folga extra"],
   ["D", "Desligado"],
 ];
 

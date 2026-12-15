@@ -1,0 +1,1659 @@
+// Folha de pagamento e holerites (desenho aprovado por Luis em
+// 15/12/2026, migration 2278). Rota: /:slug/admin/recursos-humanos/holerites
+// Ciclo: aberta → calculada (rascunho) → disponibilizada (holerite
+// congelado, funcionário vê só o seu) → paga; reabrir com motivo gera
+// nova versão. Tipos: mensal, adiantamento, férias, 13º (1ª/2ª) e
+// rescisão. Escala/ponto/ausências são as fontes existentes
+// (schedule_entries via resumo do ponto, employee_absences).
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useParams } from "react-router-dom";
+import {
+  AlertTriangle,
+  Banknote,
+  CalendarDays,
+  CheckCircle2,
+  Lock,
+  Palmtree,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Trash2,
+  UserMinus,
+} from "lucide-react";
+import { BusinessLayout } from "@/components/business/BusinessLayout";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { supabase } from "@/lib/supabaseClient";
+import type { User } from "@supabase/supabase-js";
+import { useToast } from "@/hooks/use-toast";
+import { usePermissions } from "@/hooks/use-permissions";
+import { useHrStructure, overtimeRuleForSector } from "@/hooks/useHrStructure";
+import {
+  additionalsForEmployee,
+  currentInssBrackets,
+  formatBRL,
+  formatRegistration,
+  inssProgressive,
+  overtimeHourValue,
+  payrollItemAmount,
+  roundMoney,
+  salaryBreakdown,
+} from "@/lib/hrSalary";
+import {
+  PAYROLL_KIND_LABEL,
+  addDays,
+  apurationPeriod,
+  currentIrrfBrackets,
+  currentIrrfSettings,
+  formatDateBR,
+  irrfProgressive,
+  monthlyPaymentDate,
+  noticeDaysFor,
+  parseISODate,
+  proportional,
+  terminationDeadline,
+  thirteenthAmount,
+  thirteenthMonths,
+  toISODate,
+  vacationAmounts,
+  vacationEntitlement,
+  workedDaysInCompetence,
+  type PayrollRunKind,
+} from "@/lib/payroll";
+
+interface Company { id: string; name: string; slug: string; owner_email: string | null }
+interface Employee {
+  id: string; name: string; employee_type: string; is_active: boolean | null;
+  termination_effective_date: string | null;
+  org_group_id: string | null; org_position_id: string | null; org_function_id: string | null;
+  base_salary_override: number | null; overtime_hour_value_override: number | null;
+  registration_number: number | null;
+  admission_date: string | null; dependents_count: number;
+  uses_transport_voucher: boolean; fgts_balance_reported: number | null;
+}
+interface Run {
+  id: string; kind: PayrollRunKind; competence_year: number; competence_month: number;
+  apuration_start: string | null; apuration_end: string | null; payment_date: string | null;
+  status: string; version: number; vacation_id: string | null; termination_id: string | null;
+  employee_id: string | null; reopen_reason: string | null; published_at: string | null;
+}
+interface Payslip {
+  id: string; run_id: string; employee_id: string; version: number; status: string;
+  employee_name: string; registration_number: number | null; chain_label: string | null;
+  gross_total: number; deductions_total: number; net_total: number;
+  inss_base: number; fgts_base: number; fgts_amount: number; irrf_base: number;
+  acknowledged_at: string | null;
+}
+interface PayslipItem { id: string; payslip_id: string; kind: string; code: string; name: string; reference: string | null; amount: number; position: number }
+interface VariableItem { id: string; run_id: string; employee_id: string; kind: string; name: string; amount: number; taxable: boolean }
+interface Summary {
+  employee_id: string; work_date: string; status: string; is_absent: boolean;
+  overtime_minutes: number; overtime_pay_mode: string | null;
+  late_minutes: number; early_leave_minutes: number; expected_minutes: number | null;
+}
+interface Absence { employee_id: string; start_date: string; end_date: string; absence_type: string }
+interface Vacation {
+  id: string; employee_id: string; acquisition_start: string; acquisition_end: string;
+  start_date: string; end_date: string; days: number; sold_days: number;
+  advance_thirteenth: boolean; status: string; absence_id: string | null;
+}
+interface Termination {
+  id: string; employee_id: string; termination_type: string; last_work_date: string;
+  notice_type: string; notice_days: number; fgts_balance: number | null;
+  payment_deadline: string | null; status: string; reason: string | null;
+}
+
+const RUN_STATUS_LABEL: Record<string, string> = {
+  open: "Aberta", calculated: "Calculada (rascunho)", published: "Disponibilizada",
+  paid: "Paga", reopened: "Reaberta",
+};
+const TERMINATION_LABEL: Record<string, string> = {
+  resignation: "Pedido de demissão",
+  dismissal_without_cause: "Dispensa sem justa causa",
+  dismissal_with_cause: "Dispensa com justa causa",
+  mutual_agreement: "Acordo (art. 484-A)",
+  contract_end: "Fim de contrato",
+};
+const MONTHS = ["Janeiro","Fevereiro","Março","Abril","Maio","Junho","Julho","Agosto","Setembro","Outubro","Novembro","Dezembro"];
+
+export default function HrPayrollRuns() {
+  const { slug } = useParams<{ slug: string }>();
+  const { toast } = useToast();
+  const [company, setCompany] = useState<Company | null>(null);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [userRole, setUserRole] = useState("employee");
+  const [loading, setLoading] = useState(true);
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [runs, setRuns] = useState<Run[]>([]);
+  const [payslips, setPayslips] = useState<Payslip[]>([]);
+  const [items, setItems] = useState<PayslipItem[]>([]);
+  const [variables, setVariables] = useState<VariableItem[]>([]);
+  const [vacations, setVacations] = useState<Vacation[]>([]);
+  const [terminations, setTerminations] = useState<Termination[]>([]);
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<{ title: string; description: string; action: () => Promise<void> } | null>(null);
+  const now = new Date();
+  const [competence, setCompetence] = useState({
+    year: String(now.getFullYear()),
+    month: String(now.getMonth() + 1),
+  });
+  const [varDraft, setVarDraft] = useState({ employee_id: "", kind: "earning", name: "", amount: "", taxable: true });
+  const [vacDraft, setVacDraft] = useState({ employee_id: "", start_date: "", days: "30", sold_days: "0", advance_thirteenth: false });
+  const [termDraft, setTermDraft] = useState({
+    employee_id: "", termination_type: "dismissal_without_cause", last_work_date: "",
+    notice_type: "worked", notice_days: "", fgts_balance: "", reason: "",
+  });
+  const [holidayDraft, setHolidayDraft] = useState({ holiday_date: "", name: "" });
+  const [irrfYear, setIrrfYear] = useState<string | null>(null);
+  const [irrfDraft, setIrrfDraft] = useState<Array<{ salary_from: string; salary_to: string; rate: string; deduction: string }> | null>(null);
+  const [reopenReason, setReopenReason] = useState("");
+
+  const hr = useHrStructure(company?.id ?? null);
+  const { hasPermission } = usePermissions(company?.id, currentUser);
+  const isAdministrator = userRole === "owner" || userRole === "admin";
+  const canManage = isAdministrator || hasPermission("hr.manage_payslips") || hasPermission("hr.manage_employees");
+  const canView = canManage || hasPermission("hr.view");
+
+  const loadAll = useCallback(async (companyId: string) => {
+    const [empRes, runRes, vacRes, termRes] = await Promise.all([
+      supabase.from("employees")
+        .select("id,name,employee_type,is_active,termination_effective_date,org_group_id,org_position_id,org_function_id,base_salary_override,overtime_hour_value_override,registration_number,admission_date,dependents_count,uses_transport_voucher,fgts_balance_reported")
+        .eq("company_id", companyId).eq("employee_type", "fixo").order("name"),
+      supabase.from("payroll_runs").select("*").eq("company_id", companyId)
+        .order("competence_year", { ascending: false }).order("competence_month", { ascending: false }).order("created_at", { ascending: false }),
+      supabase.from("employee_vacations").select("*").eq("company_id", companyId).order("start_date", { ascending: false }),
+      supabase.from("employee_terminations").select("*").eq("company_id", companyId).order("last_work_date", { ascending: false }),
+    ]);
+    if (!empRes.error) setEmployees((empRes.data || []) as Employee[]);
+    if (!runRes.error) setRuns((runRes.data || []) as Run[]);
+    if (!vacRes.error) setVacations((vacRes.data || []) as Vacation[]);
+    if (!termRes.error) setTerminations((termRes.data || []) as Termination[]);
+  }, []);
+
+  useEffect(() => {
+    (async () => {
+      const [{ data: companyData }, { data: authData }] = await Promise.all([
+        supabase.from("companies").select("id,name,slug,owner_email").eq("slug", slug).single(),
+        supabase.auth.getUser(),
+      ]);
+      if (!companyData || !authData.user) { setLoading(false); return; }
+      setCompany(companyData as Company);
+      setCurrentUser(authData.user);
+      const { data: employee } = await supabase.from("employees").select("id,role")
+        .eq("company_id", companyData.id).eq("user_id", authData.user.id).maybeSingle();
+      const isOwner = String(companyData.owner_email ?? "").trim().toLowerCase() ===
+        String(authData.user.email ?? "").trim().toLowerCase();
+      setUserRole(isOwner ? "owner" : employee?.role || "employee");
+      await loadAll(companyData.id);
+      setLoading(false);
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slug]);
+
+  const selectedRun = runs.find((r) => r.id === selectedRunId) ?? null;
+
+  const loadRunDetails = useCallback(async (runId: string) => {
+    const [slipRes, varRes] = await Promise.all([
+      supabase.from("payslips").select("*").eq("run_id", runId).order("employee_name"),
+      supabase.from("payroll_variable_items").select("*").eq("run_id", runId),
+    ]);
+    const slips = slipRes.error ? [] : ((slipRes.data || []) as Payslip[]);
+    setPayslips(slips);
+    setVariables(varRes.error ? [] : ((varRes.data || []) as VariableItem[]));
+    if (slips.length > 0) {
+      const { data } = await supabase.from("payslip_items").select("*")
+        .in("payslip_id", slips.map((s) => s.id)).order("position");
+      setItems((data || []) as PayslipItem[]);
+    } else setItems([]);
+  }, []);
+
+  useEffect(() => {
+    if (selectedRunId) void loadRunDetails(selectedRunId);
+  }, [selectedRunId, loadRunDetails]);
+
+  const municipalHolidays = useMemo(
+    () => new Set(hr.companyHolidays.map((h) => h.holiday_date)),
+    [hr.companyHolidays],
+  );
+
+  const employeeById = useMemo(() => new Map(employees.map((e) => [e.id, e])), [employees]);
+  const groupById = useMemo(() => new Map(hr.groups.map((g) => [g.id, g])), [hr.groups]);
+
+  const chainLabel = useCallback((e: Employee) => {
+    const group = e.org_group_id ? groupById.get(e.org_group_id) : undefined;
+    const position = hr.positions.find((p) => p.id === e.org_position_id);
+    const fn = hr.functions.find((f) => f.id === e.org_function_id);
+    return [group?.name, position?.name, fn?.name].filter(Boolean).join(" › ") || "Sem categoria";
+  }, [groupById, hr.positions, hr.functions]);
+
+  const breakdownOf = useCallback((e: Employee) => {
+    const group = e.org_group_id ? groupById.get(e.org_group_id) : undefined;
+    return salaryBreakdown({
+      categoryBase: group?.base_salary ?? null,
+      baseSalaryOverride: e.base_salary_override,
+      additionals: additionalsForEmployee(hr.additionals, e),
+    });
+  }, [groupById, hr.additionals]);
+
+  const fail = (title: string, error: { message: string }) =>
+    toast({ title, description: error.message, variant: "destructive" });
+
+  // ---------------------------------------------------------- criar folha
+  const createRun = async (kind: PayrollRunKind, extra?: Partial<Run>) => {
+    if (!company || busy) return;
+    const year = Number(competence.year);
+    const month = Number(competence.month);
+    const settings = hr.payrollSettings;
+    const period = apurationPeriod(year, month, settings.apuration_cut_day);
+    let paymentDate: string | null = null;
+    if (kind === "monthly") {
+      paymentDate = monthlyPaymentDate({
+        competenceYear: year, competenceMonth: month,
+        rule: settings.pay_rule, businessDay: settings.pay_business_day,
+        fixedDay: settings.pay_day, municipalHolidays,
+      }).paymentDate;
+    } else if (kind === "advance") {
+      const day = settings.advance_day ?? 20;
+      paymentDate = toISODate(new Date(year, month - 1, Math.min(day, 28)));
+    } else if (kind === "thirteenth_first") {
+      paymentDate = toISODate(new Date(year, settings.thirteenth_first_month - 1, settings.thirteenth_first_day));
+    } else if (kind === "thirteenth_second") {
+      paymentDate = toISODate(new Date(year, settings.thirteenth_second_month - 1, settings.thirteenth_second_day));
+    }
+    setBusy(`create-${kind}`);
+    const { data, error } = await supabase.from("payroll_runs").insert({
+      company_id: company.id, kind,
+      competence_year: extra?.competence_year ?? year,
+      competence_month: extra?.competence_month ?? month,
+      apuration_start: period.start, apuration_end: period.end,
+      payment_date: extra?.payment_date ?? paymentDate,
+      vacation_id: extra?.vacation_id ?? null,
+      termination_id: extra?.termination_id ?? null,
+      employee_id: extra?.employee_id ?? null,
+      created_by: currentUser?.id ?? null,
+    }).select("*").single();
+    setBusy(null);
+    if (error) { fail("Não foi possível criar a folha", error); return; }
+    toast({ title: "Folha criada", description: `${PAYROLL_KIND_LABEL[kind]} de ${MONTHS[month - 1]}/${year}.` });
+    await loadAll(company.id);
+    setSelectedRunId((data as Run).id);
+    return data as Run;
+  };
+
+  // ------------------------------------------------------------- cálculo
+  interface CalcItem { kind: string; code: string; name: string; reference?: string; amount: number }
+  interface CalcSlip {
+    employee: Employee; items: CalcItem[]; gross: number; deductions: number; net: number;
+    inssBase: number; fgtsBase: number; fgts: number; irrfBase: number; alerts: string[];
+  }
+
+  const calculateRun = async (run: Run) => {
+    if (!company || busy) return;
+    setBusy("calculate");
+    try {
+      const settings = hr.payrollSettings;
+      const year = run.competence_year;
+      const month = run.competence_month;
+      const inssBrackets = currentInssBrackets(hr.inssBrackets, year);
+      const irrfBrackets = currentIrrfBrackets(hr.irrfBrackets, year);
+      const irrfCfg = currentIrrfSettings(hr.irrfSettings, year);
+
+      // Ponto e ausências do período de apuração (fontes existentes).
+      const [summaryRes, absenceRes] = await Promise.all([
+        supabase.from("hr_time_clock_daily_summaries")
+          .select("employee_id,work_date,status,is_absent,overtime_minutes,overtime_pay_mode,late_minutes,early_leave_minutes,expected_minutes")
+          .eq("company_id", company.id)
+          .gte("work_date", run.apuration_start ?? `${year}-${String(month).padStart(2, "0")}-01`)
+          .lte("work_date", run.apuration_end ?? `${year}-${String(month).padStart(2, "0")}-28`),
+        supabase.from("employee_absences")
+          .select("employee_id,start_date,end_date,absence_type")
+          .eq("company_id", company.id)
+          .lte("start_date", run.apuration_end ?? `${year}-12-31`)
+          .gte("end_date", run.apuration_start ?? `${year}-01-01`),
+      ]);
+      const summaries = (summaryRes.data || []) as Summary[];
+      const absences = (absenceRes.data || []) as Absence[];
+
+      // Adiantamento já disponibilizado/pago da competência.
+      let advanceByEmployee = new Map<string, number>();
+      if (run.kind === "monthly") {
+        const advanceRun = runs.find(
+          (r) => r.kind === "advance" && r.competence_year === year && r.competence_month === month,
+        );
+        if (advanceRun) {
+          const { data } = await supabase.from("payslips")
+            .select("employee_id,net_total,status,version")
+            .eq("run_id", advanceRun.id).eq("status", "published");
+          advanceByEmployee = new Map(
+            ((data || []) as Array<{ employee_id: string; net_total: number }>)
+              .map((p) => [p.employee_id, Number(p.net_total)]),
+          );
+        }
+      }
+      // 1ª parcela do 13º já paga.
+      let thirteenthFirstByEmployee = new Map<string, number>();
+      if (run.kind === "thirteenth_second") {
+        const firstRun = runs.find((r) => r.kind === "thirteenth_first" && r.competence_year === year);
+        if (firstRun) {
+          const { data } = await supabase.from("payslips")
+            .select("employee_id,net_total").eq("run_id", firstRun.id).eq("status", "published");
+          thirteenthFirstByEmployee = new Map(
+            ((data || []) as Array<{ employee_id: string; net_total: number }>)
+              .map((p) => [p.employee_id, Number(p.net_total)]),
+          );
+        }
+      }
+
+      const eligible = employees.filter((e) => {
+        if (run.employee_id && e.id !== run.employee_id) return false;
+        if (run.kind === "vacation" || run.kind === "termination") return true;
+        const days = workedDaysInCompetence({
+          competenceYear: year, competenceMonth: month,
+          admissionDate: e.admission_date,
+          terminationDate: e.termination_effective_date,
+        });
+        const activeInMonth = e.is_active !== false || days > 0;
+        return activeInMonth && (days > 0 || !e.admission_date);
+      });
+
+      const slips: CalcSlip[] = [];
+      for (const e of eligible) {
+        const breakdown = breakdownOf(e);
+        const alerts: string[] = [];
+        if (!e.admission_date) alerts.push("Sem data de admissão cadastrada");
+        if (breakdown.gross === null || breakdown.base === null) {
+          alerts.push("Sem salário base configurado");
+          continue;
+        }
+        const fullGross = breakdown.gross;
+        const fullBase = breakdown.base;
+        const calcItems: CalcItem[] = [];
+        let taxable = 0; // rendimento tributável (INSS/IRRF/FGTS)
+
+        const pushTaxes = (taxableAmount: number, opts?: { inss?: boolean; irrf?: boolean }) => {
+          let inssAmount = 0;
+          if (opts?.inss !== false) {
+            const inss = inssProgressive(taxableAmount, inssBrackets);
+            if (inss && inss.amount > 0) {
+              inssAmount = inss.amount;
+              calcItems.push({
+                kind: "deduction", code: "inss", name: "INSS",
+                reference: `tabela ${inss.competenceYear}, faixa de ${inss.bracketRate}%, efetiva de ${inss.effectiveRate.toFixed(1).replace(".", ",")}%`,
+                amount: inss.amount,
+              });
+            }
+          }
+          let irrfBase = 0;
+          if (opts?.irrf !== false) {
+            const irrf = irrfProgressive({
+              taxableIncome: taxableAmount, inssAmount,
+              dependents: e.dependents_count ?? 0,
+              brackets: irrfBrackets, settings: irrfCfg,
+            });
+            if (irrf) {
+              irrfBase = irrf.base;
+              if (irrf.amount > 0) {
+                calcItems.push({
+                  kind: "deduction", code: "irrf", name: "Imposto de Renda (IRRF)",
+                  reference: `faixa de ${irrf.rate}%${irrf.reducer > 0 ? ", com redutor da Lei 15.270/2025" : ""}`,
+                  amount: irrf.amount,
+                });
+              } else {
+                calcItems.push({
+                  kind: "info", code: "irrf", name: "Imposto de Renda (IRRF)",
+                  reference: "isento/redutor da Lei 15.270/2025", amount: 0,
+                });
+              }
+            }
+          }
+          return { inssAmount, irrfBase };
+        };
+
+        if (run.kind === "monthly") {
+          const days = workedDaysInCompetence({
+            competenceYear: year, competenceMonth: month,
+            admissionDate: e.admission_date,
+            terminationDate: e.termination_effective_date,
+          });
+          // Dias de férias na competência saem da folha mensal (pagos
+          // no holerite de férias) para não duplicar.
+          const vac = vacations.filter(
+            (v) => v.employee_id === e.id && v.status !== "cancelled",
+          );
+          let vacationDays = 0;
+          const compStart = new Date(year, month - 1, 1);
+          const compEnd = new Date(year, month, 0);
+          for (const v of vac) {
+            const from = parseISODate(v.start_date) > compStart ? parseISODate(v.start_date) : compStart;
+            const to = parseISODate(v.end_date) < compEnd ? parseISODate(v.end_date) : compEnd;
+            if (to >= from) vacationDays += Math.floor((to.getTime() - from.getTime()) / 86400000) + 1;
+          }
+          const paidDays = Math.max(0, days - Math.min(vacationDays, days));
+          const basePay = proportional(fullBase, paidDays);
+          calcItems.push({
+            kind: "earning", code: "salary_base", name: "Salário base",
+            reference: paidDays < 30 ? `${paidDays}/30 dias` : undefined, amount: basePay,
+          });
+          taxable += basePay;
+          for (const add of breakdown.additionals) {
+            const amount = proportional(add.value, paidDays);
+            calcItems.push({ kind: "earning", code: `additional_${add.id}`, name: add.name, amount });
+            taxable += amount;
+          }
+          // Ponto: hora extra em dinheiro, banco informativo, faltas/atrasos.
+          const mine = summaries.filter((s) => s.employee_id === e.id);
+          const group = e.org_group_id ? groupById.get(e.org_group_id) : undefined;
+          const rule = overtimeRuleForSector(hr.overtimeRules, group?.sector_id);
+          const hourValue = e.overtime_hour_value_override ??
+            overtimeHourValue(fullGross, settings.monthly_hours, rule.rate_pct) ?? 0;
+          const overtimeMoneyMin = mine
+            .filter((s) => s.overtime_pay_mode === "money")
+            .reduce((sum, s) => sum + s.overtime_minutes, 0);
+          const overtimeBankMin = mine
+            .filter((s) => s.overtime_pay_mode === "bank")
+            .reduce((sum, s) => sum + s.overtime_minutes, 0);
+          if (overtimeMoneyMin > 0) {
+            const amount = roundMoney((overtimeMoneyMin / 60) * hourValue);
+            calcItems.push({
+              kind: "earning", code: "overtime", name: "Horas extras",
+              reference: `${(overtimeMoneyMin / 60).toFixed(2).replace(".", ",")}h a ${formatBRL(hourValue)}`,
+              amount,
+            });
+            taxable += amount;
+          }
+          if (overtimeBankMin > 0) {
+            calcItems.push({
+              kind: "info", code: "time_bank", name: "Banco de horas (período)",
+              reference: `${(overtimeBankMin / 60).toFixed(2).replace(".", ",")}h`, amount: 0,
+            });
+          }
+          const absentDays = mine.filter((s) => s.is_absent).length;
+          const justified = absences.some(
+            (a) => a.employee_id === e.id && a.absence_type !== "vacation",
+          );
+          if (absentDays > 0 && !justified) {
+            const dayValue = roundMoney(fullGross / 30);
+            calcItems.push({
+              kind: "deduction", code: "absence", name: "Faltas injustificadas",
+              reference: `${absentDays} dia(s)`, amount: roundMoney(dayValue * absentDays),
+            });
+            calcItems.push({
+              kind: "deduction", code: "dsr_absence", name: "Descanso semanal (falta)",
+              reference: `${absentDays} dia(s)`, amount: roundMoney(dayValue * absentDays),
+            });
+            taxable -= roundMoney(dayValue * absentDays * 2);
+          }
+          const lateMin = mine.reduce((sum, s) => sum + s.late_minutes + s.early_leave_minutes, 0);
+          if (lateMin > 0) {
+            const amount = roundMoney((fullGross / settings.monthly_hours) * (lateMin / 60));
+            calcItems.push({
+              kind: "deduction", code: "late", name: "Atrasos/saídas antecipadas",
+              reference: `${lateMin} min`, amount,
+            });
+            taxable -= amount;
+          }
+          if (mine.some((s) => s.status === "incomplete")) alerts.push("Ponto incompleto no período");
+          if (vacationDays > 0) {
+            calcItems.push({
+              kind: "info", code: "vacation_days", name: "Dias de férias no mês",
+              reference: `${vacationDays} dia(s), pagos no holerite de férias`, amount: 0,
+            });
+          }
+          // Verbas variáveis do RH.
+          for (const v of variables.filter((x) => x.employee_id === e.id)) {
+            calcItems.push({ kind: v.kind, code: `variable_${v.id}`, name: v.name, amount: Number(v.amount) });
+            if (v.taxable) taxable += v.kind === "earning" ? Number(v.amount) : -Number(v.amount);
+          }
+          taxable = Math.max(0, roundMoney(taxable));
+          const { irrfBase } = pushTaxes(taxable);
+          // Tipos configurados (VT, VA e outros), sem repetir INSS.
+          for (const item of hr.itemTypes.filter((t) => t.active && t.calc !== "inss")) {
+            const isTransport = /transporte/i.test(item.name);
+            if (isTransport && !e.uses_transport_voucher) continue;
+            const amount = payrollItemAmount(
+              item.calc === "fixed" ? "fixed" : "percent",
+              item.value,
+              item.applies_to === "base" ? proportional(fullBase, paidDays) : taxable,
+            );
+            if (amount <= 0) continue;
+            if (item.kind === "benefit") {
+              const inNet = settings.meal_voucher_in_net || !/alimenta/i.test(item.name);
+              calcItems.push({
+                kind: inNet ? "benefit" : "info", code: `item_${item.id}`, name: item.name,
+                reference: inNet ? undefined : "informativo (cartão)", amount,
+              });
+            } else {
+              calcItems.push({ kind: "deduction", code: `item_${item.id}`, name: item.name, amount });
+            }
+          }
+          const advance = advanceByEmployee.get(e.id);
+          if (advance) {
+            calcItems.push({ kind: "deduction", code: "advance", name: "Adiantamento salarial", amount: advance });
+          }
+          const fgts = roundMoney(taxable * 0.08);
+          calcItems.push({ kind: "info", code: "fgts", name: "FGTS do mês (empresa)", reference: "8%", amount: fgts });
+          slips.push(finishSlip(e, calcItems, taxable, fgts, irrfBase, alerts));
+        } else if (run.kind === "advance") {
+          const days = workedDaysInCompetence({
+            competenceYear: year, competenceMonth: month,
+            admissionDate: e.admission_date, terminationDate: e.termination_effective_date,
+          });
+          const reference = settings.advance_base === "base" ? fullBase : fullGross;
+          const amount = roundMoney(proportional(reference, days) * (settings.advance_pct / 100));
+          calcItems.push({
+            kind: "earning", code: "advance", name: "Adiantamento salarial",
+            reference: `${settings.advance_pct}% sobre ${settings.advance_base === "base" ? "a base" : "o bruto"}`,
+            amount,
+          });
+          slips.push(finishSlip(e, calcItems, 0, 0, 0, alerts));
+        } else if (run.kind === "vacation") {
+          const vac = vacations.find((v) => v.id === run.vacation_id);
+          if (!vac || vac.employee_id !== e.id) continue;
+          const amounts = vacationAmounts({ monthlyGross: fullGross, days: vac.days, soldDays: vac.sold_days });
+          calcItems.push({ kind: "earning", code: "vacation_pay", name: `Férias (${vac.days} dias)`, amount: amounts.vacationPay });
+          calcItems.push({ kind: "earning", code: "vacation_third", name: "1/3 constitucional de férias", amount: amounts.third });
+          if (vac.sold_days > 0) {
+            calcItems.push({ kind: "earning", code: "vacation_sold", name: `Abono pecuniário (${vac.sold_days} dias)`, amount: amounts.soldPay });
+            calcItems.push({ kind: "earning", code: "vacation_sold_third", name: "1/3 sobre o abono", amount: amounts.soldThird });
+          }
+          taxable = roundMoney(amounts.vacationPay + amounts.third);
+          if (vac.advance_thirteenth) {
+            const months = thirteenthMonths({ year, admissionDate: e.admission_date, terminationDate: null });
+            const advance13 = roundMoney(thirteenthAmount(fullGross, months) / 2);
+            calcItems.push({ kind: "earning", code: "thirteenth_advance", name: "Adiantamento de 50% do 13º", amount: advance13 });
+          }
+          const { irrfBase } = pushTaxes(taxable);
+          const fgts = roundMoney(taxable * 0.08);
+          calcItems.push({ kind: "info", code: "fgts", name: "FGTS (empresa)", reference: "8%", amount: fgts });
+          slips.push(finishSlip(e, calcItems, taxable, fgts, irrfBase, alerts));
+        } else if (run.kind === "thirteenth_first" || run.kind === "thirteenth_second") {
+          const months = thirteenthMonths({
+            year, admissionDate: e.admission_date,
+            terminationDate: e.termination_effective_date,
+          });
+          const total = thirteenthAmount(fullGross, months);
+          if (run.kind === "thirteenth_first") {
+            calcItems.push({
+              kind: "earning", code: "thirteenth_first", name: "13º salário — 1ª parcela",
+              reference: `${months}/12 avos`, amount: roundMoney(total / 2),
+            });
+            slips.push(finishSlip(e, calcItems, 0, 0, 0, alerts));
+          } else {
+            calcItems.push({
+              kind: "earning", code: "thirteenth_total", name: "13º salário (total)",
+              reference: `${months}/12 avos`, amount: total,
+            });
+            const first = thirteenthFirstByEmployee.get(e.id) ?? roundMoney(total / 2);
+            const { irrfBase } = pushTaxes(total);
+            calcItems.push({ kind: "deduction", code: "thirteenth_first_paid", name: "1ª parcela já paga", amount: first });
+            const fgts = roundMoney(total * 0.08);
+            calcItems.push({ kind: "info", code: "fgts", name: "FGTS do 13º (empresa)", reference: "8%", amount: fgts });
+            slips.push(finishSlip(e, calcItems, total, fgts, irrfBase, alerts));
+          }
+        } else if (run.kind === "termination") {
+          const term = terminations.find((t) => t.id === run.termination_id);
+          if (!term || term.employee_id !== e.id) continue;
+          const last = parseISODate(term.last_work_date);
+          const daysInMonth = workedDaysInCompetence({
+            competenceYear: last.getFullYear(), competenceMonth: last.getMonth() + 1,
+            admissionDate: e.admission_date, terminationDate: term.last_work_date,
+          });
+          const salaryBalance = proportional(fullGross, daysInMonth);
+          calcItems.push({
+            kind: "earning", code: "salary_balance", name: "Saldo de salário",
+            reference: `${daysInMonth}/30 dias`, amount: salaryBalance,
+          });
+          taxable += salaryBalance;
+          const indemnified = term.notice_type === "indemnified" &&
+            (term.termination_type === "dismissal_without_cause" || term.termination_type === "mutual_agreement");
+          if (indemnified) {
+            const factor = term.termination_type === "mutual_agreement" ? 0.5 : 1;
+            const noticePay = roundMoney((fullGross / 30) * term.notice_days * factor);
+            calcItems.push({
+              kind: "earning", code: "notice_pay", name: "Aviso prévio indenizado",
+              reference: `${term.notice_days} dias${factor === 0.5 ? " (50% no acordo)" : ""}`,
+              amount: noticePay,
+            });
+            taxable += noticePay;
+          }
+          if (term.termination_type === "resignation" && term.notice_type === "waived") {
+            calcItems.push({
+              kind: "deduction", code: "notice_discount", name: "Aviso prévio não cumprido",
+              reference: `${term.notice_days} dias`,
+              amount: roundMoney((fullGross / 30) * term.notice_days),
+            });
+          }
+          // Férias vencidas + proporcionais (não na justa causa proporcionais).
+          const takenDays = vacations
+            .filter((v) => v.employee_id === e.id && v.status !== "cancelled")
+            .reduce((sum, v) => sum + v.days + v.sold_days, 0);
+          const entitlement = e.admission_date
+            ? vacationEntitlement({ admissionDate: e.admission_date, referenceDate: last })
+            : null;
+          const overdueDays = entitlement
+            ? Math.max(0, entitlement.completedPeriods * entitlement.entitledDays - takenDays)
+            : 0;
+          if (overdueDays > 0) {
+            const amounts = vacationAmounts({ monthlyGross: fullGross, days: Math.min(30, overdueDays), soldDays: 0 });
+            calcItems.push({ kind: "earning", code: "vacation_overdue", name: `Férias vencidas (${overdueDays} dias)`, amount: amounts.vacationPay });
+            calcItems.push({ kind: "earning", code: "vacation_overdue_third", name: "1/3 das férias vencidas", amount: amounts.third });
+          }
+          if (term.termination_type !== "dismissal_with_cause" && e.admission_date) {
+            const adm = parseISODate(e.admission_date);
+            const monthsSinceAnniversary = (() => {
+              let count = 0;
+              const cursor = new Date(last.getFullYear(), adm.getMonth(), adm.getDate());
+              if (cursor > last) cursor.setFullYear(cursor.getFullYear() - 1);
+              const probe = new Date(cursor);
+              while (probe <= last) { count += 1; probe.setMonth(probe.getMonth() + 1); }
+              return Math.min(11, Math.max(0, count - 1));
+            })();
+            if (monthsSinceAnniversary > 0) {
+              const propVac = roundMoney((fullGross / 12) * monthsSinceAnniversary);
+              calcItems.push({
+                kind: "earning", code: "vacation_proportional", name: "Férias proporcionais",
+                reference: `${monthsSinceAnniversary}/12 avos`, amount: propVac,
+              });
+              calcItems.push({ kind: "earning", code: "vacation_proportional_third", name: "1/3 das férias proporcionais", amount: roundMoney(propVac / 3) });
+            }
+            const months13 = thirteenthMonths({
+              year: last.getFullYear(), admissionDate: e.admission_date,
+              terminationDate: term.last_work_date,
+            });
+            if (months13 > 0) {
+              const amount13 = thirteenthAmount(fullGross, months13);
+              calcItems.push({
+                kind: "earning", code: "thirteenth_proportional", name: "13º proporcional",
+                reference: `${months13}/12 avos`, amount: amount13,
+              });
+              taxable += amount13;
+            }
+          }
+          taxable = Math.max(0, roundMoney(taxable));
+          const { irrfBase } = pushTaxes(taxable);
+          const fgtsBalance = term.fgts_balance ?? e.fgts_balance_reported;
+          if (fgtsBalance !== null && fgtsBalance !== undefined) {
+            const fineRate = term.termination_type === "dismissal_without_cause" ? 0.4
+              : term.termination_type === "mutual_agreement" ? 0.2 : 0;
+            if (fineRate > 0) {
+              calcItems.push({
+                kind: "info", code: "fgts_fine", name: `Multa do FGTS (${fineRate * 100}%)`,
+                reference: `sobre saldo informado de ${formatBRL(fgtsBalance)}; paga via conta vinculada`,
+                amount: roundMoney(fgtsBalance * fineRate),
+              });
+            }
+          } else {
+            alerts.push("Saldo de FGTS não informado: multa não calculada");
+          }
+          const fgts = roundMoney(taxable * 0.08);
+          slips.push(finishSlip(e, calcItems, taxable, fgts, irrfBase, alerts));
+        }
+      }
+
+      function finishSlip(
+        e: Employee, calcItems: CalcItem[], taxableAmount: number,
+        fgts: number, irrfBase: number, alerts: string[],
+      ): CalcSlip {
+        const gross = roundMoney(calcItems.filter((i) => i.kind === "earning" || i.kind === "benefit")
+          .reduce((sum, i) => sum + i.amount, 0));
+        const deductions = roundMoney(calcItems.filter((i) => i.kind === "deduction")
+          .reduce((sum, i) => sum + i.amount, 0));
+        return {
+          employee: e, items: calcItems, gross, deductions,
+          net: roundMoney(gross - deductions),
+          inssBase: taxableAmount, fgtsBase: taxableAmount, fgts,
+          irrfBase, alerts,
+        };
+      }
+
+      // Grava rascunho: apaga rascunhos anteriores da folha e insere.
+      const { data: oldDrafts } = await supabase.from("payslips")
+        .select("id").eq("run_id", run.id).eq("status", "draft");
+      if (oldDrafts && oldDrafts.length > 0) {
+        await supabase.from("payslips").delete().in("id", oldDrafts.map((d) => d.id));
+      }
+      for (const slip of slips) {
+        const { data: inserted, error } = await supabase.from("payslips").insert({
+          run_id: run.id, company_id: company.id, employee_id: slip.employee.id,
+          version: run.version, status: "draft",
+          employee_name: slip.employee.name,
+          registration_number: slip.employee.registration_number,
+          chain_label: chainLabel(slip.employee),
+          gross_total: slip.gross, deductions_total: slip.deductions, net_total: slip.net,
+          inss_base: slip.inssBase, fgts_base: slip.fgtsBase, fgts_amount: slip.fgts,
+          irrf_base: slip.irrfBase,
+        }).select("id").single();
+        if (error) throw error;
+        const rows = slip.items.map((item, index) => ({
+          payslip_id: inserted.id, kind: item.kind, code: item.code, name: item.name,
+          reference: item.reference ?? null, amount: item.amount, position: index,
+        }));
+        if (rows.length > 0) {
+          const { error: itemsError } = await supabase.from("payslip_items").insert(rows);
+          if (itemsError) throw itemsError;
+        }
+        if (slip.alerts.length > 0) {
+          toast({ title: slip.employee.name, description: slip.alerts.join("; ") });
+        }
+      }
+      await supabase.from("payroll_runs")
+        .update({ status: "calculated", updated_at: new Date().toISOString() })
+        .eq("id", run.id);
+      toast({ title: "Folha calculada", description: `${slips.length} holerite(s) em rascunho. Confira e disponibilize.` });
+      await loadAll(company.id);
+      await loadRunDetails(run.id);
+    } catch (error) {
+      fail("Não foi possível calcular", error as { message: string });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // --------------------------------------------------------------- ações
+  const publishRun = async (run: Run) => {
+    if (!company || busy) return;
+    setBusy("publish");
+    const drafts = payslips.filter((p) => p.status === "draft");
+    // Versões anteriores publicadas viram histórico.
+    await supabase.from("payslips").update({ status: "superseded" })
+      .eq("run_id", run.id).eq("status", "published");
+    const { error } = await supabase.from("payslips")
+      .update({ status: "published", published_at: new Date().toISOString() })
+      .in("id", drafts.map((d) => d.id));
+    if (!error) {
+      await supabase.from("payroll_runs").update({
+        status: "published", published_by: currentUser?.id ?? null,
+        published_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+      }).eq("id", run.id);
+      toast({ title: "Holerites disponibilizados", description: "Cada funcionário já vê só o seu." });
+      await loadAll(company.id);
+      await loadRunDetails(run.id);
+    } else fail("Não foi possível disponibilizar", error);
+    setBusy(null);
+  };
+
+  const markPaid = async (run: Run) => {
+    if (!company || busy) return;
+    setBusy("paid");
+    const { error } = await supabase.from("payroll_runs")
+      .update({ status: "paid", paid_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+      .eq("id", run.id);
+    if (run.vacation_id) {
+      await supabase.from("employee_vacations").update({ status: "paid" }).eq("id", run.vacation_id);
+    }
+    if (run.termination_id) {
+      await supabase.from("employee_terminations").update({ status: "paid" }).eq("id", run.termination_id);
+    }
+    setBusy(null);
+    if (error) fail("Não foi possível marcar como paga", error);
+    else { toast({ title: "Folha marcada como paga" }); await loadAll(company.id); }
+  };
+
+  const reopenRun = async (run: Run) => {
+    if (!company || busy || !reopenReason.trim()) return;
+    setBusy("reopen");
+    const { error } = await supabase.from("payroll_runs").update({
+      status: "reopened", version: run.version + 1,
+      reopen_reason: reopenReason.trim(), updated_at: new Date().toISOString(),
+    }).eq("id", run.id);
+    setBusy(null);
+    setReopenReason("");
+    if (error) fail("Não foi possível reabrir", error);
+    else {
+      toast({ title: "Folha reaberta", description: "Recalcule e disponibilize de novo: gera nova versão." });
+      await loadAll(company.id);
+      await loadRunDetails(run.id);
+    }
+  };
+
+  const addVariable = async () => {
+    if (!company || !selectedRun || busy) return;
+    if (!varDraft.employee_id || !varDraft.name.trim() || !(Number(varDraft.amount) > 0)) {
+      toast({ title: "Preencha funcionário, nome e valor", variant: "destructive" });
+      return;
+    }
+    setBusy("variable");
+    const { error } = await supabase.from("payroll_variable_items").insert({
+      run_id: selectedRun.id, company_id: company.id,
+      employee_id: varDraft.employee_id, kind: varDraft.kind,
+      name: varDraft.name.trim(), amount: Number(varDraft.amount),
+      taxable: varDraft.taxable, created_by: currentUser?.id ?? null,
+    });
+    setBusy(null);
+    if (error) fail("Não foi possível lançar a verba", error);
+    else {
+      setVarDraft({ employee_id: "", kind: "earning", name: "", amount: "", taxable: true });
+      await loadRunDetails(selectedRun.id);
+      toast({ title: "Verba lançada", description: "Recalcule a folha para entrar no holerite." });
+    }
+  };
+
+  const deleteVariable = async (id: string) => {
+    if (!selectedRun || busy) return;
+    setBusy(`var-${id}`);
+    await supabase.from("payroll_variable_items").delete().eq("id", id);
+    setBusy(null);
+    await loadRunDetails(selectedRun.id);
+  };
+
+  const createVacation = async () => {
+    if (!company || busy) return;
+    const employee = employeeById.get(vacDraft.employee_id);
+    if (!employee || !vacDraft.start_date) {
+      toast({ title: "Escolha o funcionário e a data de início", variant: "destructive" });
+      return;
+    }
+    if (!employee.admission_date) {
+      toast({ title: "Funcionário sem data de admissão", description: "Cadastre a admissão antes das férias.", variant: "destructive" });
+      return;
+    }
+    const days = Math.min(30, Math.max(1, Number(vacDraft.days) || 30));
+    const soldDays = Math.min(10, Math.max(0, Number(vacDraft.sold_days) || 0));
+    const start = parseISODate(vacDraft.start_date);
+    const end = addDays(start, days - 1);
+    const entitlement = vacationEntitlement({
+      admissionDate: employee.admission_date, referenceDate: start,
+    });
+    setBusy("vacation");
+    const { data: absence, error: absenceError } = await supabase.from("employee_absences")
+      .insert({
+        company_id: company.id, employee_id: employee.id,
+        start_date: vacDraft.start_date, end_date: toISODate(end),
+        absence_type: "vacation", reason: "Férias (folha de pagamento)",
+        created_by: currentUser?.id ?? null,
+      }).select("id").single();
+    if (absenceError) { setBusy(null); fail("Não foi possível registrar a ausência de férias", absenceError); return; }
+    const { data: vacation, error } = await supabase.from("employee_vacations").insert({
+      company_id: company.id, employee_id: employee.id,
+      acquisition_start: entitlement.acquisitionStart,
+      acquisition_end: entitlement.acquisitionEnd,
+      start_date: vacDraft.start_date, end_date: toISODate(end),
+      days, sold_days: soldDays,
+      advance_thirteenth: vacDraft.advance_thirteenth,
+      absence_id: absence.id, created_by: currentUser?.id ?? null,
+    }).select("*").single();
+    setBusy(null);
+    if (error) { fail("Não foi possível registrar as férias", error); return; }
+    toast({ title: "Férias registradas", description: "Já refletem na escala e nas ausências." });
+    await loadAll(company.id);
+    await createRun("vacation", {
+      vacation_id: (vacation as Vacation).id, employee_id: employee.id,
+      competence_year: start.getFullYear(), competence_month: start.getMonth() + 1,
+      payment_date: toISODate(addDays(start, -2)),
+    });
+  };
+
+  const createTermination = async () => {
+    if (!company || busy) return;
+    const employee = employeeById.get(termDraft.employee_id);
+    if (!employee || !termDraft.last_work_date) {
+      toast({ title: "Escolha o funcionário e o último dia trabalhado", variant: "destructive" });
+      return;
+    }
+    const noticeDays = termDraft.notice_days
+      ? Number(termDraft.notice_days)
+      : noticeDaysFor(employee.admission_date, termDraft.last_work_date);
+    const deadline = terminationDeadline(termDraft.last_work_date, termDraft.notice_type, noticeDays);
+    setBusy("termination");
+    const { data: termination, error } = await supabase.from("employee_terminations").insert({
+      company_id: company.id, employee_id: employee.id,
+      termination_type: termDraft.termination_type,
+      last_work_date: termDraft.last_work_date,
+      notice_type: termDraft.notice_type, notice_days: noticeDays,
+      fgts_balance: termDraft.fgts_balance ? Number(termDraft.fgts_balance) : employee.fgts_balance_reported,
+      payment_deadline: deadline, reason: termDraft.reason || null,
+      created_by: currentUser?.id ?? null,
+    }).select("*").single();
+    if (error) { setBusy(null); fail("Não foi possível registrar o desligamento", error); return; }
+    await supabase.from("employees").update({
+      termination_effective_date: termDraft.last_work_date,
+      termination_reason: TERMINATION_LABEL[termDraft.termination_type],
+      is_active: false,
+    }).eq("id", employee.id);
+    setBusy(null);
+    toast({
+      title: "Desligamento registrado",
+      description: `Prazo legal de pagamento da rescisão: ${formatDateBR(deadline)} (10 dias corridos).`,
+    });
+    await loadAll(company.id);
+    const last = parseISODate(termDraft.last_work_date);
+    await createRun("termination", {
+      termination_id: (termination as Termination).id, employee_id: employee.id,
+      competence_year: last.getFullYear(), competence_month: last.getMonth() + 1,
+      payment_date: deadline,
+    });
+  };
+
+  const saveSettings = async (patch: Record<string, unknown>) => {
+    if (!company || busy) return;
+    setBusy("settings");
+    const { error } = await supabase.from("company_payroll_settings")
+      .upsert({ company_id: company.id, ...patch }, { onConflict: "company_id" });
+    setBusy(null);
+    if (error) fail("Não foi possível salvar a configuração", error);
+    else { toast({ title: "Configuração salva" }); await hr.reload(); }
+  };
+
+  const addHoliday = async () => {
+    if (!company || busy || !holidayDraft.holiday_date || !holidayDraft.name.trim()) return;
+    setBusy("holiday");
+    const { error } = await supabase.from("company_holidays").insert({
+      company_id: company.id, holiday_date: holidayDraft.holiday_date,
+      name: holidayDraft.name.trim(),
+    });
+    setBusy(null);
+    if (error) fail("Não foi possível cadastrar o feriado", error);
+    else { setHolidayDraft({ holiday_date: "", name: "" }); await hr.reload(); }
+  };
+
+  const deleteHoliday = async (id: string) => {
+    if (busy) return;
+    setBusy(`holiday-${id}`);
+    await supabase.from("company_holidays").delete().eq("id", id);
+    setBusy(null);
+    await hr.reload();
+  };
+
+  const saveIrrfYear = async () => {
+    if (!irrfYear || !irrfDraft || busy) return;
+    const year = Number(irrfYear);
+    setBusy("irrf");
+    await supabase.from("hr_irrf_brackets").delete().eq("competence_year", year);
+    const rows = irrfDraft.map((row, index) => ({
+      competence_year: year, bracket_order: index + 1,
+      salary_from: Number(row.salary_from) || 0,
+      salary_to: row.salary_to ? Number(row.salary_to) : null,
+      rate: Number(row.rate) || 0, deduction: Number(row.deduction) || 0,
+    }));
+    const { error } = await supabase.from("hr_irrf_brackets").insert(rows);
+    if (!error) {
+      await supabase.from("hr_irrf_settings")
+        .upsert({ competence_year: year }, { onConflict: "competence_year" });
+    }
+    setBusy(null);
+    if (error) fail("Não foi possível salvar a tabela do IRRF", error);
+    else { toast({ title: `Tabela do IRRF de ${year} salva`, description: "Vale para todas as empresas." }); await hr.reload(); }
+  };
+
+  const totals = useMemo(() => {
+    const current = payslips.filter((p) => p.status !== "superseded");
+    return {
+      gross: roundMoney(current.reduce((s, p) => s + Number(p.gross_total), 0)),
+      net: roundMoney(current.reduce((s, p) => s + Number(p.net_total), 0)),
+      fgts: roundMoney(current.reduce((s, p) => s + Number(p.fgts_amount), 0)),
+      count: current.length,
+    };
+  }, [payslips]);
+
+  const settings = hr.payrollSettings;
+  const currentYear = new Date().getFullYear();
+  const irrfYears = [...new Set(hr.irrfBrackets.map((b) => b.competence_year))].sort();
+  const irrfMissingCurrentYear = hr.payslipsReady && !irrfYears.includes(currentYear);
+
+  if (loading || !company) {
+    return (
+      <BusinessLayout companySlug={slug ?? ""} companyName="Carregando..." companyId="" userRole={userRole} currentUser={currentUser}>
+        <div className="p-6 text-sm text-muted-foreground">Carregando folha de pagamento...</div>
+      </BusinessLayout>
+    );
+  }
+  if (!canView) {
+    return (
+      <BusinessLayout companySlug={company.slug} companyName={company.name} companyId={company.id} userRole={userRole} currentUser={currentUser}>
+        <div className="p-6">Acesso negado. Peça a permissão de folha/holerites ao administrador.</div>
+      </BusinessLayout>
+    );
+  }
+
+  return (
+    <BusinessLayout companySlug={company.slug} companyName={company.name} companyId={company.id} userRole={userRole} currentUser={currentUser}>
+      <div className="mx-auto w-full max-w-6xl space-y-4 p-4">
+        <div>
+          <h1 className="text-xl font-semibold">Folha de pagamento e holerites</h1>
+          <p className="text-sm text-muted-foreground">
+            Calcule, confira e disponibilize: cada funcionário vê só o próprio holerite, antes do pagamento.
+          </p>
+        </div>
+
+        {!hr.payslipsReady && (
+          <Card className="border-amber-500/50">
+            <CardContent className="flex gap-2 pt-6 text-sm">
+              <AlertTriangle className="h-5 w-5 shrink-0 text-amber-500" />
+              A migration 2278 (holerites) ainda não foi aplicada no banco. A tela só funciona depois dela e do redeploy.
+            </CardContent>
+          </Card>
+        )}
+        {irrfMissingCurrentYear && (
+          <Card className="border-amber-500/50">
+            <CardContent className="flex flex-wrap items-center gap-2 pt-6 text-sm">
+              <AlertTriangle className="h-5 w-5 shrink-0 text-amber-500" />
+              <span>
+                A tabela do Imposto de Renda de {currentYear} ainda não foi cadastrada. O governo atualiza
+                todo ano; confira a tabela oficial e cadastre as faixas na aba Configuração.
+              </span>
+              <a className="underline" target="_blank" rel="noreferrer"
+                href="https://www.gov.br/receitafederal/pt-br/assuntos/meu-imposto-de-renda/tabelas">
+                Tabela oficial da Receita Federal
+              </a>
+            </CardContent>
+          </Card>
+        )}
+
+        <Tabs defaultValue="runs">
+          <TabsList className="flex-wrap">
+            <TabsTrigger value="runs">Folhas e holerites</TabsTrigger>
+            <TabsTrigger value="vacations">Férias</TabsTrigger>
+            <TabsTrigger value="terminations">Desligamentos</TabsTrigger>
+            <TabsTrigger value="config">Configuração</TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="runs" className="space-y-4">
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2"><Banknote className="h-5 w-5" /> Nova folha</CardTitle>
+                <CardDescription>
+                  Competência é o mês trabalhado. Pagamento mensal até o {settings.pay_business_day}º dia útil
+                  do mês seguinte (sábado conta, domingo e feriado não; antecipa se cair em sábado/domingo/feriado).
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-wrap items-end gap-3">
+                <div className="space-y-1">
+                  <Label>Mês</Label>
+                  <Select value={competence.month} onValueChange={(v) => setCompetence((p) => ({ ...p, month: v }))}>
+                    <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {MONTHS.map((name, index) => (
+                        <SelectItem key={name} value={String(index + 1)}>{name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label>Ano</Label>
+                  <Input className="w-24" type="number" value={competence.year}
+                    onChange={(e) => setCompetence((p) => ({ ...p, year: e.target.value }))} />
+                </div>
+                <Button disabled={!canManage || busy !== null} onClick={() => void createRun("monthly")}>
+                  {busy === "create-monthly" ? "Criando..." : "Folha mensal"}
+                </Button>
+                <Button variant="outline" disabled={!canManage || busy !== null || settings.pay_mode !== "advance"}
+                  onClick={() => void createRun("advance")}>
+                  {busy === "create-advance" ? "Criando..." : "Adiantamento"}
+                </Button>
+                <Button variant="outline" disabled={!canManage || busy !== null} onClick={() => void createRun("thirteenth_first")}>
+                  13º — 1ª parcela
+                </Button>
+                <Button variant="outline" disabled={!canManage || busy !== null} onClick={() => void createRun("thirteenth_second")}>
+                  13º — 2ª parcela
+                </Button>
+              </CardContent>
+            </Card>
+
+            <div className="grid gap-4 lg:grid-cols-[320px_1fr]">
+              <Card>
+                <CardHeader><CardTitle>Folhas</CardTitle></CardHeader>
+                <CardContent className="space-y-2">
+                  {runs.length === 0 && <p className="text-sm text-muted-foreground">Nenhuma folha criada ainda.</p>}
+                  {runs.map((run) => (
+                    <button key={run.id} type="button" onClick={() => setSelectedRunId(run.id)}
+                      className={`w-full rounded-lg border p-3 text-left ${run.id === selectedRunId ? "border-primary" : ""}`}>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium">{PAYROLL_KIND_LABEL[run.kind]}</span>
+                        <Badge variant="secondary">{RUN_STATUS_LABEL[run.status] ?? run.status}</Badge>
+                      </div>
+                      <p className="text-sm text-muted-foreground">
+                        {MONTHS[run.competence_month - 1]}/{run.competence_year}
+                        {run.employee_id ? ` · ${employeeById.get(run.employee_id)?.name ?? ""}` : ""}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        Pagamento: {formatDateBR(run.payment_date)} · versão {run.version}
+                      </p>
+                    </button>
+                  ))}
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle>
+                    {selectedRun
+                      ? `${PAYROLL_KIND_LABEL[selectedRun.kind]} — ${MONTHS[selectedRun.competence_month - 1]}/${selectedRun.competence_year}`
+                      : "Selecione uma folha"}
+                  </CardTitle>
+                  {selectedRun && (
+                    <CardDescription>
+                      Apuração do ponto: {formatDateBR(selectedRun.apuration_start)} a {formatDateBR(selectedRun.apuration_end)} ·
+                      Pagamento previsto: {formatDateBR(selectedRun.payment_date)} ·
+                      Estado: {RUN_STATUS_LABEL[selectedRun.status] ?? selectedRun.status}
+                      {selectedRun.reopen_reason ? ` · Reabertura: ${selectedRun.reopen_reason}` : ""}
+                    </CardDescription>
+                  )}
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  {selectedRun && (
+                    <>
+                      <div className="flex flex-wrap gap-2">
+                        <Button disabled={!canManage || busy !== null || selectedRun.status === "published" || selectedRun.status === "paid"}
+                          onClick={() => void calculateRun(selectedRun)}>
+                          <RefreshCw className="mr-2 h-4 w-4" />
+                          {busy === "calculate" ? "Calculando..." : "Calcular"}
+                        </Button>
+                        <Button variant="outline"
+                          disabled={!canManage || busy !== null || selectedRun.status !== "calculated" || payslips.every((p) => p.status !== "draft")}
+                          onClick={() => setConfirm({
+                            title: "Disponibilizar holerites?",
+                            description: "Cada funcionário passa a ver só o próprio holerite, congelado nesta versão. Correção depois exige reabrir e gera nova versão.",
+                            action: () => publishRun(selectedRun),
+                          })}>
+                          <Lock className="mr-2 h-4 w-4" />
+                          {busy === "publish" ? "Disponibilizando..." : "Disponibilizar holerites"}
+                        </Button>
+                        <Button variant="outline"
+                          disabled={!canManage || busy !== null || selectedRun.status !== "published"}
+                          onClick={() => setConfirm({
+                            title: "Marcar folha como paga?",
+                            description: "Registra o pagamento nesta data. O dinheiro em si continua fora do sistema.",
+                            action: () => markPaid(selectedRun),
+                          })}>
+                          <CheckCircle2 className="mr-2 h-4 w-4" />
+                          {busy === "paid" ? "Marcando..." : "Marcar como paga"}
+                        </Button>
+                      </div>
+                      {(selectedRun.status === "published" || selectedRun.status === "paid") && (
+                        <div className="flex flex-wrap items-end gap-2">
+                          <div className="min-w-56 flex-1 space-y-1">
+                            <Label>Motivo da reabertura</Label>
+                            <Input value={reopenReason} onChange={(e) => setReopenReason(e.target.value)}
+                              placeholder="Ex.: hora extra lançada errada" />
+                          </div>
+                          <Button variant="outline" disabled={!canManage || busy !== null || !reopenReason.trim()}
+                            onClick={() => void reopenRun(selectedRun)}>
+                            <RotateCcw className="mr-2 h-4 w-4" />
+                            {busy === "reopen" ? "Reabrindo..." : "Reabrir folha"}
+                          </Button>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-3 text-sm md:grid-cols-4">
+                        <div className="rounded-lg border p-3">Funcionários<br /><strong>{totals.count}</strong></div>
+                        <div className="rounded-lg border p-3">Total bruto<br /><strong>{formatBRL(totals.gross)}</strong></div>
+                        <div className="rounded-lg border p-3">Total líquido<br /><strong>{formatBRL(totals.net)}</strong></div>
+                        <div className="rounded-lg border p-3">FGTS do período<br /><strong>{formatBRL(totals.fgts)}</strong></div>
+                      </div>
+
+                      {employees.some((e) => !e.admission_date) && (
+                        <p className="flex gap-2 text-sm text-amber-600">
+                          <AlertTriangle className="h-4 w-4 shrink-0" />
+                          Há funcionário sem data de admissão: proporcional, férias e 13º ficam imprecisos. Cadastre em Colaboradores.
+                        </p>
+                      )}
+
+                      <div className="overflow-x-auto">
+                        <Table>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead>Funcionário</TableHead>
+                              <TableHead>Bruto</TableHead>
+                              <TableHead>Descontos</TableHead>
+                              <TableHead>Líquido</TableHead>
+                              <TableHead>Estado</TableHead>
+                              <TableHead>Ciência</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {payslips.filter((p) => p.status !== "superseded").map((slip) => (
+                              <TableRow key={slip.id}>
+                                <TableCell>
+                                  <div className="font-medium">
+                                    {slip.employee_name}
+                                    {slip.registration_number ? ` · matrícula ${formatRegistration(slip.registration_number)}` : ""}
+                                  </div>
+                                  <div className="text-xs text-muted-foreground">{slip.chain_label}</div>
+                                  <details className="mt-1 text-xs">
+                                    <summary className="cursor-pointer underline">Conta aberta</summary>
+                                    <div className="mt-1 space-y-0.5">
+                                      {items.filter((i) => i.payslip_id === slip.id).map((item) => (
+                                        <div key={item.id} className="flex justify-between gap-4">
+                                          <span>{item.kind === "deduction" ? "− " : item.kind === "info" ? "" : "+ "}{item.name}
+                                            {item.reference ? ` (${item.reference})` : ""}</span>
+                                          <span>{formatBRL(Number(item.amount))}</span>
+                                        </div>
+                                      ))}
+                                      <div className="flex justify-between gap-4 border-t pt-1">
+                                        <span>Bases INSS/FGTS {formatBRL(Number(slip.inss_base))} · IRRF {formatBRL(Number(slip.irrf_base))}</span>
+                                        <span>FGTS {formatBRL(Number(slip.fgts_amount))}</span>
+                                      </div>
+                                    </div>
+                                  </details>
+                                </TableCell>
+                                <TableCell>{formatBRL(Number(slip.gross_total))}</TableCell>
+                                <TableCell>{formatBRL(Number(slip.deductions_total))}</TableCell>
+                                <TableCell className="font-medium">{formatBRL(Number(slip.net_total))}</TableCell>
+                                <TableCell>{slip.status === "published" ? `Disponibilizado v${slip.version}` : "Rascunho"}</TableCell>
+                                <TableCell>{slip.acknowledged_at ? formatDateBR(slip.acknowledged_at) : "—"}</TableCell>
+                              </TableRow>
+                            ))}
+                            {payslips.length === 0 && (
+                              <TableRow><TableCell colSpan={6} className="text-muted-foreground">
+                                Clique em Calcular para gerar os holerites em rascunho.
+                              </TableCell></TableRow>
+                            )}
+                          </TableBody>
+                        </Table>
+                      </div>
+
+                      <div className="space-y-2 rounded-lg border p-3">
+                        <p className="font-medium">Verbas variáveis (comissão, gratificação, desconto avulso)</p>
+                        {variables.map((v) => (
+                          <div key={v.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                            <span>{employeeById.get(v.employee_id)?.name} · {v.kind === "earning" ? "+" : "−"} {v.name} · {formatBRL(Number(v.amount))}</span>
+                            <Button size="icon" variant="ghost" disabled={busy !== null}
+                              onClick={() => void deleteVariable(v.id)} aria-label="Excluir verba">
+                              <Trash2 className="h-4 w-4 text-destructive" />
+                            </Button>
+                          </div>
+                        ))}
+                        <div className="flex flex-wrap items-end gap-2">
+                          <div className="space-y-1">
+                            <Label>Funcionário</Label>
+                            <Select value={varDraft.employee_id} onValueChange={(v) => setVarDraft((p) => ({ ...p, employee_id: v }))}>
+                              <SelectTrigger className="w-52"><SelectValue placeholder="Escolher" /></SelectTrigger>
+                              <SelectContent>
+                                {employees.map((e) => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                          <div className="space-y-1">
+                            <Label>Tipo</Label>
+                            <Select value={varDraft.kind} onValueChange={(v) => setVarDraft((p) => ({ ...p, kind: v }))}>
+                              <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="earning">Provento</SelectItem>
+                                <SelectItem value="deduction">Desconto</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </div>
+                          <div className="space-y-1">
+                            <Label>Nome</Label>
+                            <Input value={varDraft.name} onChange={(e) => setVarDraft((p) => ({ ...p, name: e.target.value }))} placeholder="Ex.: Comissão" />
+                          </div>
+                          <div className="space-y-1">
+                            <Label>Valor (R$)</Label>
+                            <Input type="number" min="0" step="0.01" className="w-32" value={varDraft.amount}
+                              onChange={(e) => setVarDraft((p) => ({ ...p, amount: e.target.value }))} />
+                          </div>
+                          <label className="flex items-center gap-2 text-sm">
+                            <Switch checked={varDraft.taxable} onCheckedChange={(v) => setVarDraft((p) => ({ ...p, taxable: v }))} />
+                            Entra no INSS/IRRF
+                          </label>
+                          <Button disabled={!canManage || busy !== null} onClick={() => void addVariable()}>
+                            <Plus className="mr-1 h-4 w-4" /> {busy === "variable" ? "Lançando..." : "Lançar"}
+                          </Button>
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </CardContent>
+              </Card>
+            </div>
+          </TabsContent>
+
+          <TabsContent value="vacations" className="space-y-4">
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2"><Palmtree className="h-5 w-5" /> Registrar férias</CardTitle>
+                <CardDescription>
+                  Cria a ausência de férias (reflete na escala e no ponto) e a folha de férias com
+                  salário + 1/3, abono pecuniário e adiantamento de 50% do 13º quando pedido.
+                  Pagamento até 2 dias antes do início.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="flex flex-wrap items-end gap-2">
+                  <div className="space-y-1">
+                    <Label>Funcionário</Label>
+                    <Select value={vacDraft.employee_id} onValueChange={(v) => setVacDraft((p) => ({ ...p, employee_id: v }))}>
+                      <SelectTrigger className="w-52"><SelectValue placeholder="Escolher" /></SelectTrigger>
+                      <SelectContent>{employees.map((e) => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}</SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Início</Label>
+                    <Input type="date" value={vacDraft.start_date} onChange={(e) => setVacDraft((p) => ({ ...p, start_date: e.target.value }))} />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Dias</Label>
+                    <Input type="number" min="1" max="30" className="w-24" value={vacDraft.days}
+                      onChange={(e) => setVacDraft((p) => ({ ...p, days: e.target.value }))} />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Dias vendidos (abono)</Label>
+                    <Input type="number" min="0" max="10" className="w-28" value={vacDraft.sold_days}
+                      onChange={(e) => setVacDraft((p) => ({ ...p, sold_days: e.target.value }))} />
+                  </div>
+                  <label className="flex items-center gap-2 text-sm">
+                    <Switch checked={vacDraft.advance_thirteenth}
+                      onCheckedChange={(v) => setVacDraft((p) => ({ ...p, advance_thirteenth: v }))} />
+                    Adiantamento de 50% do 13º
+                  </label>
+                  <Button disabled={!canManage || busy !== null} onClick={() => void createVacation()}>
+                    {busy === "vacation" ? "Registrando..." : "Registrar férias"}
+                  </Button>
+                </div>
+                {vacDraft.employee_id && employeeById.get(vacDraft.employee_id)?.admission_date && (
+                  <p className="text-sm text-muted-foreground">
+                    {(() => {
+                      const e = employeeById.get(vacDraft.employee_id)!;
+                      const ent = vacationEntitlement({
+                        admissionDate: e.admission_date!,
+                        referenceDate: vacDraft.start_date ? parseISODate(vacDraft.start_date) : new Date(),
+                      });
+                      const taken = vacations.filter((v) => v.employee_id === e.id && v.status !== "cancelled")
+                        .reduce((s, v) => s + v.days + v.sold_days, 0);
+                      return `Admissão ${formatDateBR(e.admission_date)} · períodos aquisitivos completos: ${ent.completedPeriods} · direito de ${ent.entitledDays} dias/período · já registrados: ${taken} dias.`;
+                    })()}
+                  </p>
+                )}
+                <div className="space-y-2">
+                  {vacations.map((v) => (
+                    <div key={v.id} className="flex flex-wrap justify-between gap-2 rounded-lg border p-3 text-sm">
+                      <span>{employeeById.get(v.employee_id)?.name} · {formatDateBR(v.start_date)} a {formatDateBR(v.end_date)} · {v.days} dias
+                        {v.sold_days ? ` + ${v.sold_days} vendidos` : ""}{v.advance_thirteenth ? " · com 50% do 13º" : ""}</span>
+                      <Badge variant="secondary">{v.status}</Badge>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="terminations" className="space-y-4">
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2"><UserMinus className="h-5 w-5" /> Registrar desligamento</CardTitle>
+                <CardDescription>
+                  Calcula saldo de salário, aviso prévio, férias vencidas/proporcionais + 1/3 e 13º
+                  proporcional, com INSS/IRRF e multa do FGTS informativa. Prazo legal: até 10 dias
+                  corridos do término. A escala e o ponto param de esperar batida depois do desligamento.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="flex flex-wrap items-end gap-2">
+                  <div className="space-y-1">
+                    <Label>Funcionário</Label>
+                    <Select value={termDraft.employee_id} onValueChange={(v) => setTermDraft((p) => ({ ...p, employee_id: v }))}>
+                      <SelectTrigger className="w-52"><SelectValue placeholder="Escolher" /></SelectTrigger>
+                      <SelectContent>{employees.map((e) => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}</SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Tipo</Label>
+                    <Select value={termDraft.termination_type} onValueChange={(v) => setTermDraft((p) => ({ ...p, termination_type: v }))}>
+                      <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {Object.entries(TERMINATION_LABEL).map(([value, label]) => (
+                          <SelectItem key={value} value={value}>{label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Último dia trabalhado</Label>
+                    <Input type="date" value={termDraft.last_work_date}
+                      onChange={(e) => setTermDraft((p) => ({ ...p, last_work_date: e.target.value }))} />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Aviso prévio</Label>
+                    <Select value={termDraft.notice_type} onValueChange={(v) => setTermDraft((p) => ({ ...p, notice_type: v }))}>
+                      <SelectTrigger className="w-44"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="worked">Trabalhado</SelectItem>
+                        <SelectItem value="indemnified">Indenizado</SelectItem>
+                        <SelectItem value="waived">Não cumprido (pedido)</SelectItem>
+                        <SelectItem value="none">Sem aviso</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Dias de aviso (vazio = pela lei)</Label>
+                    <Input type="number" min="0" max="90" className="w-32" value={termDraft.notice_days}
+                      onChange={(e) => setTermDraft((p) => ({ ...p, notice_days: e.target.value }))} />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Saldo FGTS informado (R$)</Label>
+                    <Input type="number" min="0" step="0.01" className="w-40" value={termDraft.fgts_balance}
+                      onChange={(e) => setTermDraft((p) => ({ ...p, fgts_balance: e.target.value }))} />
+                  </div>
+                  <Button disabled={!canManage || busy !== null} onClick={() => void createTermination()}>
+                    {busy === "termination" ? "Registrando..." : "Registrar desligamento"}
+                  </Button>
+                </div>
+                <div className="space-y-2">
+                  {terminations.map((t) => (
+                    <div key={t.id} className="flex flex-wrap justify-between gap-2 rounded-lg border p-3 text-sm">
+                      <span>{employeeById.get(t.employee_id)?.name} · {TERMINATION_LABEL[t.termination_type]} ·
+                        último dia {formatDateBR(t.last_work_date)} · aviso {t.notice_type} ({t.notice_days} dias) ·
+                        prazo {formatDateBR(t.payment_deadline)}</span>
+                      <Badge variant="secondary">{t.status}</Badge>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="config" className="space-y-4">
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2"><CalendarDays className="h-5 w-5" /> Regras da empresa</CardTitle>
+                <CardDescription>
+                  A empresa configura o fechamento; a lei trava o prazo máximo (5º dia útil), VT até 6%
+                  da base, FGTS de 8% e as tabelas do INSS/IRRF.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="flex flex-wrap items-end gap-3">
+                  <div className="space-y-1">
+                    <Label>Data de pagamento</Label>
+                    <Select value={settings.pay_rule}
+                      onValueChange={(v) => void saveSettings({ pay_rule: v })}>
+                      <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="business_day">N-ésimo dia útil do mês seguinte</SelectItem>
+                        <SelectItem value="fixed_day">Dia fixo do mês seguinte</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Dia útil (máx. legal: 5º)</Label>
+                    <Input type="number" min="1" max="5" className="w-28" defaultValue={settings.pay_business_day}
+                      onBlur={(e) => {
+                        const value = Math.min(5, Math.max(1, Number(e.target.value) || 5));
+                        if (value !== Number(e.target.value)) toast({ title: "Limite legal: até o 5º dia útil" });
+                        void saveSettings({ pay_business_day: value });
+                      }} />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Apuração do ponto</Label>
+                    <Select value={settings.apuration_cut_day ? String(settings.apuration_cut_day) : "closed"}
+                      onValueChange={(v) => void saveSettings({ apuration_cut_day: v === "closed" ? null : Number(v) })}>
+                      <SelectTrigger className="w-52"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="closed">Mês fechado (1º ao último dia)</SelectItem>
+                        {[15, 20, 25].map((day) => (
+                          <SelectItem key={day} value={String(day)}>Corte no dia {day}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Adiantamento sobre</Label>
+                    <Select value={settings.advance_base}
+                      onValueChange={(v) => void saveSettings({ advance_base: v })}>
+                      <SelectTrigger className="w-44"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="base">Base da categoria</SelectItem>
+                        <SelectItem value="gross">Bruto</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <label className="flex items-center gap-2 text-sm">
+                    <Switch checked={settings.meal_voucher_in_net}
+                      onCheckedChange={(v) => void saveSettings({ meal_voucher_in_net: v })} />
+                    Vale Alimentação soma no líquido (dinheiro)
+                  </label>
+                </div>
+                <p className="text-sm text-muted-foreground">
+                  13º: 1ª parcela até {settings.thirteenth_first_day}/{settings.thirteenth_first_month} e
+                  2ª até {settings.thirteenth_second_day}/{settings.thirteenth_second_month} (padrões legais).
+                  Reserva na carteira continua pelo bruto mensal.
+                </p>
+                <div className="space-y-2">
+                  <p className="font-medium">Feriados municipais</p>
+                  {hr.companyHolidays.map((h) => (
+                    <div key={h.id} className="flex items-center justify-between gap-2 text-sm">
+                      <span>{formatDateBR(h.holiday_date)} · {h.name}</span>
+                      <Button size="icon" variant="ghost" disabled={busy !== null}
+                        onClick={() => void deleteHoliday(h.id)} aria-label="Excluir feriado">
+                        <Trash2 className="h-4 w-4 text-destructive" />
+                      </Button>
+                    </div>
+                  ))}
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div className="space-y-1">
+                      <Label>Data</Label>
+                      <Input type="date" value={holidayDraft.holiday_date}
+                        onChange={(e) => setHolidayDraft((p) => ({ ...p, holiday_date: e.target.value }))} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Nome</Label>
+                      <Input value={holidayDraft.name} placeholder="Ex.: Aniversário da cidade"
+                        onChange={(e) => setHolidayDraft((p) => ({ ...p, name: e.target.value }))} />
+                    </div>
+                    <Button disabled={!canManage || busy !== null} onClick={() => void addHoliday()}>
+                      {busy === "holiday" ? "Cadastrando..." : "Cadastrar feriado"}
+                    </Button>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Feriados nacionais (incl. Sexta-feira Santa e Corpus Christi) já são calculados pelo sistema.
+                  </p>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>Tabela do Imposto de Renda (IRRF)</CardTitle>
+                <CardDescription>
+                  Tabela única do governo, vale para todas as empresas. Inclui dedução por dependente,
+                  desconto simplificado e o redutor da Lei 15.270/2025 (isenção até R$ 5.000).
+                  Anos cadastrados: {irrfYears.join(", ") || "nenhum"}.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="flex flex-wrap items-end gap-2">
+                  <div className="space-y-1">
+                    <Label>Ano</Label>
+                    <Input type="number" className="w-28" value={irrfYear ?? ""}
+                      onChange={(e) => setIrrfYear(e.target.value)} placeholder={String(currentYear)} />
+                  </div>
+                  <Button variant="outline" disabled={busy !== null}
+                    onClick={() => {
+                      const year = irrfYear || String(currentYear);
+                      setIrrfYear(year);
+                      const existing = hr.irrfBrackets.filter((b) => b.competence_year === Number(year));
+                      const source = existing.length > 0 ? existing
+                        : currentIrrfBrackets(hr.irrfBrackets, Number(year));
+                      setIrrfDraft(source.map((b) => ({
+                        salary_from: String(b.salary_from),
+                        salary_to: b.salary_to === null ? "" : String(b.salary_to),
+                        rate: String(b.rate), deduction: String(b.deduction),
+                      })));
+                    }}>
+                    Editar faixas
+                  </Button>
+                </div>
+                {irrfDraft && (
+                  <div className="space-y-2">
+                    {irrfDraft.map((row, index) => (
+                      <div key={index} className="flex flex-wrap items-end gap-2">
+                        <div className="space-y-1"><Label>De</Label>
+                          <Input type="number" step="0.01" className="w-32" value={row.salary_from}
+                            onChange={(e) => setIrrfDraft((d) => d!.map((r, i) => i === index ? { ...r, salary_from: e.target.value } : r))} /></div>
+                        <div className="space-y-1"><Label>Até (vazio = sem teto)</Label>
+                          <Input type="number" step="0.01" className="w-36" value={row.salary_to}
+                            onChange={(e) => setIrrfDraft((d) => d!.map((r, i) => i === index ? { ...r, salary_to: e.target.value } : r))} /></div>
+                        <div className="space-y-1"><Label>Alíquota %</Label>
+                          <Input type="number" step="0.01" className="w-28" value={row.rate}
+                            onChange={(e) => setIrrfDraft((d) => d!.map((r, i) => i === index ? { ...r, rate: e.target.value } : r))} /></div>
+                        <div className="space-y-1"><Label>Parcela a deduzir</Label>
+                          <Input type="number" step="0.01" className="w-36" value={row.deduction}
+                            onChange={(e) => setIrrfDraft((d) => d!.map((r, i) => i === index ? { ...r, deduction: e.target.value } : r))} /></div>
+                      </div>
+                    ))}
+                    <Button disabled={!canManage || busy !== null}
+                      onClick={() => setConfirm({
+                        title: `Salvar tabela do IRRF de ${irrfYear}?`,
+                        description: "A tabela é única e vale para todas as empresas. Confira os valores na tabela oficial da Receita Federal.",
+                        action: saveIrrfYear,
+                      })}>
+                      {busy === "irrf" ? "Salvando..." : "Salvar tabela do IRRF"}
+                    </Button>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+        </Tabs>
+
+        <Dialog open={confirm !== null} onOpenChange={(open) => { if (!open) setConfirm(null); }}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{confirm?.title}</DialogTitle>
+              <DialogDescription>{confirm?.description}</DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button variant="outline" disabled={busy !== null} onClick={() => setConfirm(null)}>Voltar</Button>
+              <Button disabled={busy !== null} onClick={async () => {
+                const action = confirm?.action;
+                setConfirm(null);
+                if (action) await action();
+              }}>
+                {busy !== null ? "Aguarde..." : "Confirmar"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      </div>
+    </BusinessLayout>
+  );
+}

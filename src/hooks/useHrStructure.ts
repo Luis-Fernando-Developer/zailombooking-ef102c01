@@ -14,6 +14,7 @@ import {
   type HrOvertimeRule,
   type HrSalaryAdditional,
 } from "@/lib/hrSalary";
+import type { IrrfBracket, IrrfSettings } from "@/lib/payroll";
 
 export interface HrSector {
   id: string;
@@ -44,7 +45,39 @@ export interface HrPayrollSettings {
   advance_pct: number;
   pay_day: number;
   monthly_hours: number;
+  /** Regra da data de pagamento (2278): N-ésimo dia útil ou dia fixo. */
+  pay_rule: "business_day" | "fixed_day";
+  pay_business_day: number;
+  /** NULL = apuração no mês fechado; dia X = corte. */
+  apuration_cut_day: number | null;
+  advance_base: "base" | "gross";
+  meal_voucher_in_net: boolean;
+  thirteenth_first_month: number;
+  thirteenth_first_day: number;
+  thirteenth_second_month: number;
+  thirteenth_second_day: number;
 }
+export interface HrCompanyHoliday {
+  id: string;
+  holiday_date: string;
+  name: string;
+}
+export const DEFAULT_PAYROLL_SETTINGS: HrPayrollSettings = {
+  pay_mode: "single",
+  advance_day: null,
+  advance_pct: 40,
+  pay_day: 5,
+  monthly_hours: 220,
+  pay_rule: "business_day",
+  pay_business_day: 5,
+  apuration_cut_day: null,
+  advance_base: "base",
+  meal_voucher_in_net: false,
+  thirteenth_first_month: 11,
+  thirteenth_first_day: 30,
+  thirteenth_second_month: 12,
+  thirteenth_second_day: 20,
+};
 export interface HrPayrollItemType {
   id: string;
   name: string;
@@ -70,6 +103,11 @@ export interface HrStructure {
   inssBrackets: HrInssBracket[];
   /** false quando a migration 2277 ainda não foi aplicada. */
   inssReady: boolean;
+  irrfBrackets: IrrfBracket[];
+  irrfSettings: IrrfSettings[];
+  /** false quando a migration 2278 ainda não foi aplicada. */
+  payslipsReady: boolean;
+  companyHolidays: HrCompanyHoliday[];
   /** false quando a migration 2269 ainda não foi aplicada (sem base da categoria). */
   salaryReady: boolean;
   /** false quando a migration 2276 ainda não foi aplicada (sem adicionais nomeados). */
@@ -117,16 +155,15 @@ export function useHrStructure(companyId: string | null): HrStructure {
   const [additionals, setAdditionals] = useState<HrSalaryAdditional[]>([]);
   const [additionalsReady, setAdditionalsReady] = useState(false);
   const [overtimeRules, setOvertimeRules] = useState<Record<string, HrOvertimeRule>>({});
-  const [payrollSettings, setPayrollSettings] = useState<HrPayrollSettings>({
-    pay_mode: "single",
-    advance_day: null,
-    advance_pct: 40,
-    pay_day: 5,
-    monthly_hours: DEFAULT_MONTHLY_HOURS,
-  });
+  const [payrollSettings, setPayrollSettings] =
+    useState<HrPayrollSettings>(DEFAULT_PAYROLL_SETTINGS);
   const [itemTypes, setItemTypes] = useState<HrPayrollItemType[]>([]);
   const [inssBrackets, setInssBrackets] = useState<HrInssBracket[]>([]);
   const [inssReady, setInssReady] = useState(false);
+  const [irrfBrackets, setIrrfBrackets] = useState<IrrfBracket[]>([]);
+  const [irrfSettings, setIrrfSettings] = useState<IrrfSettings[]>([]);
+  const [payslipsReady, setPayslipsReady] = useState(false);
+  const [companyHolidays, setCompanyHolidays] = useState<HrCompanyHoliday[]>([]);
   const [salaryReady, setSalaryReady] = useState(false);
   const [loading, setLoading] = useState(true);
 
@@ -137,7 +174,7 @@ export function useHrStructure(companyId: string | null): HrStructure {
     }
     setLoading(true);
     try {
-      const [sectorRes, groupRes, positionRes, functionRes, additionalsRes, overtimeRes, settingsRes, itemsRes, inssRes] =
+      const [sectorRes, groupRes, positionRes, functionRes, additionalsRes, overtimeRes, settingsRes, itemsRes, inssRes, irrfRes, irrfSettingsRes, holidaysRes] =
         await Promise.all([
           supabase
             .from("company_sectors")
@@ -165,7 +202,7 @@ export function useHrStructure(companyId: string | null): HrStructure {
             .eq("company_id", companyId),
           supabase
             .from("company_payroll_settings")
-            .select("id,pay_mode,advance_day,advance_pct,pay_day,monthly_hours")
+            .select("*")
             .eq("company_id", companyId)
             .maybeSingle(),
           supabase
@@ -181,6 +218,17 @@ export function useHrStructure(companyId: string | null): HrStructure {
             .select("id,competence_year,bracket_order,salary_from,salary_to,rate")
             .order("competence_year")
             .order("bracket_order"),
+          supabase
+            .from("hr_irrf_brackets")
+            .select("competence_year,bracket_order,salary_from,salary_to,rate,deduction")
+            .order("competence_year")
+            .order("bracket_order"),
+          supabase.from("hr_irrf_settings").select("*").order("competence_year"),
+          supabase
+            .from("company_holidays")
+            .select("id,holiday_date,name")
+            .eq("company_id", companyId)
+            .order("holiday_date"),
         ]);
       if (sectorRes.error) throw sectorRes.error;
       // A tabela de funções só existe depois da migration 2269 aplicada.
@@ -211,13 +259,24 @@ export function useHrStructure(companyId: string | null): HrStructure {
       }
       setOvertimeRules(rules);
       if (settingsRes.data) {
+        const d = settingsRes.data as Record<string, unknown>;
         setPayrollSettings({
-          id: settingsRes.data.id,
-          pay_mode: settingsRes.data.pay_mode,
-          advance_day: settingsRes.data.advance_day,
-          advance_pct: Number(settingsRes.data.advance_pct ?? 40),
-          pay_day: settingsRes.data.pay_day ?? 5,
-          monthly_hours: settingsRes.data.monthly_hours ?? DEFAULT_MONTHLY_HOURS,
+          ...DEFAULT_PAYROLL_SETTINGS,
+          id: d.id as string,
+          pay_mode: (d.pay_mode as HrPayrollSettings["pay_mode"]) ?? "single",
+          advance_day: (d.advance_day as number | null) ?? null,
+          advance_pct: Number(d.advance_pct ?? 40),
+          pay_day: Number(d.pay_day ?? 5),
+          monthly_hours: Number(d.monthly_hours ?? DEFAULT_MONTHLY_HOURS),
+          pay_rule: (d.pay_rule as HrPayrollSettings["pay_rule"]) ?? "business_day",
+          pay_business_day: Number(d.pay_business_day ?? 5),
+          apuration_cut_day: (d.apuration_cut_day as number | null) ?? null,
+          advance_base: (d.advance_base as HrPayrollSettings["advance_base"]) ?? "base",
+          meal_voucher_in_net: Boolean(d.meal_voucher_in_net ?? false),
+          thirteenth_first_month: Number(d.thirteenth_first_month ?? 11),
+          thirteenth_first_day: Number(d.thirteenth_first_day ?? 30),
+          thirteenth_second_month: Number(d.thirteenth_second_month ?? 12),
+          thirteenth_second_day: Number(d.thirteenth_second_day ?? 20),
         });
       }
       setItemTypes(
@@ -241,6 +300,36 @@ export function useHrStructure(companyId: string | null): HrStructure {
               rate: Number(b.rate ?? 0),
             })),
       );
+      setPayslipsReady(!irrfRes.error && !holidaysRes.error);
+      setIrrfBrackets(
+        irrfRes.error
+          ? []
+          : ((irrfRes.data || []) as IrrfBracket[]).map((b) => ({
+              ...b,
+              competence_year: Number(b.competence_year),
+              bracket_order: Number(b.bracket_order),
+              salary_from: Number(b.salary_from ?? 0),
+              salary_to: b.salary_to === null ? null : Number(b.salary_to),
+              rate: Number(b.rate ?? 0),
+              deduction: Number(b.deduction ?? 0),
+            })),
+      );
+      setIrrfSettings(
+        irrfSettingsRes.error
+          ? []
+          : ((irrfSettingsRes.data || []) as IrrfSettings[]).map((x) => ({
+              competence_year: Number(x.competence_year),
+              dependent_deduction: Number(x.dependent_deduction ?? 189.59),
+              simplified_deduction: Number(x.simplified_deduction ?? 607.2),
+              reducer_exempt_up_to: Number(x.reducer_exempt_up_to ?? 5000),
+              reducer_up_to: Number(x.reducer_up_to ?? 7350),
+              reducer_base: Number(x.reducer_base ?? 978.62),
+              reducer_factor: Number(x.reducer_factor ?? 0.133145),
+            })),
+      );
+      setCompanyHolidays(
+        holidaysRes.error ? [] : ((holidaysRes.data || []) as HrCompanyHoliday[]),
+      );
     } catch (error) {
       console.error("Erro ao carregar estrutura de RH:", error);
     } finally {
@@ -263,6 +352,10 @@ export function useHrStructure(companyId: string | null): HrStructure {
     itemTypes,
     inssBrackets,
     inssReady,
+    irrfBrackets,
+    irrfSettings,
+    payslipsReady,
+    companyHolidays,
     salaryReady,
     additionalsReady,
     loading,

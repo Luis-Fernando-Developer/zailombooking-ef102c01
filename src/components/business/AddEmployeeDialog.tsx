@@ -119,6 +119,10 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
     system_profile_id: "",
     base_occupation_id: "",
     internal_job_title: "",
+    admission_date: "",
+    dependents_count: "0",
+    uses_transport_voucher: true,
+    fgts_balance_reported: "",
   });
 
   useEffect(() => {
@@ -314,6 +318,10 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
           org_function_id: hrChain.functionId || null,
           base_salary_override: baseOverride,
           overtime_hour_value_override: overtimeOverride,
+          admission_date: formData.employee_type === "fixo" ? formData.admission_date || null : null,
+          dependents_count: Number(formData.dependents_count) || 0,
+          uses_transport_voucher: formData.uses_transport_voucher,
+          fgts_balance_reported: formData.fgts_balance_reported ? Number(formData.fgts_balance_reported) : null,
         }], { onConflict: 'company_id,email' })
         .select();
 
@@ -403,6 +411,10 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
         system_profile_id: "",
         base_occupation_id: "",
         internal_job_title: "",
+        admission_date: "",
+        dependents_count: "0",
+        uses_transport_voucher: true,
+        fgts_balance_reported: "",
       });
       setSelectedPermissions([]);
       setSelectedPreset("");
@@ -564,6 +576,34 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
             onChange={setHrChain}
             employeeType={formData.employee_type}
           />
+
+          {formData.employee_type === "fixo" && (
+            <div className="grid gap-3 rounded-lg border p-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label>Data de admissão</Label>
+                <Input type="date" value={formData.admission_date}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, admission_date: e.target.value }))} />
+                <p className="text-xs text-muted-foreground">Obrigatória para folha, férias e 13º.</p>
+              </div>
+              <div className="space-y-1">
+                <Label>Dependentes (Imposto de Renda)</Label>
+                <Input type="number" min="0" max="30" value={formData.dependents_count}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, dependents_count: e.target.value }))} />
+              </div>
+              <div className="space-y-1">
+                <Label>Saldo de FGTS informado (R$)</Label>
+                <Input type="number" min="0" step="0.01" value={formData.fgts_balance_reported}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, fgts_balance_reported: e.target.value }))}
+                  placeholder="Para a multa rescisória" />
+              </div>
+              <label className="flex items-center gap-2 text-sm">
+                <Switch checked={formData.uses_transport_voucher}
+                  onCheckedChange={(v) => setFormData((prev) => ({ ...prev, uses_transport_voucher: v }))} />
+                Usa Vale Transporte (desconto de até 6% da base)
+              </label>
+            </div>
+          )}
+
 
           <div className="space-y-2 rounded-lg border p-3">
             <Label htmlFor="permission_preset">Preset de Permissões</Label>

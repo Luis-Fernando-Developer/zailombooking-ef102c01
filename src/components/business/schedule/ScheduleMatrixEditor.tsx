@@ -49,7 +49,7 @@ interface Emp {
 }
 
 
-const ENTRY_TYPES: EntryType[] = ["T", "F", "A", "FA", "D"];
+const ENTRY_TYPES: EntryType[] = ["T", "F", "A", "FE", "DO", "D"];
 
 export function ScheduleMatrixEditor({ schedule, tenantId, readOnly, currentEmployeeId, onChanged, onClose }: Props) {
   const { toast } = useToast();

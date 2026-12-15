@@ -37,6 +37,8 @@ interface Employee {
   org_position_id?: string | null;
   org_function_id?: string | null;
   base_salary_override?: number | null; overtime_hour_value_override?: number | null;
+  admission_date?: string | null; dependents_count?: number | null;
+  uses_transport_voucher?: boolean | null; fgts_balance_reported?: number | null;
 }
 interface SystemProfile { id: string; code: string; name: string; }
 interface BaseOccupation { id: string; name: string; company_id: string | null; }
@@ -61,7 +63,7 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
   const [selectedPreset, setSelectedPreset] = useState("");
   const { toast } = useToast();
   const [hrChain, setHrChain] = useState<HrChainValue>(EMPTY_HR_CHAIN);
-  const [formData, setFormData] = useState({ first_name: "", second_name: "", last_name: "", nickname: "", email: "", phone: "", role: "employee" as string, employee_type: "fixo" as string, is_active: true, services: [] as string[], system_profile_id: "", base_occupation_id: "", internal_job_title: "", payout_flow_override: "" as "" | "via_company" | "direct_to_autonomous", termination_effective_date: "", termination_reason: "" });
+  const [formData, setFormData] = useState({ first_name: "", second_name: "", last_name: "", nickname: "", email: "", phone: "", role: "employee" as string, employee_type: "fixo" as string, is_active: true, services: [] as string[], system_profile_id: "", base_occupation_id: "", internal_job_title: "", payout_flow_override: "" as "" | "via_company" | "direct_to_autonomous", termination_effective_date: "", termination_reason: "", admission_date: "", dependents_count: "0", uses_transport_voucher: true, fgts_balance_reported: "" });
 
   useEffect(() => {
     if (open && employee) {
@@ -75,7 +77,7 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
         baseSalaryOverride: moneyInput(employee.base_salary_override),
         overtimeHourValueOverride: moneyInput(employee.overtime_hour_value_override),
       });
-      setFormData({ first_name: employee.first_name ?? fallback.first_name, second_name: employee.second_name ?? fallback.second_name, last_name: employee.last_name ?? fallback.last_name, nickname: employee.nickname ?? "", email: employee.email, phone: employee.phone || "", role: employee.role as any, employee_type: employee.employee_type as any, is_active: employee.is_active, services: [], system_profile_id: employee.system_profile_id || "", base_occupation_id: employee.base_occupation_id || "", internal_job_title: employee.internal_job_title || "", payout_flow_override: (employee.payout_flow_override as any) || "", termination_effective_date: employee.termination_effective_date || "", termination_reason: employee.termination_reason || "" });
+      setFormData({ first_name: employee.first_name ?? fallback.first_name, second_name: employee.second_name ?? fallback.second_name, last_name: employee.last_name ?? fallback.last_name, nickname: employee.nickname ?? "", email: employee.email, phone: employee.phone || "", role: employee.role as any, employee_type: employee.employee_type as any, is_active: employee.is_active, services: [], system_profile_id: employee.system_profile_id || "", base_occupation_id: employee.base_occupation_id || "", internal_job_title: employee.internal_job_title || "", payout_flow_override: (employee.payout_flow_override as any) || "", termination_effective_date: employee.termination_effective_date || "", termination_reason: employee.termination_reason || "", admission_date: employee.admission_date || "", dependents_count: String(employee.dependents_count ?? 0), uses_transport_voucher: employee.uses_transport_voucher ?? true, fgts_balance_reported: employee.fgts_balance_reported != null ? String(employee.fgts_balance_reported) : "" });
       fetchServices(); fetchEmployeeServices(); fetchSystemProfiles(); fetchOccupations(); fetchPermissions(); fetchEmployeePermissions();
     }
   }, [open, employee, companyId]);
@@ -132,6 +134,10 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
           internal_job_title: formData.internal_job_title || null,
           payout_flow_override: payoutOverride,
           termination_effective_date: formData.termination_effective_date || null,
+          admission_date: formData.employee_type === "fixo" ? formData.admission_date || null : null,
+          dependents_count: Number(formData.dependents_count) || 0,
+          uses_transport_voucher: formData.uses_transport_voucher,
+          fgts_balance_reported: formData.fgts_balance_reported ? Number(formData.fgts_balance_reported) : null,
           termination_reason: formData.termination_reason || null,
           // Cadeia de RH (setor → categoria → cargo → função) + salário.
           org_group_id: hrChain.groupId || null,
@@ -381,6 +387,34 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
                 onChange={setHrChain}
                 employeeType={formData.employee_type as "fixo" | "autonomo"}
               />
+
+          {formData.employee_type === "fixo" && (
+            <div className="grid gap-3 rounded-lg border p-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label>Data de admissão</Label>
+                <Input type="date" value={formData.admission_date}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, admission_date: e.target.value }))} />
+                <p className="text-xs text-muted-foreground">Obrigatória para folha, férias e 13º.</p>
+              </div>
+              <div className="space-y-1">
+                <Label>Dependentes (Imposto de Renda)</Label>
+                <Input type="number" min="0" max="30" value={formData.dependents_count}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, dependents_count: e.target.value }))} />
+              </div>
+              <div className="space-y-1">
+                <Label>Saldo de FGTS informado (R$)</Label>
+                <Input type="number" min="0" step="0.01" value={formData.fgts_balance_reported}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, fgts_balance_reported: e.target.value }))}
+                  placeholder="Para a multa rescisória" />
+              </div>
+              <label className="flex items-center gap-2 text-sm">
+                <Switch checked={formData.uses_transport_voucher}
+                  onCheckedChange={(v) => setFormData((prev) => ({ ...prev, uses_transport_voucher: v }))} />
+                Usa Vale Transporte (desconto de até 6% da base)
+              </label>
+            </div>
+          )}
+
             </div>
 
             <div className="flex space-x-2 items-center">

@@ -35,7 +35,8 @@ const hrModules=[
   path: "recursos-humanos/folha",
   action: "Configurar",
 },
- {title:"Férias",description:"Organização, solicitações, aprovações e histórico de férias.",permission:"hr.manage_vacations",icon:CalendarDays,path:"ausencias",action:"Gerenciar"},
+ {title:"Holerites / Folha",description:"Folha mensal, adiantamento, férias, 13º e rescisão, com holerite disponibilizado ao funcionário.",permission:"hr.manage_employees",icon:Banknote,path:"recursos-humanos/holerites",action:"Gerenciar"},
+ {title:"Férias",description:"Período aquisitivo, registro de férias, abono e adiantamento do 13º.",permission:"hr.manage_vacations",icon:CalendarDays,path:"recursos-humanos/holerites",action:"Gerenciar"},
  {title:"Afastamentos",description:"Registro e acompanhamento de afastamentos e ocorrências.",permission:"hr.manage_absences",icon:HeartPulse,path:"ausencias",action:"Gerenciar"},
  {title:"Jornada / Ponto",description:"Jornadas, escalas, ponto, horas extras e banco de horas.",permission:"hr.manage_attendance",icon:Clock3,path:"horarios",action:"Gerenciar"},
  {

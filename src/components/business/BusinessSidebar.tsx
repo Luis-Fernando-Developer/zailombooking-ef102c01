@@ -75,6 +75,18 @@ const menuItems: MenuItem[] = [
     permission: "hr.view",
   },
   {
+    title: "Holerites",
+    url: "/admin/recursos-humanos/holerites",
+    icon: Banknote,
+    permission: "hr.view",
+  },
+  {
+    title: "Meus Holerites",
+    url: "/admin/meus-holerites",
+    icon: Banknote,
+    permission: "payslips.own",
+  },
+  {
     title: "Ponto",
     url: "/admin/recursos-humanos/ponto",
     icon: CalendarClock,
@@ -151,6 +163,7 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
   // "Minha Carteira" só aparece para quem é autônomo nesta empresa — não é
   // uma permissão finance.*, porque o autônomo vê só a própria carteira.
   const [isAutonomous, setIsAutonomous] = useState(false);
+  const [isEmployee, setIsEmployee] = useState(false);
   useEffect(() => {
     if (!companyId || !sidebarUser?.id) {
       setIsAutonomous(false);
@@ -164,7 +177,10 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
       .eq("user_id", sidebarUser.id)
       .maybeSingle()
       .then(({ data }) => {
-        if (!cancelled) setIsAutonomous((data as any)?.employee_type === "autonomo");
+        if (!cancelled) {
+          setIsAutonomous((data as any)?.employee_type === "autonomo");
+          setIsEmployee(Boolean(data));
+        }
       });
     return () => {
       cancelled = true;
@@ -220,6 +236,7 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
   const canAccessPermission = (permission?: PermissionCode) => {
     if (!permission) return false;
     if (permission === 'wallet.own') return isAutonomous;
+    if (permission === 'payslips.own') return isEmployee;
     if (effectiveUserRole === 'owner' || permissionCodes.has('*')) return true;
 
     // Configurações e Cupons ficam visíveis se o colaborador tiver alguma
