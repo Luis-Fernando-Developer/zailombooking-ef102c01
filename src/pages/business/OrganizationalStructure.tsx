@@ -18,7 +18,7 @@ type Group = { id: string; sector_id: string; name: string; description: string 
 type Employee = { id: string; name: string; role: string | null; is_active: boolean | null; termination_effective_date: string | null; org_group_id: string | null; org_position_id: string | null };
 type OrgPosition = { id: string; group_id: string; name: string; max_members: number | null };
 type OrgFunction = { id: string; position_id: string };
-type DeleteTarget = { kind: "group" | "position"; id: string; name: string; blockedReason: string | null };
+type DeleteTarget = { kind: "sector" | "group" | "position"; id: string; name: string; blockedReason: string | null; warning: string | null };
 
 export default function OrganizationalStructure() {
   const { slug } = useParams<{ slug: string }>();
@@ -30,6 +30,7 @@ export default function OrganizationalStructure() {
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [positions, setPositions] = useState<OrgPosition[]>([]);
   const [orgFunctions, setOrgFunctions] = useState<OrgFunction[]>([]);
+  const [overtimeSectorIds, setOvertimeSectorIds] = useState<string[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [newPositions, setNewPositions] = useState<Record<string, string>>({});
@@ -50,12 +51,13 @@ export default function OrganizationalStructure() {
       const { data: employeeData, error: employeeError } = await supabase.from("employees").select("id,role").eq("company_id", companyData.id).eq("user_id", auth.user.id).maybeSingle();
       if (employeeError) throw employeeError;
       setCurrentEmployee(employeeData);
-      const [sectorResult, groupResult, employeeResult, positionResult, functionResult] = await Promise.all([
+      const [sectorResult, groupResult, employeeResult, positionResult, functionResult, overtimeResult] = await Promise.all([
         supabase.from("company_sectors").select("id,name,description").eq("company_id", companyData.id).order("position").order("name"),
         supabase.from("company_groups").select("id,sector_id,name,description").eq("company_id", companyData.id).order("position").order("name"),
         supabase.from("employees").select("id,name,role,is_active,termination_effective_date,org_group_id,org_position_id").eq("company_id", companyData.id).order("name"),
         supabase.from("company_group_positions").select("id,group_id,name,max_members").eq("company_id", companyData.id).order("position").order("name"),
         supabase.from("company_group_position_functions").select("id,position_id").eq("company_id", companyData.id),
+        supabase.from("company_overtime_rules").select("sector_id").eq("company_id", companyData.id),
       ]);
       if (sectorResult.error) throw sectorResult.error;
       if (groupResult.error) throw groupResult.error;
@@ -64,6 +66,9 @@ export default function OrganizationalStructure() {
       // Funções (4º nível) só servem para a trava de exclusão do cargo;
       // se a consulta falhar, o servidor continua barrando com o motivo.
       setOrgFunctions(functionResult.error ? [] : functionResult.data || []);
+      // Regra de hora extra por setor: só serve para avisar na
+      // confirmação de exclusão do setor que ela é apagada junto.
+      setOvertimeSectorIds(overtimeResult.error ? [] : (overtimeResult.data || []).map((r: { sector_id: string }) => r.sector_id));
       setSectors(sectorResult.data || []);
       setGroups(groupResult.data || []);
       setPositions(positionResult.data || []);
@@ -119,6 +124,17 @@ export default function OrganizationalStructure() {
     await load();
   }
 
+  function askDeleteSector(sector: Sector) {
+    const groupCount = groups.filter(g => g.sector_id === sector.id).length;
+    const blockedReason = groupCount > 0
+      ? `O setor "${sector.name}" ainda tem ${groupCount} grupo(s) dentro. Mova ou exclua os grupos antes de excluir o setor.`
+      : null;
+    const warning = !blockedReason && overtimeSectorIds.includes(sector.id)
+      ? "A regra de hora extra configurada para este setor também será apagada."
+      : null;
+    setDeleteTarget({ kind: "sector", id: sector.id, name: sector.name, blockedReason, warning });
+  }
+
   function askDeleteGroup(group: Group) {
     const positionCount = positions.filter(p => p.group_id === group.id).length;
     const employeeCount = employees.filter(e => e.org_group_id === group.id).length;
@@ -127,7 +143,7 @@ export default function OrganizationalStructure() {
       : employeeCount > 0
         ? `O grupo "${group.name}" ainda tem ${employeeCount} colaborador(es) vinculado(s). Mova os colaboradores para outro grupo antes de excluir.`
         : null;
-    setDeleteTarget({ kind: "group", id: group.id, name: group.name, blockedReason });
+    setDeleteTarget({ kind: "group", id: group.id, name: group.name, blockedReason, warning: null });
   }
 
   function askDeletePosition(position: OrgPosition) {
@@ -138,25 +154,27 @@ export default function OrganizationalStructure() {
       : employeeCount > 0
         ? `O cargo "${position.name}" ainda tem ${employeeCount} colaborador(es) vinculado(s). Mova os colaboradores para outro cargo antes de excluir.`
         : null;
-    setDeleteTarget({ kind: "position", id: position.id, name: position.name, blockedReason });
+    setDeleteTarget({ kind: "position", id: position.id, name: position.name, blockedReason, warning: null });
   }
 
   async function confirmDelete() {
     if (!company || !deleteTarget || deleteTarget.blockedReason || deleting) return;
     setDeleting(true);
     try {
-      const { error } = deleteTarget.kind === "group"
-        ? await supabase.rpc("org_delete_group", { _company_id: company.id, _group_id: deleteTarget.id })
-        : await supabase.rpc("org_delete_group_position", { _company_id: company.id, _position_id: deleteTarget.id });
+      const { error } = deleteTarget.kind === "sector"
+        ? await supabase.rpc("org_delete_sector", { _company_id: company.id, _sector_id: deleteTarget.id })
+        : deleteTarget.kind === "group"
+          ? await supabase.rpc("org_delete_group", { _company_id: company.id, _group_id: deleteTarget.id })
+          : await supabase.rpc("org_delete_group_position", { _company_id: company.id, _position_id: deleteTarget.id });
       if (error) {
         toast({
-          title: deleteTarget.kind === "group" ? "Não foi possível excluir o grupo" : "Não foi possível excluir o cargo",
+          title: deleteTarget.kind === "sector" ? "Não foi possível excluir o setor" : deleteTarget.kind === "group" ? "Não foi possível excluir o grupo" : "Não foi possível excluir o cargo",
           description: error.message,
           variant: "destructive",
         });
         return;
       }
-      toast({ title: deleteTarget.kind === "group" ? `Grupo "${deleteTarget.name}" excluído` : `Cargo "${deleteTarget.name}" excluído` });
+      toast({ title: deleteTarget.kind === "sector" ? `Setor "${deleteTarget.name}" excluído` : deleteTarget.kind === "group" ? `Grupo "${deleteTarget.name}" excluído` : `Cargo "${deleteTarget.name}" excluído` });
       setDeleteTarget(null);
       await load();
     } finally {
@@ -199,7 +217,7 @@ export default function OrganizationalStructure() {
           {sectors.map(sector => (
             <Card key={sector.id} className="w-[340px] min-w-[340px] border-primary/20">
               <CardHeader className="pb-3">
-                <div className="flex items-center justify-between gap-2"><CardTitle className="text-base flex items-center gap-2"><Building2 className="w-4 h-4 text-primary" />{sector.name}</CardTitle>{isAdmin && <Button size="icon" variant="ghost" onClick={() => renameSector(sector)} aria-label="Renomear setor"><Pencil className="w-4 h-4" /></Button>}</div>
+                <div className="flex items-center justify-between gap-2"><CardTitle className="text-base flex items-center gap-2"><Building2 className="w-4 h-4 text-primary" />{sector.name}</CardTitle>{isAdmin && <div className="flex items-center"><Button size="icon" variant="ghost" onClick={() => renameSector(sector)} aria-label="Renomear setor"><Pencil className="w-4 h-4" /></Button><Button size="icon" variant="ghost" onClick={() => askDeleteSector(sector)} aria-label={`Excluir setor ${sector.name}`}><Trash2 className="w-4 h-4 text-destructive" /></Button></div>}</div>
                 <Badge variant="secondary" className="w-fit">{groups.filter(g => g.sector_id === sector.id).length} grupos</Badge>
               </CardHeader>
               <CardContent className="space-y-3">
@@ -254,12 +272,12 @@ export default function OrganizationalStructure() {
           <AlertDialogHeader>
             <AlertDialogTitle>
               {deleteTarget?.blockedReason
-                ? deleteTarget.kind === "group" ? "Não dá para excluir este grupo ainda" : "Não dá para excluir este cargo ainda"
-                : deleteTarget?.kind === "group" ? `Excluir o grupo "${deleteTarget.name}"?` : `Excluir o cargo "${deleteTarget?.name}"?`}
+                ? deleteTarget.kind === "sector" ? "Não dá para excluir este setor ainda" : deleteTarget.kind === "group" ? "Não dá para excluir este grupo ainda" : "Não dá para excluir este cargo ainda"
+                : deleteTarget?.kind === "sector" ? `Excluir o setor "${deleteTarget.name}"?` : deleteTarget?.kind === "group" ? `Excluir o grupo "${deleteTarget.name}"?` : `Excluir o cargo "${deleteTarget?.name}"?`}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {deleteTarget?.blockedReason
-                ?? "Essa exclusão não pode ser desfeita. Nenhum colaborador está vinculado, então nada mais é afetado."}
+                ?? `Essa exclusão não pode ser desfeita. Nenhum colaborador está vinculado, então nada mais é afetado.${deleteTarget?.warning ? ` ${deleteTarget.warning}` : ""}`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
