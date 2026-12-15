@@ -307,7 +307,7 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
                       <Collapsible key={item.title} defaultOpen={childActive} className="w-full">
                         <SidebarMenuItem className={collapsed ? "flex justify-center w-full" : ""}>
                           <CollapsibleTrigger asChild>
-                            <SidebarMenuButton isActive={childActive} className={cn("relative flex items-center gap-3 px-3 py-2 rounded-lg transition-all duration-300", collapsed ? "justify-center w-10 h-10 p-0" : "w-full", getNavCls(childActive))}>
+                            <SidebarMenuButton isActive={childActive} className={cn("relative flex items-center gap-3 px-3 py-2 rounded-lg transition-all duration-300", collapsed ? "justify-center group-data-[collapsible=icon]:!size-10 group-data-[collapsible=icon]:!p-0" : "w-full", getNavCls(childActive))}>
                               <span className="relative"><item.icon className="w-5 h-5 flex-shrink-0" />{collapsed && collapsedBadgeDot(groupBadge)}</span>
                               {!collapsed && <><span className="flex-1 text-left transition-opacity duration-500">{item.title}</span>{renderBadge(groupBadge)}<ChevronDown className="w-4 h-4 ml-1 transition-transform duration-300 data-[state=open]:rotate-180" /></>}
                             </SidebarMenuButton>
@@ -333,7 +333,7 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
                   const itemActive = isActive(item.url);
                   return (
                     <SidebarMenuItem key={item.title} className={state === "collapsed" ? "flex justify-center w-full" : ""}>
-                      <SidebarMenuButton asChild isActive={itemActive} className={cn("relative flex items-center gap-3 px-3 py-2 rounded-lg transition-all duration-300", state === "collapsed" ? "justify-center w-10 h-10 p-0" : "w-full", getNavCls(itemActive))}>
+                      <SidebarMenuButton asChild isActive={itemActive} className={cn("relative flex items-center gap-3 px-3 py-2 rounded-lg transition-all duration-300", state === "collapsed" ? "justify-center group-data-[collapsible=icon]:!size-10 group-data-[collapsible=icon]:!p-0" : "w-full", getNavCls(itemActive))}>
                         <NavLink to={`${basePath}${item.url}`}>
                           <span className="relative"><item.icon className="w-5 h-5 flex-shrink-0" />{state === "collapsed" && collapsedBadgeDot(parentBadge)}</span>
                           {state !== "collapsed" && <><span className="flex-1 transition-opacity duration-500">{item.title}</span>{renderBadge(parentBadge)}</>}
@@ -352,7 +352,7 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
             <SidebarGroupContent>
               <SidebarMenu>
                 <SidebarMenuItem className={state === "collapsed" ? "flex justify-center w-full" : ""}>
-                  <SidebarMenuButton asChild isActive={isActive("/admin/perfil")} className={cn("relative flex items-center gap-3 px-3 py-2 rounded-lg transition-all duration-300", state === "collapsed" ? "justify-center w-10 h-10 p-0" : "w-full", getNavCls(isActive("/admin/perfil")))}>
+                  <SidebarMenuButton asChild isActive={isActive("/admin/perfil")} className={cn("relative flex items-center gap-3 px-3 py-2 rounded-lg transition-all duration-300", state === "collapsed" ? "justify-center group-data-[collapsible=icon]:!size-10 group-data-[collapsible=icon]:!p-0" : "w-full", getNavCls(isActive("/admin/perfil")))}>
                     <NavLink to={`${basePath}/admin/perfil`}>
                       <User className="w-5 h-5 flex-shrink-0" />
                       {state !== "collapsed" && <span className="flex-1">Meu Perfil</span>}
@@ -365,7 +365,7 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
                     onClick={handleLogout}
                     className={cn(
                       "relative flex items-center gap-3 px-3 py-2 rounded-lg transition-all duration-300 border-l-4 border-l-transparent hover:bg-destructive/10 hover:text-destructive",
-                      state === "collapsed" ? "justify-center w-10 h-10 p-0" : "w-full"
+                      state === "collapsed" ? "justify-center group-data-[collapsible=icon]:!size-10 group-data-[collapsible=icon]:!p-0" : "w-full"
                     )}
                   >
                     <LogOut className="w-5 h-5 flex-shrink-0" />

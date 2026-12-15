@@ -90,7 +90,9 @@ export function BusinessLayout({
       <div className="flex min-w-0 min-h-0 flex-col flex-1 h-screen transition-[margin,width] duration-700 ease-[cubic-bezier(0.4,0,0.2,1)] relative overflow-hidden">
         {!hideHeader ? (
           <header className="min-h-[70px] shrink-0 w-full flex items-center border-b border-primary/20 bg-card/80 backdrop-blur-2xl px-3 sm:px-4 z-40 gap-2">
-            <SidebarTrigger className="text-foreground hover:bg-primary/10 shrink-0" />
+            {/* No desktop o botão de colapsar fica dentro da própria barra
+                lateral; aqui ele só aparece no celular, para abrir o menu. */}
+            <SidebarTrigger className="md:hidden text-foreground hover:bg-primary/10 shrink-0" />
             <div className="ml-1 sm:ml-4 flex flex-col py-2 sm:py-3 min-w-0 flex-1">
               <h1 className="text-sm sm:text-lg font-semibold text-gradient truncate leading-tight">{companyName}</h1>
               <span className="text-[10px] sm:text-xs uppercase tracking-wider text-muted-foreground/80 leading-tight">Painel Admin</span>
