@@ -198,6 +198,10 @@ export default function HrTimeClock() {
   const [adjustTime, setAdjustTime] = useState("08:00");
   const [adjustReason, setAdjustReason] = useState("");
   const [adjustSubmitting, setAdjustSubmitting] = useState(false);
+  // Trava os demais botões de ação do painel enquanto um envio está em
+  // andamento, para clique repetido não duplicar aparelho, token, código
+  // de PIN nem fechamento (mesmo problema corrigido no ajuste).
+  const [busyAction, setBusyAction] = useState<string | null>(null);
 
   const [closeStart, setCloseStart] = useState(initial.start);
   const [closeEnd, setCloseEnd] = useState(initial.end);
@@ -422,54 +426,71 @@ export default function HrTimeClock() {
   };
 
   const createDevice = async () => {
-    if (!company || !deviceName.trim()) return;
-    const { data, error } = await supabase.rpc("hr_time_clock_create_device", {
-      p_company_id: company.id,
-      p_name: deviceName.trim(),
-    });
-    if (error) {
-      toast({
-        title: "Não foi possível criar o aparelho",
-        description: error.message,
-        variant: "destructive",
+    if (!company || !deviceName.trim() || busyAction) return;
+    setBusyAction("create-device");
+    try {
+      const { data, error } = await supabase.rpc("hr_time_clock_create_device", {
+        p_company_id: company.id,
+        p_name: deviceName.trim(),
       });
-      return;
+      if (error) {
+        toast({
+          title: "Não foi possível criar o aparelho",
+          description: error.message,
+          variant: "destructive",
+        });
+        return;
+      }
+      setNewToken((data as { device_token: string }).device_token);
+      setDeviceName("");
+      void loadTimeClock();
+    } finally {
+      setBusyAction(null);
     }
-    setNewToken((data as { device_token: string }).device_token);
-    setDeviceName("");
-    void loadTimeClock();
   };
 
   const rotateDevice = async (device: Device) => {
-    const { data, error } = await supabase.rpc("hr_time_clock_rotate_device", {
-      p_device_id: device.id,
-    });
-    if (error) {
-      toast({
-        title: "Não foi possível gerar novo token",
-        description: error.message,
-        variant: "destructive",
+    if (busyAction) return;
+    setBusyAction(`rotate-${device.id}`);
+    try {
+      const { data, error } = await supabase.rpc("hr_time_clock_rotate_device", {
+        p_device_id: device.id,
       });
-      return;
+      if (error) {
+        toast({
+          title: "Não foi possível gerar novo token",
+          description: error.message,
+          variant: "destructive",
+        });
+        return;
+      }
+      setNewToken((data as { device_token: string }).device_token);
+      void loadTimeClock();
+    } finally {
+      setBusyAction(null);
     }
-    setNewToken((data as { device_token: string }).device_token);
-    void loadTimeClock();
   };
 
   const toggleDevice = async (device: Device, active: boolean) => {
-    const { error } = await supabase
-      .from("hr_time_clock_devices")
-      .update({ is_active: active, updated_at: new Date().toISOString() })
-      .eq("id", device.id);
-    if (error) {
-      toast({
-        title: "Não foi possível atualizar o aparelho",
-        description: error.message,
-        variant: "destructive",
-      });
-      return;
+    if (busyAction) return;
+    setBusyAction(`toggle-${device.id}`);
+    try {
+      const { error } = await supabase
+        .from("hr_time_clock_devices")
+        .update({ is_active: active, updated_at: new Date().toISOString() })
+        .eq("id", device.id);
+      if (error) {
+        toast({
+          title: "Não foi possível atualizar o aparelho",
+          description: error.message,
+          variant: "destructive",
+        });
+        return;
+      }
+      void loadTimeClock();
+    } finally {
+      setBusyAction(null);
     }
-    void loadTimeClock();
   };
 
   // O gestor gera o código de credencial (uso único, 7 dias, mostrado
@@ -482,24 +503,30 @@ export default function HrTimeClock() {
       );
       if (!confirmed) return;
     }
-    const { data, error } = await supabase.rpc("hr_time_clock_generate_pin_code", {
-      p_employee_id: employee.id,
-    });
-    if (error) {
-      toast({
-        title: "Não foi possível gerar o código",
-        description: error.message,
-        variant: "destructive",
+    if (busyAction) return;
+    setBusyAction(`pin-code-${employee.id}`);
+    try {
+      const { data, error } = await supabase.rpc("hr_time_clock_generate_pin_code", {
+        p_employee_id: employee.id,
       });
-      return;
+      if (error) {
+        toast({
+          title: "Não foi possível gerar o código",
+          description: error.message,
+          variant: "destructive",
+        });
+        return;
+      }
+      const generated = data as { code: string; expires_at: string };
+      setNewPinCode({
+        employeeName: employee.name,
+        code: generated.code,
+        expiresAt: generated.expires_at,
+      });
+      void loadTimeClock();
+    } finally {
+      setBusyAction(null);
     }
-    const generated = data as { code: string; expires_at: string };
-    setNewPinCode({
-      employeeName: employee.name,
-      code: generated.code,
-      expiresAt: generated.expires_at,
-    });
-    void loadTimeClock();
   };
 
   const submitAdjustment = async () => {
@@ -537,52 +564,62 @@ export default function HrTimeClock() {
   };
 
   const closePeriod = async () => {
-    if (!company) return;
-    const { data, error } = await supabase.rpc("hr_time_clock_close_period", {
-      p_company_id: company.id,
-      p_start: closeStart,
-      p_end: closeEnd,
-      p_reason: closeReason || null,
-    });
-    if (error) {
-      toast({
-        title: "Não foi possível fechar",
-        description: error.message,
-        variant: "destructive",
+    if (!company || busyAction) return;
+    setBusyAction("close-period");
+    try {
+      const { data, error } = await supabase.rpc("hr_time_clock_close_period", {
+        p_company_id: company.id,
+        p_start: closeStart,
+        p_end: closeEnd,
+        p_reason: closeReason || null,
       });
-      return;
+      if (error) {
+        toast({
+          title: "Não foi possível fechar",
+          description: error.message,
+          variant: "destructive",
+        });
+        return;
+      }
+      const incomplete = (data as { incomplete_days?: number })?.incomplete_days ?? 0;
+      toast({
+        title: "Período fechado",
+        description:
+          incomplete > 0
+            ? `Atenção: ${incomplete} dia(s) incompleto(s) no período — eles não geram horas até serem resolvidos.`
+            : "Registros do período travados para ajuste.",
+      });
+      setCloseReason("");
+      void loadTimeClock();
+    } finally {
+      setBusyAction(null);
     }
-    const incomplete = (data as { incomplete_days?: number })?.incomplete_days ?? 0;
-    toast({
-      title: "Período fechado",
-      description:
-        incomplete > 0
-          ? `Atenção: ${incomplete} dia(s) incompleto(s) no período — eles não geram horas até serem resolvidos.`
-          : "Registros do período travados para ajuste.",
-    });
-    setCloseReason("");
-    void loadTimeClock();
   };
 
   const reopenPeriod = async () => {
-    if (!company) return;
-    const { error } = await supabase.rpc("hr_time_clock_reopen_period", {
-      p_company_id: company.id,
-      p_start: closeStart,
-      p_end: closeEnd,
-      p_reason: closeReason,
-    });
-    if (error) {
-      toast({
-        title: "Não foi possível reabrir",
-        description: error.message,
-        variant: "destructive",
+    if (!company || busyAction) return;
+    setBusyAction("reopen-period");
+    try {
+      const { error } = await supabase.rpc("hr_time_clock_reopen_period", {
+        p_company_id: company.id,
+        p_start: closeStart,
+        p_end: closeEnd,
+        p_reason: closeReason,
       });
-      return;
+      if (error) {
+        toast({
+          title: "Não foi possível reabrir",
+          description: error.message,
+          variant: "destructive",
+        });
+        return;
+      }
+      toast({ title: "Período reaberto (registrado no histórico)" });
+      setCloseReason("");
+      void loadTimeClock();
+    } finally {
+      setBusyAction(null);
     }
-    toast({ title: "Período reaberto (registrado no histórico)" });
-    setCloseReason("");
-    void loadTimeClock();
   };
 
   if (loading || permissionLoading) {
@@ -979,8 +1016,12 @@ export default function HrTimeClock() {
                       placeholder="Nome do aparelho (ex.: Recepção)"
                       className="max-w-xs"
                     />
-                    <Button onClick={() => void createDevice()} disabled={!deviceName.trim()}>
-                      <Plus className="mr-2 h-4 w-4" /> Criar aparelho
+                    <Button
+                      onClick={() => void createDevice()}
+                      disabled={!deviceName.trim() || busyAction !== null}
+                    >
+                      <Plus className="mr-2 h-4 w-4" />{" "}
+                      {busyAction === "create-device" ? "Criando..." : "Criar aparelho"}
                     </Button>
                   </div>
                 )}
@@ -1025,7 +1066,7 @@ export default function HrTimeClock() {
                         <TableCell>
                           <Switch
                             checked={device.is_active}
-                            disabled={!canManage}
+                            disabled={!canManage || busyAction !== null}
                             onCheckedChange={(checked) => void toggleDevice(device, checked)}
                           />
                         </TableCell>
@@ -1039,9 +1080,11 @@ export default function HrTimeClock() {
                             <Button
                               size="sm"
                               variant="outline"
+                              disabled={busyAction !== null}
                               onClick={() => void rotateDevice(device)}
                             >
-                              <RotateCcw className="mr-1 h-4 w-4" /> Novo token
+                              <RotateCcw className="mr-1 h-4 w-4" />{" "}
+                              {busyAction === `rotate-${device.id}` ? "Gerando..." : "Novo token"}
                             </Button>
                           )}
                         </TableCell>
@@ -1144,12 +1187,15 @@ export default function HrTimeClock() {
                               <Button
                                 size="sm"
                                 variant="outline"
+                                disabled={busyAction !== null}
                                 onClick={() => void generatePinCode(employee)}
                               >
                                 <KeyRound className="mr-1 h-4 w-4" />
-                                {status?.code_state === "pending"
-                                  ? "Gerar novo código"
-                                  : "Gerar código"}
+                                {busyAction === `pin-code-${employee.id}`
+                                  ? "Gerando..."
+                                  : status?.code_state === "pending"
+                                    ? "Gerar novo código"
+                                    : "Gerar código"}
                               </Button>
                             )}
                           </TableCell>
@@ -1208,15 +1254,22 @@ export default function HrTimeClock() {
                 </div>
                 {canManage && (
                   <div className="flex gap-2">
-                    <Button onClick={() => void closePeriod()} disabled={periodIsClosed}>
-                      <Lock className="mr-2 h-4 w-4" /> Fechar período
+                    <Button
+                      onClick={() => void closePeriod()}
+                      disabled={periodIsClosed || busyAction !== null}
+                    >
+                      <Lock className="mr-2 h-4 w-4" />{" "}
+                      {busyAction === "close-period" ? "Fechando..." : "Fechar período"}
                     </Button>
                     <Button
                       variant="outline"
                       onClick={() => void reopenPeriod()}
-                      disabled={!periodIsClosed || closeReason.trim().length < 3}
+                      disabled={
+                        !periodIsClosed || closeReason.trim().length < 3 || busyAction !== null
+                      }
                     >
-                      <Unlock className="mr-2 h-4 w-4" /> Reabrir período
+                      <Unlock className="mr-2 h-4 w-4" />{" "}
+                      {busyAction === "reopen-period" ? "Reabrindo..." : "Reabrir período"}
                     </Button>
                   </div>
                 )}
@@ -1339,9 +1392,7 @@ export default function HrTimeClock() {
             </Button>
             <Button
               onClick={() => void submitAdjustment()}
-              disabled={
-                adjustSubmitting || !adjustEmployeeId || adjustReason.trim().length < 3
-              }
+              disabled={adjustSubmitting || !adjustEmployeeId || adjustReason.trim().length < 3}
             >
               {adjustSubmitting ? "Registrando..." : "Registrar ajuste"}
             </Button>
