@@ -5,7 +5,11 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { Plus, GripVertical, Building2, Users, Pencil } from "lucide-react";
+import { Plus, GripVertical, Building2, Users, Pencil, Trash2 } from "lucide-react";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 
@@ -13,7 +17,8 @@ type Sector = { id: string; name: string; description: string | null };
 type Group = { id: string; sector_id: string; name: string; description: string | null };
 type Employee = { id: string; name: string; role: string | null; is_active: boolean | null; termination_effective_date: string | null; org_group_id: string | null; org_position_id: string | null };
 type OrgPosition = { id: string; group_id: string; name: string; max_members: number | null };
-type PositionPermission = { position_id: string; permission_code: string; enabled: boolean };
+type OrgFunction = { id: string; position_id: string };
+type DeleteTarget = { kind: "group" | "position"; id: string; name: string; blockedReason: string | null };
 
 export default function OrganizationalStructure() {
   const { slug } = useParams<{ slug: string }>();
@@ -24,7 +29,9 @@ export default function OrganizationalStructure() {
   const [groups, setGroups] = useState<Group[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [positions, setPositions] = useState<OrgPosition[]>([]);
-  const [positionPermissions, setPositionPermissions] = useState<PositionPermission[]>([]);
+  const [orgFunctions, setOrgFunctions] = useState<OrgFunction[]>([]);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [newPositions, setNewPositions] = useState<Record<string, string>>({});
   const [newSector, setNewSector] = useState("");
   const [newGroups, setNewGroups] = useState<Record<string, string>>({});
@@ -43,22 +50,23 @@ export default function OrganizationalStructure() {
       const { data: employeeData, error: employeeError } = await supabase.from("employees").select("id,role").eq("company_id", companyData.id).eq("user_id", auth.user.id).maybeSingle();
       if (employeeError) throw employeeError;
       setCurrentEmployee(employeeData);
-      const [sectorResult, groupResult, employeeResult, positionResult, permissionResult] = await Promise.all([
+      const [sectorResult, groupResult, employeeResult, positionResult, functionResult] = await Promise.all([
         supabase.from("company_sectors").select("id,name,description").eq("company_id", companyData.id).order("position").order("name"),
         supabase.from("company_groups").select("id,sector_id,name,description").eq("company_id", companyData.id).order("position").order("name"),
         supabase.from("employees").select("id,name,role,is_active,termination_effective_date,org_group_id,org_position_id").eq("company_id", companyData.id).order("name"),
         supabase.from("company_group_positions").select("id,group_id,name,max_members").eq("company_id", companyData.id).order("position").order("name"),
-        supabase.from("company_group_position_permissions").select("position_id,permission_code,enabled").eq("company_id", companyData.id),
+        supabase.from("company_group_position_functions").select("id,position_id").eq("company_id", companyData.id),
       ]);
       if (sectorResult.error) throw sectorResult.error;
       if (groupResult.error) throw groupResult.error;
       if (employeeResult.error) throw employeeResult.error;
       if (positionResult.error) throw positionResult.error;
-      if (permissionResult.error) throw permissionResult.error;
+      // Funções (4º nível) só servem para a trava de exclusão do cargo;
+      // se a consulta falhar, o servidor continua barrando com o motivo.
+      setOrgFunctions(functionResult.error ? [] : functionResult.data || []);
       setSectors(sectorResult.data || []);
       setGroups(groupResult.data || []);
       setPositions(positionResult.data || []);
-      setPositionPermissions(permissionResult.data || []);
       setEmployees((employeeResult.data || []).filter((e: Employee) => e.is_active !== false || (e.termination_effective_date && e.termination_effective_date > new Date().toISOString().slice(0, 10))));
     } catch (error: any) {
       toast({ title: "Erro ao carregar estrutura", description: error.message, variant: "destructive" });
@@ -111,16 +119,49 @@ export default function OrganizationalStructure() {
     await load();
   }
 
-  async function togglePositionPermission(positionId: string, permissionCode: string, enabled: boolean) {
-    if (!company || !isAdmin) return;
-    const { error } = await supabase.rpc("org_set_position_permission", { _company_id: company.id, _position_id: positionId, _permission_code: permissionCode, _enabled: enabled });
-    if (error) return toast({ title: "Erro ao salvar permissão", description: error.message, variant: "destructive" });
-    setPositionPermissions(prev => {
-      const old = prev.find(p => p.position_id === positionId && p.permission_code === permissionCode);
-      return old
-        ? prev.map(p => p === old ? { ...p, enabled } : p)
-        : [...prev, { position_id: positionId, permission_code: permissionCode, enabled }];
-    });
+  function askDeleteGroup(group: Group) {
+    const positionCount = positions.filter(p => p.group_id === group.id).length;
+    const employeeCount = employees.filter(e => e.org_group_id === group.id).length;
+    const blockedReason = positionCount > 0
+      ? `O grupo "${group.name}" ainda tem ${positionCount} cargo(s) dentro. Mova ou exclua os cargos antes de excluir o grupo.`
+      : employeeCount > 0
+        ? `O grupo "${group.name}" ainda tem ${employeeCount} colaborador(es) vinculado(s). Mova os colaboradores para outro grupo antes de excluir.`
+        : null;
+    setDeleteTarget({ kind: "group", id: group.id, name: group.name, blockedReason });
+  }
+
+  function askDeletePosition(position: OrgPosition) {
+    const functionCount = orgFunctions.filter(f => f.position_id === position.id).length;
+    const employeeCount = employees.filter(e => e.org_position_id === position.id).length;
+    const blockedReason = functionCount > 0
+      ? `O cargo "${position.name}" ainda tem ${functionCount} função(ões) cadastrada(s). Exclua as funções antes de excluir o cargo.`
+      : employeeCount > 0
+        ? `O cargo "${position.name}" ainda tem ${employeeCount} colaborador(es) vinculado(s). Mova os colaboradores para outro cargo antes de excluir.`
+        : null;
+    setDeleteTarget({ kind: "position", id: position.id, name: position.name, blockedReason });
+  }
+
+  async function confirmDelete() {
+    if (!company || !deleteTarget || deleteTarget.blockedReason || deleting) return;
+    setDeleting(true);
+    try {
+      const { error } = deleteTarget.kind === "group"
+        ? await supabase.rpc("org_delete_group", { _company_id: company.id, _group_id: deleteTarget.id })
+        : await supabase.rpc("org_delete_group_position", { _company_id: company.id, _position_id: deleteTarget.id });
+      if (error) {
+        toast({
+          title: deleteTarget.kind === "group" ? "Não foi possível excluir o grupo" : "Não foi possível excluir o cargo",
+          description: error.message,
+          variant: "destructive",
+        });
+        return;
+      }
+      toast({ title: deleteTarget.kind === "group" ? `Grupo "${deleteTarget.name}" excluído` : `Cargo "${deleteTarget.name}" excluído` });
+      setDeleteTarget(null);
+      await load();
+    } finally {
+      setDeleting(false);
+    }
   }
 
   async function moveEmployee(employeeId: string, groupId: string, positionId: string | null = null) {
@@ -164,7 +205,7 @@ export default function OrganizationalStructure() {
               <CardContent className="space-y-3">
                 {groups.filter(g => g.sector_id === sector.id).map(group => (
                   <div key={group.id} className="rounded-xl border bg-muted/30 p-3 space-y-2" onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); const id = e.dataTransfer.getData("text/employee-id"); if (id) moveEmployee(id, group.id); }}>
-                    <div className="flex items-center justify-between"><h3 className="font-semibold text-sm">{group.name}</h3>{isAdmin && <Button size="icon" variant="ghost" onClick={() => renameGroup(group)} aria-label="Renomear grupo"><Pencil className="w-3.5 h-3.5" /></Button>}</div>
+                    <div className="flex items-center justify-between"><h3 className="font-semibold text-sm">{group.name}</h3>{isAdmin && <div className="flex items-center"><Button size="icon" variant="ghost" onClick={() => renameGroup(group)} aria-label="Renomear grupo"><Pencil className="w-3.5 h-3.5" /></Button><Button size="icon" variant="ghost" onClick={() => askDeleteGroup(group)} aria-label={`Excluir grupo ${group.name}`}><Trash2 className="w-3.5 h-3.5 text-destructive" /></Button></div>}</div>
                     <div className="space-y-2 min-h-10">
                       {groupedEmployees(group.id).map(employee => (
                         <div key={employee.id} draggable onDragStart={e => e.dataTransfer.setData("text/employee-id", employee.id)} className="rounded-lg bg-background border p-2 flex items-center gap-2 cursor-grab active:cursor-grabbing">
@@ -179,14 +220,13 @@ export default function OrganizationalStructure() {
                       {groupedEmployees(group.id).length === 0 && <p className="text-xs text-muted-foreground py-2">Arraste colaboradores para este grupo.</p>}
                     </div>
                     <div className="border-t pt-3 space-y-2">
-                      <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Cargos e permissões</p>
+                      <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Cargos</p>
                       {positions.filter(p => p.group_id === group.id).map(position => (
-                        <div key={position.id} className="rounded-md border bg-background p-2 space-y-2">
-                          <p className="text-sm font-medium">{position.name}</p>
-                          {isAdmin && <div className="flex flex-wrap gap-3 text-xs">
-                            <label className="flex items-center gap-1"><input type="checkbox" checked={positionPermissions.some(p => p.position_id === position.id && p.permission_code === "org.manage_group_members" && p.enabled)} onChange={e => togglePositionPermission(position.id, "org.manage_group_members", e.target.checked)} />Gerenciar membros</label>
-                            <label className="flex items-center gap-1"><input type="checkbox" checked={positionPermissions.some(p => p.position_id === position.id && p.permission_code === "schedules.manage_group" && p.enabled)} onChange={e => togglePositionPermission(position.id, "schedules.manage_group", e.target.checked)} />Gerenciar escalas</label>
-                          </div>}
+                        <div key={position.id} className="rounded-md border bg-background p-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-sm font-medium">{position.name}</p>
+                            {isAdmin && <Button size="icon" variant="ghost" onClick={() => askDeletePosition(position)} aria-label={`Excluir cargo ${position.name}`}><Trash2 className="w-3.5 h-3.5 text-destructive" /></Button>}
+                          </div>
                         </div>
                       ))}
                       {isAdmin && <div className="flex gap-2"><Input value={newPositions[group.id] || ""} onChange={e => setNewPositions(prev => ({ ...prev, [group.id]: e.target.value }))} placeholder="Novo cargo (ex.: Líder)" onKeyDown={e => e.key === "Enter" && createPosition(group.id)} /><Button size="icon" variant="outline" onClick={() => createPosition(group.id)} disabled={!((newPositions[group.id] || "").trim())}><Plus className="w-4 h-4" /></Button></div>}
@@ -207,7 +247,39 @@ export default function OrganizationalStructure() {
           </div></CardContent>
         </Card>
         {saving && <p className="text-xs text-muted-foreground">Salvando alteração...</p>}
+        <p className="text-xs text-muted-foreground">As permissões de cada colaborador são configuradas em Colaboradores, na aba Permissões.</p>
       </div>
+      <AlertDialog open={deleteTarget !== null} onOpenChange={open => { if (!open && !deleting) setDeleteTarget(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {deleteTarget?.blockedReason
+                ? deleteTarget.kind === "group" ? "Não dá para excluir este grupo ainda" : "Não dá para excluir este cargo ainda"
+                : deleteTarget?.kind === "group" ? `Excluir o grupo "${deleteTarget.name}"?` : `Excluir o cargo "${deleteTarget?.name}"?`}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {deleteTarget?.blockedReason
+                ?? "Essa exclusão não pode ser desfeita. Nenhum colaborador está vinculado, então nada mais é afetado."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            {deleteTarget?.blockedReason ? (
+              <AlertDialogAction onClick={() => setDeleteTarget(null)}>Entendi</AlertDialogAction>
+            ) : (
+              <>
+                <AlertDialogCancel disabled={deleting}>Cancelar</AlertDialogCancel>
+                <AlertDialogAction
+                  disabled={deleting}
+                  onClick={e => { e.preventDefault(); void confirmDelete(); }}
+                  className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                >
+                  {deleting ? "Excluindo..." : "Excluir"}
+                </AlertDialogAction>
+              </>
+            )}
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </BusinessLayout>
   );
 }
