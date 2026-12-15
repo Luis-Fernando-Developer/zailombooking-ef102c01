@@ -127,6 +127,10 @@ export default function HrPayrollSettings() {
     value: "",
     applies_to: "base" as "base" | "gross",
   });
+  // Valor editável de cada tipo já criado (ex.: Vale Alimentação nasce
+  // do atalho com R$ 0,00 e precisa poder ser configurado na lista).
+  const [itemValueDrafts, setItemValueDrafts] = useState<Record<string, string>>({});
+  const [savingItemId, setSavingItemId] = useState<string | null>(null);
   const [settingsDraft, setSettingsDraft] = useState({
     pay_mode: "single" as "single" | "advance",
     advance_day: "",
@@ -412,6 +416,40 @@ export default function HrPayrollSettings() {
         variant: "destructive",
       });
     else hr.reload();
+  };
+
+  const saveItemValue = async (id: string, name: string) => {
+    if (savingItemId) return;
+    const value = Number((itemValueDrafts[id] ?? "").replace(",", "."));
+    if (!Number.isFinite(value) || value < 0) {
+      toast({
+        title: "Valor inválido",
+        description: "Informe um valor maior ou igual a zero.",
+        variant: "destructive",
+      });
+      return;
+    }
+    setSavingItemId(id);
+    const { error } = await supabase
+      .from("company_payroll_item_types")
+      .update({ value, updated_at: new Date().toISOString() })
+      .eq("id", id);
+    setSavingItemId(null);
+    if (error)
+      toast({
+        title: "Não foi possível salvar o valor",
+        description: error.message,
+        variant: "destructive",
+      });
+    else {
+      toast({ title: "Valor atualizado", description: `${name} passa a valer para a folha.` });
+      setItemValueDrafts((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      hr.reload();
+    }
   };
 
   const syncReserves = async () => {
@@ -872,11 +910,44 @@ export default function HrPayrollSettings() {
                     {item.kind === "deduction" ? "Desconto" : "Benefício"}
                   </Badge>
                   <span className="font-medium flex-1 min-w-[120px]">{item.name}</span>
-                  <span className="text-sm text-muted-foreground">
-                    {item.calc === "percent"
-                      ? `${item.value}% sobre ${item.applies_to === "base" ? "o base" : "o bruto"}`
-                      : `${formatBRL(item.value)} fixo`}
-                  </span>
+                  {canManage ? (
+                    <div className="flex items-center gap-2">
+                      <Label className="text-sm text-muted-foreground">
+                        {item.calc === "percent"
+                          ? `% sobre ${item.applies_to === "base" ? "o base" : "o bruto"}`
+                          : "R$ fixo"}
+                      </Label>
+                      <Input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        className="w-28"
+                        value={itemValueDrafts[item.id] ?? String(item.value)}
+                        onChange={(e) =>
+                          setItemValueDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))
+                        }
+                        aria-label={`Valor de ${item.name}`}
+                      />
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={
+                          savingItemId !== null ||
+                          itemValueDrafts[item.id] === undefined ||
+                          Number(itemValueDrafts[item.id].replace(",", ".")) === item.value
+                        }
+                        onClick={() => void saveItemValue(item.id, item.name)}
+                      >
+                        {savingItemId === item.id ? "Salvando..." : "Salvar"}
+                      </Button>
+                    </div>
+                  ) : (
+                    <span className="text-sm text-muted-foreground">
+                      {item.calc === "percent"
+                        ? `${item.value}% sobre ${item.applies_to === "base" ? "o base" : "o bruto"}`
+                        : `${formatBRL(item.value)} fixo`}
+                    </span>
+                  )}
                   <div className="flex items-center gap-2">
                     <Switch
                       checked={item.active}
