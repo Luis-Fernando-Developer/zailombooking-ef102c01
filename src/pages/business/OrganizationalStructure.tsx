@@ -5,6 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Plus, GripVertical, Building2, Users, Pencil, Trash2, ArrowRightLeft } from "lucide-react";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -12,14 +13,34 @@ import {
 } from "@/components/ui/alert-dialog";
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
+import { formatBRL, formatRegistration } from "@/lib/hrSalary";
 
+// Estrutura organizacional em árvore: setor > categoria (grupo) >
+// cargo > função > funcionários. Funcionário aparece em um lugar só:
+// dentro da função dele; sem função, direto sob o cargo; sem cargo,
+// sob a categoria como "sem cargo"; sem categoria, no card final.
+// Mover funcionário é por botão "Mover" com seletor de destino
+// (funciona no celular); arrastar-e-soltar continua como atalho no
+// computador. Função é a mesma tabela da Folha/Salários
+// (company_group_position_functions): criar aqui reflete lá e
+// vice-versa. Valores de salário aparecem só para leitura — quem
+// configura é a Folha.
 type Sector = { id: string; name: string; description: string | null };
-type Group = { id: string; sector_id: string; name: string; description: string | null };
-type Employee = { id: string; name: string; role: string | null; is_active: boolean | null; termination_effective_date: string | null; org_group_id: string | null; org_position_id: string | null };
+type Group = { id: string; sector_id: string; name: string; description: string | null; base_salary: number | null };
+type Employee = {
+  id: string; name: string; role: string | null; is_active: boolean | null;
+  termination_effective_date: string | null;
+  org_group_id: string | null; org_position_id: string | null; org_function_id: string | null;
+  avatar_url: string | null; registration_number: number | null;
+};
 type OrgPosition = { id: string; group_id: string; name: string; max_members: number | null };
-type OrgFunction = { id: string; position_id: string };
-type DeleteTarget = { kind: "sector" | "group" | "position"; id: string; name: string; blockedReason: string | null; warning: string | null };
+type OrgFunction = { id: string; position_id: string; name: string };
+type AdditionalTotal = { scope: string; scope_id: string; value: number; active: boolean };
+type DeleteTarget = { kind: "sector" | "group" | "position" | "function"; id: string; name: string; blockedReason: string | null; warning: string | null };
 type MoveTarget = { kind: "group" | "position"; id: string; name: string; currentParentId: string };
+
+const initials = (name: string) =>
+  name.split(" ").map((n) => n[0]).filter(Boolean).join("").toUpperCase().slice(0, 2);
 
 export default function OrganizationalStructure() {
   const { slug } = useParams<{ slug: string }>();
@@ -31,18 +52,69 @@ export default function OrganizationalStructure() {
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [positions, setPositions] = useState<OrgPosition[]>([]);
   const [orgFunctions, setOrgFunctions] = useState<OrgFunction[]>([]);
+  const [additionals, setAdditionals] = useState<AdditionalTotal[]>([]);
   const [overtimeSectorIds, setOvertimeSectorIds] = useState<string[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [moveTarget, setMoveTarget] = useState<MoveTarget | null>(null);
   const [moveDestination, setMoveDestination] = useState("");
   const [moving, setMoving] = useState(false);
+  const [moveEmployeeTarget, setMoveEmployeeTarget] = useState<Employee | null>(null);
+  const [destGroupId, setDestGroupId] = useState("");
+  const [destPositionId, setDestPositionId] = useState("");
+  const [destFunctionId, setDestFunctionId] = useState("");
+  const [movingEmployee, setMovingEmployee] = useState(false);
   const [newPositions, setNewPositions] = useState<Record<string, string>>({});
+  const [newFunctions, setNewFunctions] = useState<Record<string, string>>({});
   const [newSector, setNewSector] = useState("");
   const [newGroups, setNewGroups] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
   const isAdmin = ["owner", "admin"].includes(String(currentEmployee?.role || "").toLowerCase());
+
+  async function loadEmployees(companyId: string): Promise<Employee[]> {
+    const baseColumns =
+      "id,name,role,is_active,termination_effective_date,org_group_id,org_position_id,org_function_id,avatar_url";
+    // Matrícula só existe depois da migration 2276; sem ela, a árvore
+    // carrega sem o número em vez de quebrar.
+    const full = await supabase
+      .from("employees")
+      .select(`${baseColumns},registration_number`)
+      .eq("company_id", companyId)
+      .order("name");
+    if (!full.error) return (full.data || []) as Employee[];
+    const lite = await supabase
+      .from("employees")
+      .select(baseColumns)
+      .eq("company_id", companyId)
+      .order("name");
+    if (lite.error) throw lite.error;
+    return ((lite.data || []) as Array<Omit<Employee, "registration_number">>).map((e) => ({
+      ...e,
+      registration_number: null,
+    }));
+  }
+
+  async function loadGroups(companyId: string): Promise<Group[]> {
+    const full = await supabase
+      .from("company_groups")
+      .select("id,sector_id,name,description,base_salary")
+      .eq("company_id", companyId)
+      .order("position")
+      .order("name");
+    if (!full.error) return (full.data || []) as Group[];
+    const lite = await supabase
+      .from("company_groups")
+      .select("id,sector_id,name,description")
+      .eq("company_id", companyId)
+      .order("position")
+      .order("name");
+    if (lite.error) throw lite.error;
+    return ((lite.data || []) as Array<Omit<Group, "base_salary">>).map((g) => ({
+      ...g,
+      base_salary: null,
+    }));
+  }
 
   async function load() {
     setLoading(true);
@@ -55,28 +127,33 @@ export default function OrganizationalStructure() {
       const { data: employeeData, error: employeeError } = await supabase.from("employees").select("id,role").eq("company_id", companyData.id).eq("user_id", auth.user.id).maybeSingle();
       if (employeeError) throw employeeError;
       setCurrentEmployee(employeeData);
-      const [sectorResult, groupResult, employeeResult, positionResult, functionResult, overtimeResult] = await Promise.all([
+      const [sectorResult, groupData, employeeData2, positionResult, functionResult, additionalsResult, overtimeResult] = await Promise.all([
         supabase.from("company_sectors").select("id,name,description").eq("company_id", companyData.id).order("position").order("name"),
-        supabase.from("company_groups").select("id,sector_id,name,description").eq("company_id", companyData.id).order("position").order("name"),
-        supabase.from("employees").select("id,name,role,is_active,termination_effective_date,org_group_id,org_position_id").eq("company_id", companyData.id).order("name"),
+        loadGroups(companyData.id),
+        loadEmployees(companyData.id),
         supabase.from("company_group_positions").select("id,group_id,name,max_members").eq("company_id", companyData.id).order("position").order("name"),
-        supabase.from("company_group_position_functions").select("id,position_id").eq("company_id", companyData.id),
+        supabase.from("company_group_position_functions").select("id,position_id,name").eq("company_id", companyData.id).order("position").order("name"),
+        supabase.from("hr_salary_additionals").select("scope,scope_id,value,active").eq("company_id", companyData.id),
         supabase.from("company_overtime_rules").select("sector_id").eq("company_id", companyData.id),
       ]);
       if (sectorResult.error) throw sectorResult.error;
-      if (groupResult.error) throw groupResult.error;
-      if (employeeResult.error) throw employeeResult.error;
       if (positionResult.error) throw positionResult.error;
-      // Funções (4º nível) só servem para a trava de exclusão do cargo;
-      // se a consulta falhar, o servidor continua barrando com o motivo.
+      // Funções e adicionais: se a consulta falhar (migration ainda
+      // não aplicada), a árvore continua e o servidor barra o que
+      // precisar com o motivo.
       setOrgFunctions(functionResult.error ? [] : functionResult.data || []);
+      setAdditionals(
+        additionalsResult.error
+          ? []
+          : (additionalsResult.data || []).map((a: AdditionalTotal) => ({ ...a, value: Number(a.value ?? 0) })),
+      );
       // Regra de hora extra por setor: só serve para avisar na
       // confirmação de exclusão do setor que ela é apagada junto.
       setOvertimeSectorIds(overtimeResult.error ? [] : (overtimeResult.data || []).map((r: { sector_id: string }) => r.sector_id));
       setSectors(sectorResult.data || []);
-      setGroups(groupResult.data || []);
+      setGroups(groupData);
       setPositions(positionResult.data || []);
-      setEmployees((employeeResult.data || []).filter((e: Employee) => e.is_active !== false || (e.termination_effective_date && e.termination_effective_date > new Date().toISOString().slice(0, 10))));
+      setEmployees(employeeData2.filter((e) => e.is_active !== false || (e.termination_effective_date && e.termination_effective_date > new Date().toISOString().slice(0, 10))));
     } catch (error: any) {
       toast({ title: "Erro ao carregar estrutura", description: error.message, variant: "destructive" });
     } finally { setLoading(false); }
@@ -85,53 +162,92 @@ export default function OrganizationalStructure() {
   useEffect(() => { load(); }, [slug]);
 
   async function createSector() {
-    if (!company || !newSector.trim()) return;
-    setSaving(true);
+    if (!company || !newSector.trim() || busyKey) return;
+    setBusyKey("sector");
     const { error } = await supabase.rpc("org_upsert_sector", { _company_id: company.id, _sector_id: null, _name: newSector.trim(), _description: null });
-    setSaving(false);
+    setBusyKey(null);
     if (error) return toast({ title: "Não foi possível criar o setor", description: error.message, variant: "destructive" });
     setNewSector(""); await load();
   }
 
   async function createGroup(sectorId: string) {
     const name = (newGroups[sectorId] || "").trim();
-    if (!company || !name) return;
-    setSaving(true);
+    if (!company || !name || busyKey) return;
+    setBusyKey(`group-${sectorId}`);
     const { error } = await supabase.rpc("org_upsert_group", { _company_id: company.id, _sector_id: sectorId, _group_id: null, _name: name, _description: null });
-    setSaving(false);
-    if (error) return toast({ title: "Não foi possível criar o grupo", description: error.message, variant: "destructive" });
+    setBusyKey(null);
+    if (error) return toast({ title: "Não foi possível criar a categoria", description: error.message, variant: "destructive" });
     setNewGroups(prev => ({ ...prev, [sectorId]: "" })); await load();
   }
 
   async function renameSector(sector: Sector) {
+    if (busyKey) return;
     const name = window.prompt("Nome do setor", sector.name);
     if (!name?.trim() || !company) return;
+    setBusyKey(`rename-sector-${sector.id}`);
     const { error } = await supabase.rpc("org_upsert_sector", { _company_id: company.id, _sector_id: sector.id, _name: name.trim(), _description: sector.description });
+    setBusyKey(null);
     if (error) toast({ title: "Erro ao renomear setor", description: error.message, variant: "destructive" });
     else await load();
   }
 
   async function renameGroup(group: Group) {
-    const name = window.prompt("Nome do grupo", group.name);
+    if (busyKey) return;
+    const name = window.prompt("Nome da categoria", group.name);
     if (!name?.trim() || !company) return;
+    setBusyKey(`rename-group-${group.id}`);
     const { error } = await supabase.rpc("org_upsert_group", { _company_id: company.id, _sector_id: group.sector_id, _group_id: group.id, _name: name.trim(), _description: group.description });
-    if (error) toast({ title: "Erro ao renomear grupo", description: error.message, variant: "destructive" });
+    setBusyKey(null);
+    if (error) toast({ title: "Erro ao renomear categoria", description: error.message, variant: "destructive" });
     else await load();
   }
 
   async function createPosition(groupId: string) {
     const name = (newPositions[groupId] || "").trim();
-    if (!company || !name) return;
+    if (!company || !name || busyKey) return;
+    setBusyKey(`position-${groupId}`);
     const { error } = await supabase.rpc("org_upsert_group_position", { _company_id: company.id, _group_id: groupId, _position_id: null, _name: name, _max_members: null });
+    setBusyKey(null);
     if (error) return toast({ title: "Erro ao criar cargo", description: error.message, variant: "destructive" });
     setNewPositions(prev => ({ ...prev, [groupId]: "" }));
     await load();
   }
 
+  async function createFunction(positionId: string) {
+    const name = (newFunctions[positionId] || "").trim();
+    if (!company || !name || busyKey) return;
+    setBusyKey(`function-${positionId}`);
+    const { error } = await supabase.from("company_group_position_functions").insert({
+      company_id: company.id,
+      position_id: positionId,
+      name,
+    });
+    setBusyKey(null);
+    if (error) return toast({ title: "Não foi possível criar a função", description: error.message, variant: "destructive" });
+    setNewFunctions(prev => ({ ...prev, [positionId]: "" }));
+    toast({ title: "Função criada", description: "Ela já aparece em Folha / Salários, onde ficam os adicionais dela." });
+    await load();
+  }
+
+  async function renameFunction(fn: OrgFunction) {
+    if (busyKey) return;
+    const name = window.prompt("Nome da função", fn.name);
+    if (!name?.trim() || !company) return;
+    setBusyKey(`rename-function-${fn.id}`);
+    const { error } = await supabase
+      .from("company_group_position_functions")
+      .update({ name: name.trim(), updated_at: new Date().toISOString() })
+      .eq("id", fn.id)
+      .eq("company_id", company.id);
+    setBusyKey(null);
+    if (error) toast({ title: "Erro ao renomear função", description: error.message, variant: "destructive" });
+    else await load();
+  }
+
   function askDeleteSector(sector: Sector) {
     const groupCount = groups.filter(g => g.sector_id === sector.id).length;
     const blockedReason = groupCount > 0
-      ? `O setor "${sector.name}" ainda tem ${groupCount} grupo(s) dentro. Mova ou exclua os grupos antes de excluir o setor.`
+      ? `O setor "${sector.name}" ainda tem ${groupCount} categoria(s) dentro. Mova ou exclua as categorias antes de excluir o setor.`
       : null;
     const warning = !blockedReason && overtimeSectorIds.includes(sector.id)
       ? "A regra de hora extra configurada para este setor também será apagada."
@@ -143,11 +259,14 @@ export default function OrganizationalStructure() {
     const positionCount = positions.filter(p => p.group_id === group.id).length;
     const employeeCount = employees.filter(e => e.org_group_id === group.id).length;
     const blockedReason = positionCount > 0
-      ? `O grupo "${group.name}" ainda tem ${positionCount} cargo(s) dentro. Mova ou exclua os cargos antes de excluir o grupo.`
+      ? `A categoria "${group.name}" ainda tem ${positionCount} cargo(s) dentro. Mova ou exclua os cargos antes de excluir a categoria.`
       : employeeCount > 0
-        ? `O grupo "${group.name}" ainda tem ${employeeCount} colaborador(es) vinculado(s). Mova os colaboradores para outro grupo antes de excluir.`
+        ? `A categoria "${group.name}" ainda tem ${employeeCount} colaborador(es) vinculado(s). Mova os colaboradores para outra categoria antes de excluir.`
         : null;
-    setDeleteTarget({ kind: "group", id: group.id, name: group.name, blockedReason, warning: null });
+    const warning = !blockedReason
+      ? "A base salarial e os adicionais nomeados desta categoria são apagados junto."
+      : null;
+    setDeleteTarget({ kind: "group", id: group.id, name: group.name, blockedReason, warning });
   }
 
   function askDeletePosition(position: OrgPosition) {
@@ -158,8 +277,29 @@ export default function OrganizationalStructure() {
       : employeeCount > 0
         ? `O cargo "${position.name}" ainda tem ${employeeCount} colaborador(es) vinculado(s). Mova os colaboradores para outro cargo antes de excluir.`
         : null;
-    setDeleteTarget({ kind: "position", id: position.id, name: position.name, blockedReason, warning: null });
+    const warning = !blockedReason
+      ? "Os adicionais nomeados deste cargo são apagados junto."
+      : null;
+    setDeleteTarget({ kind: "position", id: position.id, name: position.name, blockedReason, warning });
   }
+
+  function askDeleteFunction(fn: OrgFunction) {
+    const employeeCount = employees.filter(e => e.org_function_id === fn.id).length;
+    const blockedReason = employeeCount > 0
+      ? `A função "${fn.name}" ainda tem ${employeeCount} colaborador(es) vinculado(s). Toque em Mover no colaborador para colocá-lo em outra função ou deixar sem função, e depois exclua.`
+      : null;
+    const warning = !blockedReason
+      ? "Os adicionais nomeados desta função são apagados junto."
+      : null;
+    setDeleteTarget({ kind: "function", id: fn.id, name: fn.name, blockedReason, warning });
+  }
+
+  const DELETE_LABEL: Record<DeleteTarget["kind"], string> = {
+    sector: "setor",
+    group: "categoria",
+    position: "cargo",
+    function: "função",
+  };
 
   async function confirmDelete() {
     if (!company || !deleteTarget || deleteTarget.blockedReason || deleting) return;
@@ -169,16 +309,18 @@ export default function OrganizationalStructure() {
         ? await supabase.rpc("org_delete_sector", { _company_id: company.id, _sector_id: deleteTarget.id })
         : deleteTarget.kind === "group"
           ? await supabase.rpc("org_delete_group", { _company_id: company.id, _group_id: deleteTarget.id })
-          : await supabase.rpc("org_delete_group_position", { _company_id: company.id, _position_id: deleteTarget.id });
+          : deleteTarget.kind === "position"
+            ? await supabase.rpc("org_delete_group_position", { _company_id: company.id, _position_id: deleteTarget.id })
+            : await supabase.rpc("org_delete_group_position_function", { _company_id: company.id, _function_id: deleteTarget.id });
       if (error) {
         toast({
-          title: deleteTarget.kind === "sector" ? "Não foi possível excluir o setor" : deleteTarget.kind === "group" ? "Não foi possível excluir o grupo" : "Não foi possível excluir o cargo",
+          title: `Não foi possível excluir ${deleteTarget.kind === "group" ? "a" : "o"} ${DELETE_LABEL[deleteTarget.kind]}`,
           description: error.message,
           variant: "destructive",
         });
         return;
       }
-      toast({ title: deleteTarget.kind === "sector" ? `Setor "${deleteTarget.name}" excluído` : deleteTarget.kind === "group" ? `Grupo "${deleteTarget.name}" excluído` : `Cargo "${deleteTarget.name}" excluído` });
+      toast({ title: `${DELETE_LABEL[deleteTarget.kind] === "categoria" ? "Categoria" : DELETE_LABEL[deleteTarget.kind] === "função" ? "Função" : deleteTarget.kind === "sector" ? "Setor" : "Cargo"} "${deleteTarget.name}" excluído(a)` });
       setDeleteTarget(null);
       await load();
     } finally {
@@ -205,13 +347,13 @@ export default function OrganizationalStructure() {
         : await supabase.rpc("org_move_group_position", { _company_id: company.id, _position_id: moveTarget.id, _target_group_id: moveDestination });
       if (error) {
         toast({
-          title: moveTarget.kind === "group" ? "Não foi possível mover o grupo" : "Não foi possível mover o cargo",
+          title: moveTarget.kind === "group" ? "Não foi possível mover a categoria" : "Não foi possível mover o cargo",
           description: error.message,
           variant: "destructive",
         });
         return;
       }
-      toast({ title: moveTarget.kind === "group" ? `Grupo "${moveTarget.name}" movido` : `Cargo "${moveTarget.name}" movido` });
+      toast({ title: moveTarget.kind === "group" ? `Categoria "${moveTarget.name}" movida` : `Cargo "${moveTarget.name}" movido` });
       setMoveTarget(null);
       await load();
     } finally {
@@ -219,27 +361,135 @@ export default function OrganizationalStructure() {
     }
   }
 
-  async function moveEmployee(employeeId: string, groupId: string, positionId: string | null = null) {
-    if (!company) return;
-    const employee = employees.find(e => e.id === employeeId);
-    if (!employee || (employee.org_group_id === (groupId || null) && employee.org_position_id === positionId)) return;
-    setSaving(true);
+  async function moveEmployee(
+    employeeId: string,
+    groupId: string | null,
+    positionId: string | null,
+    functionId: string | null,
+  ): Promise<boolean> {
+    if (!company) return false;
     const { error } = await supabase.rpc("org_move_employee", {
       _company_id: company.id, _employee_id: employeeId,
-      _target_group_id: groupId || null, _target_position_id: positionId,
+      _target_group_id: groupId, _target_position_id: positionId,
+      _target_function_id: functionId,
       _reason: "Movimentação pela estrutura organizacional",
     });
-    setSaving(false);
     if (error) {
       toast({ title: "Movimentação não permitida", description: error.message, variant: "destructive" });
-      return;
+      return false;
     }
-    toast({ title: "Colaborador movimentado" });
+    return true;
+  }
+
+  function askMoveEmployee(employee: Employee) {
+    setDestGroupId(employee.org_group_id || "");
+    setDestPositionId(employee.org_position_id || "");
+    setDestFunctionId(employee.org_function_id || "");
+    setMoveEmployeeTarget(employee);
+  }
+
+  async function confirmMoveEmployee() {
+    if (!moveEmployeeTarget || movingEmployee) return;
+    setMovingEmployee(true);
+    const ok = await moveEmployee(
+      moveEmployeeTarget.id,
+      destGroupId || null,
+      destGroupId ? destPositionId || null : null,
+      destGroupId && destPositionId ? destFunctionId || null : null,
+    );
+    setMovingEmployee(false);
+    if (!ok) return;
+    toast({ title: `${moveEmployeeTarget.name} movimentado(a)`, description: "A mudança ficou registrada no histórico do colaborador." });
+    setMoveEmployeeTarget(null);
     await load();
   }
 
-  const groupedEmployees = (groupId: string) => employees.filter(e => e.org_group_id === groupId);
+  async function dropEmployee(
+    e: React.DragEvent,
+    groupId: string | null,
+    positionId: string | null,
+    functionId: string | null,
+  ) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isAdmin || busyKey) return;
+    const id = e.dataTransfer.getData("text/employee-id");
+    if (!id) return;
+    const employee = employees.find(emp => emp.id === id);
+    if (!employee) return;
+    if (
+      employee.org_group_id === groupId &&
+      employee.org_position_id === positionId &&
+      employee.org_function_id === functionId
+    ) return;
+    setBusyKey(`move-employee-${id}`);
+    const ok = await moveEmployee(id, groupId, positionId, functionId);
+    setBusyKey(null);
+    if (ok) {
+      toast({ title: "Colaborador movimentado" });
+      await load();
+    }
+  }
+
+  const additionalsTotal = (scope: string, scopeId: string) =>
+    additionals
+      .filter(a => a.scope === scope && a.scope_id === scopeId && a.active)
+      .reduce((sum, a) => sum + a.value, 0);
+
+  const chainLabel = (groupId: string | null, positionId: string | null, functionId: string | null) => {
+    const group = groups.find(g => g.id === groupId);
+    const position = positions.find(p => p.id === positionId);
+    const fn = orgFunctions.find(f => f.id === functionId);
+    if (!group) return "sem categoria";
+    return [group.name, position?.name || "sem cargo", fn?.name].filter(Boolean).join(" › ");
+  };
+
+  const employeeChip = (employee: Employee) => {
+    const registration = formatRegistration(employee.registration_number);
+    return (
+      <div
+        key={employee.id}
+        draggable={isAdmin}
+        onDragStart={e => e.dataTransfer.setData("text/employee-id", employee.id)}
+        className="rounded-lg bg-background border p-2 flex items-center gap-2"
+      >
+        {isAdmin && <GripVertical className="w-4 h-4 text-muted-foreground shrink-0 hidden sm:block" />}
+        <Avatar className="w-9 h-9 shrink-0">
+          {employee.avatar_url && <AvatarImage src={employee.avatar_url} alt={employee.name} />}
+          <AvatarFallback>{initials(employee.name)}</AvatarFallback>
+        </Avatar>
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-medium truncate">{employee.name}</p>
+          <p className="text-xs text-muted-foreground">
+            {registration ? `Matrícula ${registration}` : employee.role || "Colaborador"}
+          </p>
+        </div>
+        {isAdmin && (
+          <Button
+            size="sm"
+            variant="outline"
+            className="shrink-0 min-h-[40px]"
+            disabled={busyKey !== null || movingEmployee}
+            onClick={() => askMoveEmployee(employee)}
+            aria-label={`Mover ${employee.name} para outra categoria, cargo ou função`}
+          >
+            <ArrowRightLeft className="w-4 h-4 mr-1" />
+            Mover
+          </Button>
+        )}
+      </div>
+    );
+  };
+
   const unassigned = employees.filter(e => !e.org_group_id);
+  const destPositions = positions.filter(p => p.group_id === destGroupId);
+  const destFunctions = orgFunctions.filter(f => f.position_id === destPositionId);
+  const moveEmployeeUnchanged =
+    moveEmployeeTarget !== null &&
+    (moveEmployeeTarget.org_group_id || "") === destGroupId &&
+    (destGroupId ? moveEmployeeTarget.org_position_id || "" : "") === (destGroupId ? destPositionId : "") &&
+    (destGroupId && destPositionId ? moveEmployeeTarget.org_function_id || "" : "") ===
+      (destGroupId && destPositionId ? destFunctionId : "");
 
   if (loading || !company) return <BusinessLayout companySlug={slug || ""} companyName={company?.name || "Carregando..."} companyId={company?.id} userRole={currentEmployee?.role || "loading"}><div className="p-8 text-muted-foreground">Carregando estrutura organizacional...</div></BusinessLayout>;
 
@@ -247,86 +497,248 @@ export default function OrganizationalStructure() {
     <BusinessLayout companySlug={company.slug} companyName={company.name} companyId={company.id} userRole={currentEmployee?.role || "employee"}>
       <div className="p-4 sm:p-8 space-y-6">
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-          <div><h1 className="text-3xl font-bold">Estrutura organizacional</h1><p className="text-muted-foreground mt-1">Organize setores, grupos e colaboradores visualmente.</p></div>
-          {isAdmin && <div className="flex gap-2 w-full md:w-auto"><Input value={newSector} onChange={e => setNewSector(e.target.value)} placeholder="Nome do novo setor" onKeyDown={e => e.key === "Enter" && createSector()} /><Button onClick={createSector} disabled={saving || !newSector.trim()}><Plus className="w-4 h-4 mr-2" />Criar setor</Button></div>}
+          <div>
+            <h1 className="text-3xl font-bold">Estrutura organizacional</h1>
+            <p className="text-muted-foreground mt-1">
+              Setor › categoria › cargo › função › funcionários. Toque em <strong>Mover</strong> no
+              funcionário para trocar categoria, cargo ou função. Salários (base da categoria e
+              adicionais) são configurados em Folha / Salários; aqui aparecem só para leitura.
+            </p>
+          </div>
+          {isAdmin && (
+            <div className="flex gap-2 w-full md:w-auto">
+              <Input value={newSector} onChange={e => setNewSector(e.target.value)} placeholder="Nome do novo setor" onKeyDown={e => e.key === "Enter" && createSector()} />
+              <Button onClick={createSector} disabled={busyKey !== null || !newSector.trim()} className="shrink-0 min-h-[40px]">
+                <Plus className="w-4 h-4 mr-2" />{busyKey === "sector" ? "Criando..." : "Criar setor"}
+              </Button>
+            </div>
+          )}
         </div>
-        <div className="flex gap-3 overflow-x-auto pb-4 items-start">
+        <div className="flex flex-col lg:flex-row gap-4 lg:overflow-x-auto pb-4 items-start">
           {sectors.map(sector => (
-            <Card key={sector.id} className="w-[340px] min-w-[340px] border-primary/20">
+            <Card key={sector.id} className="w-full min-w-0 lg:w-[380px] lg:min-w-[380px] border-primary/20">
               <CardHeader className="pb-3">
-                <div className="flex items-center justify-between gap-2"><CardTitle className="text-base flex items-center gap-2"><Building2 className="w-4 h-4 text-primary" />{sector.name}</CardTitle>{isAdmin && <div className="flex items-center"><Button size="icon" variant="ghost" onClick={() => renameSector(sector)} aria-label="Renomear setor"><Pencil className="w-4 h-4" /></Button><Button size="icon" variant="ghost" onClick={() => askDeleteSector(sector)} aria-label={`Excluir setor ${sector.name}`}><Trash2 className="w-4 h-4 text-destructive" /></Button></div>}</div>
-                <Badge variant="secondary" className="w-fit">{groups.filter(g => g.sector_id === sector.id).length} grupos</Badge>
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle className="text-base flex items-center gap-2 min-w-0">
+                    <Building2 className="w-4 h-4 text-primary shrink-0" />
+                    <span className="truncate">{sector.name}</span>
+                  </CardTitle>
+                  {isAdmin && (
+                    <div className="flex items-center shrink-0">
+                      <Button size="icon" variant="ghost" disabled={busyKey !== null} onClick={() => renameSector(sector)} aria-label="Renomear setor"><Pencil className="w-4 h-4" /></Button>
+                      <Button size="icon" variant="ghost" disabled={busyKey !== null} onClick={() => askDeleteSector(sector)} aria-label={`Excluir setor ${sector.name}`}><Trash2 className="w-4 h-4 text-destructive" /></Button>
+                    </div>
+                  )}
+                </div>
+                <Badge variant="secondary" className="w-fit">{groups.filter(g => g.sector_id === sector.id).length} categoria(s)</Badge>
               </CardHeader>
               <CardContent className="space-y-3">
-                {groups.filter(g => g.sector_id === sector.id).map(group => (
-                  <div key={group.id} className="rounded-xl border bg-muted/30 p-3 space-y-2" onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); const id = e.dataTransfer.getData("text/employee-id"); if (id) moveEmployee(id, group.id); }}>
-                    <div className="flex items-center justify-between"><h3 className="font-semibold text-sm">{group.name}</h3>{isAdmin && <div className="flex items-center"><Button size="icon" variant="ghost" onClick={() => renameGroup(group)} aria-label="Renomear grupo"><Pencil className="w-3.5 h-3.5" /></Button>{sectors.length > 1 && <Button size="icon" variant="ghost" onClick={() => askMoveGroup(group)} aria-label={`Mover grupo ${group.name} para outro setor`} title="Mover para outro setor"><ArrowRightLeft className="w-3.5 h-3.5" /></Button>}<Button size="icon" variant="ghost" onClick={() => askDeleteGroup(group)} aria-label={`Excluir grupo ${group.name}`}><Trash2 className="w-3.5 h-3.5 text-destructive" /></Button></div>}</div>
-                    <div className="space-y-2 min-h-10">
-                      {groupedEmployees(group.id).map(employee => (
-                        <div key={employee.id} draggable onDragStart={e => e.dataTransfer.setData("text/employee-id", employee.id)} className="rounded-lg bg-background border p-2 flex items-center gap-2 cursor-grab active:cursor-grabbing">
-                          <GripVertical className="w-4 h-4 text-muted-foreground shrink-0" />
-                          <div className="min-w-0 flex-1"><p className="text-sm font-medium truncate">{employee.name}</p><p className="text-xs text-muted-foreground">{employee.role || "Colaborador"}</p></div>
-                          <select aria-label={`Cargo organizacional de ${employee.name}`} className="max-w-[105px] rounded-md border bg-background px-1 py-1 text-xs" value={employee.org_position_id || ""} onChange={e => moveEmployee(employee.id, group.id, e.target.value || null)}>
-                            <option value="">Sem cargo</option>
-                            {positions.filter(p => p.group_id === group.id).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-                          </select>
+                {groups.filter(g => g.sector_id === sector.id).map(group => {
+                  const groupPositions = positions.filter(p => p.group_id === group.id);
+                  const withoutPosition = employees.filter(e => e.org_group_id === group.id && !e.org_position_id);
+                  const groupAdditionals = additionalsTotal("group", group.id);
+                  return (
+                    <div
+                      key={group.id}
+                      className="rounded-xl border bg-muted/30 p-3 space-y-3"
+                      onDragOver={e => e.preventDefault()}
+                      onDrop={e => void dropEmployee(e, group.id, null, null)}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <h3 className="font-semibold text-sm">{group.name}</h3>
+                          <p className="text-xs text-muted-foreground">
+                            Categoria
+                            {group.base_salary !== null && ` · base ${formatBRL(group.base_salary)}`}
+                            {groupAdditionals > 0 && ` · adicionais ${formatBRL(groupAdditionals)}`}
+                          </p>
                         </div>
-                      ))}
-                      {groupedEmployees(group.id).length === 0 && <p className="text-xs text-muted-foreground py-2">Arraste colaboradores para este grupo.</p>}
-                    </div>
-                    <div className="border-t pt-3 space-y-2">
-                      <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Cargos</p>
-                      {positions.filter(p => p.group_id === group.id).map(position => (
-                        <div key={position.id} className="rounded-md border bg-background p-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <p className="text-sm font-medium">{position.name}</p>
-                            {isAdmin && <div className="flex items-center">{groups.length > 1 && <Button size="icon" variant="ghost" onClick={() => askMovePosition(position)} aria-label={`Mover cargo ${position.name} para outro grupo`} title="Mover para outro grupo"><ArrowRightLeft className="w-3.5 h-3.5" /></Button>}<Button size="icon" variant="ghost" onClick={() => askDeletePosition(position)} aria-label={`Excluir cargo ${position.name}`}><Trash2 className="w-3.5 h-3.5 text-destructive" /></Button></div>}
+                        {isAdmin && (
+                          <div className="flex items-center shrink-0">
+                            <Button size="icon" variant="ghost" disabled={busyKey !== null} onClick={() => renameGroup(group)} aria-label="Renomear categoria"><Pencil className="w-4 h-4" /></Button>
+                            {sectors.length > 1 && <Button size="icon" variant="ghost" disabled={busyKey !== null} onClick={() => askMoveGroup(group)} aria-label={`Mover categoria ${group.name} para outro setor`} title="Mover para outro setor"><ArrowRightLeft className="w-4 h-4" /></Button>}
+                            <Button size="icon" variant="ghost" disabled={busyKey !== null} onClick={() => askDeleteGroup(group)} aria-label={`Excluir categoria ${group.name}`}><Trash2 className="w-4 h-4 text-destructive" /></Button>
                           </div>
+                        )}
+                      </div>
+
+                      {groupPositions.map(position => {
+                        const positionFunctions = orgFunctions.filter(f => f.position_id === position.id);
+                        const withoutFunction = employees.filter(e => e.org_position_id === position.id && !e.org_function_id);
+                        const positionAdditionals = additionalsTotal("position", position.id);
+                        return (
+                          <div
+                            key={position.id}
+                            className="rounded-lg border bg-background/60 p-2 space-y-2 ml-2 sm:ml-4"
+                            onDragOver={e => e.preventDefault()}
+                            onDrop={e => void dropEmployee(e, group.id, position.id, null)}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-sm font-medium">{position.name}</p>
+                                <p className="text-xs text-muted-foreground">
+                                  Cargo{positionAdditionals > 0 && ` · adicionais ${formatBRL(positionAdditionals)}`}
+                                </p>
+                              </div>
+                              {isAdmin && (
+                                <div className="flex items-center shrink-0">
+                                  {groups.length > 1 && <Button size="icon" variant="ghost" disabled={busyKey !== null} onClick={() => askMovePosition(position)} aria-label={`Mover cargo ${position.name} para outra categoria`} title="Mover para outra categoria"><ArrowRightLeft className="w-4 h-4" /></Button>}
+                                  <Button size="icon" variant="ghost" disabled={busyKey !== null} onClick={() => askDeletePosition(position)} aria-label={`Excluir cargo ${position.name}`}><Trash2 className="w-4 h-4 text-destructive" /></Button>
+                                </div>
+                              )}
+                            </div>
+
+                            {positionFunctions.map(fn => {
+                              const functionEmployees = employees.filter(e => e.org_function_id === fn.id);
+                              const functionAdditionals = additionalsTotal("function", fn.id);
+                              return (
+                                <div
+                                  key={fn.id}
+                                  className="rounded-md border bg-background p-2 space-y-2 ml-2 sm:ml-4"
+                                  onDragOver={e => e.preventDefault()}
+                                  onDrop={e => void dropEmployee(e, group.id, position.id, fn.id)}
+                                >
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <p className="text-sm font-medium">{fn.name}</p>
+                                      <p className="text-xs text-muted-foreground">
+                                        Função{functionAdditionals > 0 && ` · adicionais ${formatBRL(functionAdditionals)}`}
+                                      </p>
+                                    </div>
+                                    {isAdmin && (
+                                      <div className="flex items-center shrink-0">
+                                        <Button size="icon" variant="ghost" disabled={busyKey !== null} onClick={() => renameFunction(fn)} aria-label={`Renomear função ${fn.name}`}><Pencil className="w-4 h-4" /></Button>
+                                        <Button size="icon" variant="ghost" disabled={busyKey !== null} onClick={() => askDeleteFunction(fn)} aria-label={`Excluir função ${fn.name}`}><Trash2 className="w-4 h-4 text-destructive" /></Button>
+                                      </div>
+                                    )}
+                                  </div>
+                                  <div className="space-y-2">
+                                    {functionEmployees.map(employeeChip)}
+                                    {functionEmployees.length === 0 && (
+                                      <p className="text-xs text-muted-foreground">Nenhum funcionário nesta função.</p>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+
+                            {withoutFunction.length > 0 && (
+                              <div className="space-y-2 ml-2 sm:ml-4">
+                                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Sem função</p>
+                                {withoutFunction.map(employeeChip)}
+                              </div>
+                            )}
+                            {positionFunctions.length === 0 && withoutFunction.length === 0 && (
+                              <p className="text-xs text-muted-foreground ml-2 sm:ml-4">Nenhuma função nem funcionário neste cargo.</p>
+                            )}
+
+                            {isAdmin && (
+                              <div className="flex gap-2 ml-2 sm:ml-4">
+                                <Input
+                                  value={newFunctions[position.id] || ""}
+                                  onChange={e => setNewFunctions(prev => ({ ...prev, [position.id]: e.target.value }))}
+                                  placeholder="Nova função (ex.: Líder)"
+                                  onKeyDown={e => e.key === "Enter" && createFunction(position.id)}
+                                />
+                                <Button
+                                  size="icon"
+                                  variant="outline"
+                                  className="shrink-0"
+                                  disabled={busyKey !== null || !((newFunctions[position.id] || "").trim())}
+                                  onClick={() => createFunction(position.id)}
+                                  aria-label={`Criar função no cargo ${position.name}`}
+                                >
+                                  <Plus className="w-4 h-4" />
+                                </Button>
+                              </div>
+                            )}
+                            {busyKey === `function-${position.id}` && (
+                              <p className="text-xs text-muted-foreground ml-2 sm:ml-4">Criando função...</p>
+                            )}
+                          </div>
+                        );
+                      })}
+
+                      {withoutPosition.length > 0 && (
+                        <div className="space-y-2 ml-2 sm:ml-4">
+                          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Sem cargo</p>
+                          {withoutPosition.map(employeeChip)}
                         </div>
-                      ))}
-                      {isAdmin && <div className="flex gap-2"><Input value={newPositions[group.id] || ""} onChange={e => setNewPositions(prev => ({ ...prev, [group.id]: e.target.value }))} placeholder="Novo cargo (ex.: Líder)" onKeyDown={e => e.key === "Enter" && createPosition(group.id)} /><Button size="icon" variant="outline" onClick={() => createPosition(group.id)} disabled={!((newPositions[group.id] || "").trim())}><Plus className="w-4 h-4" /></Button></div>}
+                      )}
+                      {groupPositions.length === 0 && withoutPosition.length === 0 && (
+                        <p className="text-xs text-muted-foreground">Nenhum cargo nem funcionário nesta categoria.</p>
+                      )}
+
+                      {isAdmin && (
+                        <div className="flex gap-2">
+                          <Input value={newPositions[group.id] || ""} onChange={e => setNewPositions(prev => ({ ...prev, [group.id]: e.target.value }))} placeholder="Novo cargo (ex.: Líder)" onKeyDown={e => e.key === "Enter" && createPosition(group.id)} />
+                          <Button size="icon" variant="outline" className="shrink-0" onClick={() => createPosition(group.id)} disabled={busyKey !== null || !((newPositions[group.id] || "").trim())} aria-label={`Criar cargo na categoria ${group.name}`}><Plus className="w-4 h-4" /></Button>
+                        </div>
+                      )}
+                      {busyKey === `position-${group.id}` && (
+                        <p className="text-xs text-muted-foreground">Criando cargo...</p>
+                      )}
                     </div>
+                  );
+                })}
+                {isAdmin && (
+                  <div className="flex gap-2">
+                    <Input value={newGroups[sector.id] || ""} onChange={e => setNewGroups(prev => ({ ...prev, [sector.id]: e.target.value }))} placeholder="Nova categoria" onKeyDown={e => e.key === "Enter" && createGroup(sector.id)} />
+                    <Button size="icon" variant="outline" className="shrink-0" disabled={busyKey !== null || !(newGroups[sector.id] || "").trim()} onClick={() => createGroup(sector.id)} aria-label={`Criar categoria no setor ${sector.name}`}><Plus className="w-4 h-4" /></Button>
                   </div>
-                ))}
-                {isAdmin && <div className="flex gap-2"><Input value={newGroups[sector.id] || ""} onChange={e => setNewGroups(prev => ({ ...prev, [sector.id]: e.target.value }))} placeholder="Novo grupo" onKeyDown={e => e.key === "Enter" && createGroup(sector.id)} /><Button size="icon" variant="outline" disabled={saving || !(newGroups[sector.id] || "").trim()} onClick={() => createGroup(sector.id)}><Plus className="w-4 h-4" /></Button></div>}
+                )}
+                {busyKey === `group-${sector.id}` && (
+                  <p className="text-xs text-muted-foreground">Criando categoria...</p>
+                )}
               </CardContent>
             </Card>
           ))}
           {sectors.length === 0 && <Card className="w-full"><CardContent className="p-8 text-center text-muted-foreground">Nenhum setor cadastrado. Crie o primeiro setor para começar.</CardContent></Card>}
         </div>
         <Card>
-          <CardHeader><CardTitle className="flex items-center gap-2"><Users className="w-5 h-5" />Colaboradores sem grupo <Badge variant="secondary">{unassigned.length}</Badge></CardTitle></CardHeader>
-          <CardContent><div className="flex flex-wrap gap-2 min-h-12" onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); const id = e.dataTransfer.getData("text/employee-id"); if (id && isAdmin) moveEmployee(id, ""); }}>
-            {unassigned.map(employee => <div key={employee.id} draggable onDragStart={e => e.dataTransfer.setData("text/employee-id", employee.id)} className="rounded-lg border bg-background px-3 py-2 flex items-center gap-2 cursor-grab"><GripVertical className="w-4 h-4 text-muted-foreground" /><span className="text-sm">{employee.name}</span></div>)}
-            {unassigned.length === 0 && <p className="text-sm text-muted-foreground">Todos os colaboradores ativos estão vinculados a um grupo.</p>}
-          </div></CardContent>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Users className="w-5 h-5" />Funcionários sem categoria <Badge variant="secondary">{unassigned.length}</Badge>
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div
+              className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 min-h-12"
+              onDragOver={e => e.preventDefault()}
+              onDrop={e => void dropEmployee(e, null, null, null)}
+            >
+              {unassigned.map(employeeChip)}
+              {unassigned.length === 0 && <p className="text-sm text-muted-foreground">Todos os colaboradores ativos estão vinculados a uma categoria.</p>}
+            </div>
+          </CardContent>
         </Card>
-        {saving && <p className="text-xs text-muted-foreground">Salvando alteração...</p>}
+        {busyKey?.startsWith("move-employee-") && <p className="text-xs text-muted-foreground">Movendo colaborador...</p>}
         <p className="text-xs text-muted-foreground">As permissões de cada colaborador são configuradas em Colaboradores, na aba Permissões.</p>
       </div>
+
       <AlertDialog open={deleteTarget !== null} onOpenChange={open => { if (!open && !deleting) setDeleteTarget(null); }}>
-        <AlertDialogContent>
+        <AlertDialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-lg">
           <AlertDialogHeader>
             <AlertDialogTitle>
               {deleteTarget?.blockedReason
-                ? deleteTarget.kind === "sector" ? "Não dá para excluir este setor ainda" : deleteTarget.kind === "group" ? "Não dá para excluir este grupo ainda" : "Não dá para excluir este cargo ainda"
-                : deleteTarget?.kind === "sector" ? `Excluir o setor "${deleteTarget.name}"?` : deleteTarget?.kind === "group" ? `Excluir o grupo "${deleteTarget.name}"?` : `Excluir o cargo "${deleteTarget?.name}"?`}
+                ? `Não dá para excluir ${deleteTarget.kind === "group" ? "esta categoria" : deleteTarget.kind === "function" ? "esta função" : `este ${DELETE_LABEL[deleteTarget.kind]}`} ainda`
+                : `Excluir ${deleteTarget?.kind === "group" ? "a categoria" : deleteTarget?.kind === "function" ? "a função" : `o ${deleteTarget ? DELETE_LABEL[deleteTarget.kind] : ""}`} "${deleteTarget?.name}"?`}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {deleteTarget?.blockedReason
-                ?? `Essa exclusão não pode ser desfeita. Nenhum colaborador está vinculado, então nada mais é afetado.${deleteTarget?.warning ? ` ${deleteTarget.warning}` : ""}`}
+                ?? `Essa exclusão não pode ser desfeita. Nenhum colaborador está vinculado, então ninguém é afetado.${deleteTarget?.warning ? ` ${deleteTarget.warning}` : ""}`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             {deleteTarget?.blockedReason ? (
-              <AlertDialogAction onClick={() => setDeleteTarget(null)}>Entendi</AlertDialogAction>
+              <AlertDialogAction onClick={() => setDeleteTarget(null)} className="min-h-[44px]">Entendi</AlertDialogAction>
             ) : (
               <>
-                <AlertDialogCancel disabled={deleting}>Cancelar</AlertDialogCancel>
+                <AlertDialogCancel disabled={deleting} className="min-h-[44px]">Cancelar</AlertDialogCancel>
                 <AlertDialogAction
                   disabled={deleting}
                   onClick={e => { e.preventDefault(); void confirmDelete(); }}
-                  className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                  className="bg-destructive text-destructive-foreground hover:bg-destructive/90 min-h-[44px]"
                 >
                   {deleting ? "Excluindo..." : "Excluir"}
                 </AlertDialogAction>
@@ -335,26 +747,27 @@ export default function OrganizationalStructure() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
       <AlertDialog open={moveTarget !== null} onOpenChange={open => { if (!open && !moving) setMoveTarget(null); }}>
-        <AlertDialogContent>
+        <AlertDialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-lg">
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {moveTarget?.kind === "group" ? `Mover o grupo "${moveTarget.name}"` : `Mover o cargo "${moveTarget?.name}"`}
+              {moveTarget?.kind === "group" ? `Mover a categoria "${moveTarget.name}"` : `Mover o cargo "${moveTarget?.name}"`}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {moveTarget?.kind === "group"
-                ? "Os cargos e colaboradores do grupo acompanham. A partir da mudança, valem a regra de hora extra e o adicional salarial do setor de destino."
-                : "As funções do cargo e os colaboradores vinculados a ele acompanham para o grupo de destino."}
+                ? "Os cargos e colaboradores da categoria acompanham. A partir da mudança, vale a regra de hora extra do setor de destino."
+                : "As funções do cargo e os colaboradores vinculados a ele acompanham para a categoria de destino, e passam a valer a base e os adicionais dela."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <select
-            aria-label={moveTarget?.kind === "group" ? "Setor de destino" : "Grupo de destino"}
-            className="w-full rounded-md border bg-background px-2 py-2 text-sm"
+            aria-label={moveTarget?.kind === "group" ? "Setor de destino" : "Categoria de destino"}
+            className="w-full min-h-[48px] rounded-md border bg-background px-3 py-2 text-base"
             value={moveDestination}
             onChange={e => setMoveDestination(e.target.value)}
             disabled={moving}
           >
-            <option value="">{moveTarget?.kind === "group" ? "Escolha o setor de destino" : "Escolha o grupo de destino"}</option>
+            <option value="">{moveTarget?.kind === "group" ? "Escolha o setor de destino" : "Escolha a categoria de destino"}</option>
             {moveTarget?.kind === "group"
               ? sectors.filter(s => s.id !== moveTarget.currentParentId).map(s => <option key={s.id} value={s.id}>{s.name}</option>)
               : groups.filter(g => g.id !== moveTarget?.currentParentId).map(g => (
@@ -362,12 +775,96 @@ export default function OrganizationalStructure() {
                 ))}
           </select>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={moving}>Cancelar</AlertDialogCancel>
+            <AlertDialogCancel disabled={moving} className="min-h-[44px]">Cancelar</AlertDialogCancel>
             <AlertDialogAction
               disabled={moving || !moveDestination}
               onClick={e => { e.preventDefault(); void confirmMove(); }}
+              className="min-h-[44px]"
             >
               {moving ? "Movendo..." : "Mover"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={moveEmployeeTarget !== null} onOpenChange={open => { if (!open && !movingEmployee) setMoveEmployeeTarget(null); }}>
+        <AlertDialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-lg max-h-[calc(100dvh-2rem)] overflow-y-auto">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Mover {moveEmployeeTarget?.name}</AlertDialogTitle>
+            <AlertDialogDescription>
+              Escolha a categoria, o cargo e a função de destino. A movimentação fica registrada
+              no histórico do colaborador.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-1">
+              <label htmlFor="move-employee-group" className="text-sm font-medium">Categoria</label>
+              <select
+                id="move-employee-group"
+                className="w-full min-h-[48px] rounded-md border bg-background px-3 py-2 text-base"
+                value={destGroupId}
+                disabled={movingEmployee}
+                onChange={e => {
+                  setDestGroupId(e.target.value);
+                  setDestPositionId("");
+                  setDestFunctionId("");
+                }}
+              >
+                <option value="">Sem categoria</option>
+                {sectors.map(sector => (
+                  <optgroup key={sector.id} label={sector.name}>
+                    {groups.filter(g => g.sector_id === sector.id).map(g => (
+                      <option key={g.id} value={g.id}>{g.name}</option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="move-employee-position" className="text-sm font-medium">Cargo</label>
+              <select
+                id="move-employee-position"
+                className="w-full min-h-[48px] rounded-md border bg-background px-3 py-2 text-base disabled:opacity-50"
+                value={destPositionId}
+                disabled={movingEmployee || !destGroupId}
+                onChange={e => {
+                  setDestPositionId(e.target.value);
+                  setDestFunctionId("");
+                }}
+              >
+                <option value="">{destGroupId ? "Sem cargo" : "Escolha a categoria primeiro"}</option>
+                {destPositions.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="move-employee-function" className="text-sm font-medium">Função</label>
+              <select
+                id="move-employee-function"
+                className="w-full min-h-[48px] rounded-md border bg-background px-3 py-2 text-base disabled:opacity-50"
+                value={destFunctionId}
+                disabled={movingEmployee || !destPositionId}
+                onChange={e => setDestFunctionId(e.target.value)}
+              >
+                <option value="">{destPositionId ? "Sem função" : "Escolha o cargo primeiro"}</option>
+                {destFunctions.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+              </select>
+            </div>
+            {moveEmployeeTarget && (
+              <p className="text-sm rounded-md bg-muted/50 p-3">
+                De: <strong>{chainLabel(moveEmployeeTarget.org_group_id, moveEmployeeTarget.org_position_id, moveEmployeeTarget.org_function_id)}</strong>
+                <br />
+                Para: <strong>{chainLabel(destGroupId || null, destGroupId ? destPositionId || null : null, destGroupId && destPositionId ? destFunctionId || null : null)}</strong>
+              </p>
+            )}
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={movingEmployee} className="min-h-[44px]">Cancelar</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={movingEmployee || moveEmployeeUnchanged}
+              onClick={e => { e.preventDefault(); void confirmMoveEmployee(); }}
+              className="min-h-[44px]"
+            >
+              {movingEmployee ? "Movendo..." : "Confirmar mudança"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

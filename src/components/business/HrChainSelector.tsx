@@ -1,5 +1,5 @@
 // Seletor em cadeia da estrutura de RH: setor → categoria → cargo → função,
-// com salário base, valor da hora extra e salário bruto calculados.
+// com base da categoria, adicionais nomeados, bruto e hora extra calculados.
 // A cadeia reaproveita a estrutura organizacional (2261); a função é o
 // 4º nível (migration 2269). Só mostra as opções válidas para a escolha
 // anterior. Usado no cadastro e na edição de colaboradores.
@@ -15,11 +15,12 @@ import {
 } from "@/components/ui/select";
 import { overtimeRuleForSector, useHrStructure } from "@/hooks/useHrStructure";
 import {
-  chainBaseSalary,
-  effectiveBaseSalary,
+  ADDITIONAL_SCOPE_LABEL,
+  additionalsForEmployee,
   formatBRL,
+  grossSalary,
   overtimeHourValue,
-  type HrChainSalary,
+  salaryBreakdown,
   type HrChainValue,
 } from "@/lib/hrSalary";
 
@@ -53,6 +54,8 @@ export function HrChainSelector({
     overtimeRules,
     payrollSettings,
     salaryReady,
+    additionalsReady,
+    additionals,
     loading,
   } = useHrStructure(companyId);
 
@@ -69,13 +72,19 @@ export function HrChainSelector({
     [functions, value.positionId],
   );
 
-  const chain: HrChainSalary = useMemo(
-    () => ({
-      group: groups.find((g) => g.id === value.groupId) ?? null,
-      position: positions.find((p) => p.id === value.positionId) ?? null,
-      function: functions.find((f) => f.id === value.functionId) ?? null,
-    }),
-    [groups, positions, functions, value.groupId, value.positionId, value.functionId],
+  const selectedGroup = groups.find((g) => g.id === value.groupId) ?? null;
+  // Adicionais da cadeia escolhida (categoria/cargo/função). Os
+  // individuais do funcionário são configurados na Folha e somam por
+  // cima deste valor.
+  const chainAdditionals = useMemo(
+    () =>
+      additionalsForEmployee(additionals, {
+        id: "",
+        org_group_id: value.groupId || null,
+        org_position_id: value.positionId || null,
+        org_function_id: value.functionId || null,
+      }),
+    [additionals, value.groupId, value.positionId, value.functionId],
   );
 
   // Ao abrir uma edição com a cadeia já salva, o setor vem vazio: deriva
@@ -88,12 +97,21 @@ export function HrChainSelector({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value.groupId, groupSectorId]);
 
-  const chainBase = chainBaseSalary(chain);
+  const categoryBase = selectedGroup?.base_salary ?? null;
   const override = parseMoney(value.baseSalaryOverride);
-  const effectiveBase = effectiveBaseSalary(chain, override);
+  const breakdown = salaryBreakdown({
+    categoryBase,
+    baseSalaryOverride: override,
+    additionals: chainAdditionals,
+  });
+  const effectiveGross = grossSalary({
+    categoryBase,
+    baseSalaryOverride: override,
+    additionals: chainAdditionals,
+  });
   const overtimeRule = overtimeRuleForSector(overtimeRules, value.sectorId);
   const overtimeDefault = overtimeRule.allows_overtime
-    ? overtimeHourValue(effectiveBase, payrollSettings.monthly_hours, overtimeRule.rate_pct)
+    ? overtimeHourValue(effectiveGross, payrollSettings.monthly_hours, overtimeRule.rate_pct)
     : null;
   const overtimeOverride = parseMoney(value.overtimeHourValueOverride);
   const effectiveOvertime = overtimeOverride ?? overtimeDefault;
@@ -201,7 +219,7 @@ export function HrChainSelector({
         </Select>
         {value.positionId && functionsOfPosition.length === 0 && (
           <p className="text-xs text-muted-foreground">
-            Nenhuma função cadastrada para este cargo. Cadastre em RH → Folha / Salários.
+            Nenhuma função cadastrada para este cargo. Cadastre em Estrutura organizacional ou em RH → Folha / Salários.
           </p>
         )}
       </div>
@@ -215,43 +233,42 @@ export function HrChainSelector({
               cadastrar o colaborador e ajustar o salário depois.
             </p>
           )}
+          {salaryReady && !additionalsReady && (
+            <p className="text-xs text-amber-600">
+              Os adicionais nomeados ainda não estão ativos (aplique a migration 2276). Por
+              enquanto a conta mostra só a base da categoria.
+            </p>
+          )}
           <div className="space-y-1 text-sm">
             <div className="flex justify-between">
-              <span className="text-muted-foreground">Base da cadeia</span>
-              <span className="font-medium">{formatBRL(chainBase)}</span>
+              <span className="text-muted-foreground">
+                {breakdown.baseSource === "override"
+                  ? "Base própria do funcionário"
+                  : "Base da categoria"}
+              </span>
+              <span className="font-medium">{formatBRL(breakdown.base)}</span>
             </div>
-            {chain.group?.salary_additional ||
-            chain.position?.salary_additional ||
-            chain.function?.salary_additional ? (
-              <p className="text-xs text-muted-foreground">
-                Piso{" "}
-                {formatBRL(
-                  chain.function?.base_salary ??
-                    chain.position?.base_salary ??
-                    chain.group?.base_salary,
-                )}
-                {chain.group?.salary_additional
-                  ? ` + categoria ${formatBRL(chain.group.salary_additional)}`
-                  : ""}
-                {chain.position?.salary_additional
-                  ? ` + cargo ${formatBRL(chain.position.salary_additional)}`
-                  : ""}
-                {chain.function?.salary_additional
-                  ? ` + função ${formatBRL(chain.function.salary_additional)}`
-                  : ""}
-              </p>
-            ) : null}
+            {breakdown.additionals.map((additional) => (
+              <div key={additional.id} className="flex justify-between text-xs">
+                <span className="text-muted-foreground">
+                  + {additional.name} ({ADDITIONAL_SCOPE_LABEL[additional.scope]})
+                </span>
+                <span>{formatBRL(additional.value)}</span>
+              </div>
+            ))}
             <div className="flex justify-between border-t pt-2">
               <span className="font-medium">Salário bruto</span>
-              <span className="font-bold">{formatBRL(effectiveBase)}</span>
+              <span className="font-bold">{formatBRL(effectiveGross)}</span>
             </div>
             <p className="text-xs text-muted-foreground">
-              Bruto = base + adicionais da cadeia, sem descontar deduções.
+              Bruto = base + adicionais da categoria, do cargo e da função, sem descontar
+              deduções. Adicionais individuais, se houver, são configurados em Folha / Salários e
+              somam por cima.
             </p>
           </div>
 
           <div className="space-y-2">
-            <Label htmlFor="hr-base-override">Salário base próprio (opcional)</Label>
+            <Label htmlFor="hr-base-override">Base própria do funcionário (opcional)</Label>
             <Input
               id="hr-base-override"
               type="number"
@@ -261,15 +278,15 @@ export function HrChainSelector({
               value={value.baseSalaryOverride}
               onChange={(e) => set({ baseSalaryOverride: e.target.value })}
               placeholder={
-                chainBase !== null
-                  ? `Padrão da cadeia: ${chainBase.toFixed(2)}`
-                  : "Sem base na cadeia"
+                categoryBase !== null
+                  ? `Base da categoria: ${categoryBase.toFixed(2)}`
+                  : "Categoria sem base definida"
               }
             />
             <p className="text-xs text-muted-foreground">
               {override !== null
-                ? "Valor próprio deste funcionário — substitui o valor da cadeia."
-                : "Deixe em branco para usar o valor da cadeia."}
+                ? "Valor próprio deste funcionário — substitui só a base da categoria; os adicionais continuam somando por cima."
+                : "Deixe em branco para usar a base da categoria."}
             </p>
           </div>
 

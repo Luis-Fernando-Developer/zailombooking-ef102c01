@@ -1,11 +1,25 @@
 // Configurações base de RH da empresa: salários da cadeia, horas extras,
-// dias de pagamento, deduções/benefícios e reservas de salário na carteira.
+// dias de pagamento, deduções/benefícios, lista de funcionários com a
+// conta do salário e reservas de salário na carteira.
 // Rota: /:slug/admin/recursos-humanos/folha
-// A cadeia setor → categoria → cargo → função reaproveita a estrutura
-// organizacional (2261); os salários vivem nela (migration 2269).
+// Modelo (migration 2276): bruto = base da categoria + adicionais
+// nomeados da categoria, do cargo, da função e individuais. Cargo e
+// função não têm piso próprio. A cadeia setor → categoria → cargo →
+// função reaproveita a estrutura organizacional (2261).
 import { useEffect, useMemo, useState } from "react";
-import { useParams } from "react-router-dom";
-import { Banknote, Briefcase, CalendarClock, Clock3, Plus, Trash2, Wallet } from "lucide-react";
+import { Link, useParams } from "react-router-dom";
+import {
+  Banknote,
+  Briefcase,
+  CalendarClock,
+  ChevronDown,
+  ChevronUp,
+  Clock3,
+  Plus,
+  Trash2,
+  Users,
+  Wallet,
+} from "lucide-react";
 import { BusinessLayout } from "@/components/business/BusinessLayout";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -20,6 +34,17 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { supabase } from "@/lib/supabaseClient";
 import type { User } from "@supabase/supabase-js";
 import { useToast } from "@/hooks/use-toast";
@@ -30,7 +55,17 @@ import {
   type HrGroup,
   type HrPosition,
 } from "@/hooks/useHrStructure";
-import { effectiveBaseSalary, formatBRL, type HrChainSalary } from "@/lib/hrSalary";
+import {
+  ADDITIONAL_SCOPE_LABEL,
+  additionalsForEmployee,
+  formatBRL,
+  formatRegistration,
+  payrollItemAmount,
+  roundMoney,
+  salaryBreakdown,
+  type HrAdditionalScope,
+  type HrSalaryAdditional,
+} from "@/lib/hrSalary";
 
 interface Company {
   id: string;
@@ -38,7 +73,7 @@ interface Company {
   slug: string;
   owner_email?: string | null;
 }
-interface FixedEmployee {
+interface PayrollEmployee {
   id: string;
   name: string;
   employee_type: string;
@@ -48,9 +83,11 @@ interface FixedEmployee {
   org_position_id: string | null;
   org_function_id: string | null;
   base_salary_override: number | null;
+  avatar_url: string | null;
+  registration_number: number | null;
 }
 
-/** Campo de dinheiro que salva ao sair do campo (onBlur). */
+/** Campo de dinheiro que salva ao sair do campo (onBlur), travando enquanto salva. */
 function MoneyField({
   label,
   value,
@@ -68,6 +105,7 @@ function MoneyField({
     setText(value === null || value === undefined ? "" : String(value));
   }, [value]);
   const save = async () => {
+    if (saving) return;
     const parsed = text.trim() === "" ? null : Number(text.replace(",", "."));
     if (parsed !== null && (!Number.isFinite(parsed) || parsed < 0)) return;
     if (parsed === value) return;
@@ -88,8 +126,275 @@ function MoneyField({
         onChange={(e) => setText(e.target.value)}
         onBlur={save}
         placeholder="—"
-        className="h-8"
+        className="h-9"
       />
+    </div>
+  );
+}
+
+const SCOPE_NOUN: Record<HrAdditionalScope, string> = {
+  group: "da categoria",
+  position: "do cargo",
+  function: "da função",
+  employee: "individual",
+};
+
+/**
+ * Editor dos adicionais nomeados de um nível (categoria/cargo/função)
+ * ou de um funcionário: lista com valor editável, ativar/desativar,
+ * excluir com confirmação e formulário para adicionar outro.
+ */
+function AdditionalsEditor({
+  companyId,
+  scope,
+  scopeId,
+  additionals,
+  canManage,
+  onChanged,
+}: {
+  companyId: string;
+  scope: HrAdditionalScope;
+  scopeId: string;
+  additionals: HrSalaryAdditional[];
+  canManage: boolean;
+  onChanged: () => void;
+}) {
+  const { toast } = useToast();
+  const [newName, setNewName] = useState("");
+  const [newValue, setNewValue] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<HrSalaryAdditional | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const mine = additionals
+    .filter((a) => a.scope === scope && a.scope_id === scopeId)
+    .sort((a, b) => a.position - b.position || a.name.localeCompare(b.name));
+
+  const add = async () => {
+    if (adding) return;
+    const name = newName.trim();
+    const value = Number(newValue.replace(",", "."));
+    if (!name || !Number.isFinite(value) || value < 0) {
+      toast({
+        title: "Informe nome e valor do adicional",
+        description: "Ex.: Adicional de função, R$ 257,00.",
+        variant: "destructive",
+      });
+      return;
+    }
+    setAdding(true);
+    const { error } = await supabase.from("hr_salary_additionals").insert({
+      company_id: companyId,
+      scope,
+      scope_id: scopeId,
+      name,
+      value,
+      active: true,
+      position: mine.length,
+    });
+    setAdding(false);
+    if (error) {
+      toast({
+        title: "Não foi possível adicionar",
+        description: error.message,
+        variant: "destructive",
+      });
+      return;
+    }
+    setNewName("");
+    setNewValue("");
+    toast({ title: "Adicional criado", description: `${name} entra na conta do salário.` });
+    onChanged();
+  };
+
+  const saveValue = async (additional: HrSalaryAdditional, value: number | null) => {
+    if (value === null) {
+      toast({
+        title: "Valor inválido",
+        description: "Informe um valor maior ou igual a zero, ou exclua o adicional.",
+        variant: "destructive",
+      });
+      onChanged();
+      return;
+    }
+    const { error } = await supabase
+      .from("hr_salary_additionals")
+      .update({ value, updated_at: new Date().toISOString() })
+      .eq("id", additional.id);
+    if (error)
+      toast({
+        title: "Não foi possível salvar o valor",
+        description: error.message,
+        variant: "destructive",
+      });
+    else {
+      toast({ title: "Adicional atualizado" });
+      onChanged();
+    }
+  };
+
+  const toggle = async (additional: HrSalaryAdditional, active: boolean) => {
+    if (busyId) return;
+    setBusyId(additional.id);
+    const { error } = await supabase
+      .from("hr_salary_additionals")
+      .update({ active, updated_at: new Date().toISOString() })
+      .eq("id", additional.id);
+    setBusyId(null);
+    if (error)
+      toast({
+        title: "Não foi possível atualizar",
+        description: error.message,
+        variant: "destructive",
+      });
+    else onChanged();
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    const { error } = await supabase
+      .from("hr_salary_additionals")
+      .delete()
+      .eq("id", deleteTarget.id);
+    setDeleting(false);
+    if (error) {
+      toast({
+        title: "Não foi possível excluir",
+        description: error.message,
+        variant: "destructive",
+      });
+      return;
+    }
+    toast({ title: `Adicional "${deleteTarget.name}" excluído` });
+    setDeleteTarget(null);
+    onChanged();
+  };
+
+  return (
+    <div className="space-y-2">
+      <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        Adicionais {SCOPE_NOUN[scope]}
+        {mine.length > 0 && (
+          <span className="normal-case font-normal">
+            {" "}
+            · total ativo {formatBRL(mine.filter((a) => a.active).reduce((s, a) => s + a.value, 0))}
+          </span>
+        )}
+      </p>
+      {mine.length === 0 && (
+        <p className="text-sm text-muted-foreground">Nenhum adicional {SCOPE_NOUN[scope]}.</p>
+      )}
+      {mine.map((additional) => (
+        <div
+          key={additional.id}
+          className="rounded-md border bg-background p-2 flex flex-wrap items-end gap-2"
+        >
+          <div className="flex-1 min-w-[140px]">
+            <p className="text-sm font-medium">{additional.name}</p>
+            {!additional.active && <p className="text-xs text-muted-foreground">desativado</p>}
+          </div>
+          {canManage ? (
+            <div className="w-32">
+              <MoneyField
+                label="Valor (R$)"
+                value={additional.value}
+                onSave={(v) => saveValue(additional, v)}
+              />
+            </div>
+          ) : (
+            <span className="text-sm">{formatBRL(additional.value)}</span>
+          )}
+          {canManage && (
+            <>
+              <div className="flex items-center gap-2 pb-1">
+                <Switch
+                  checked={additional.active}
+                  disabled={busyId !== null}
+                  onCheckedChange={(v) => void toggle(additional, v)}
+                  aria-label={`Ativar ${additional.name}`}
+                />
+                <Label className="text-sm">Ativo</Label>
+              </div>
+              <Button
+                size="icon"
+                variant="ghost"
+                className="text-destructive"
+                disabled={busyId !== null || deleting}
+                onClick={() => setDeleteTarget(additional)}
+                aria-label={`Excluir adicional ${additional.name}`}
+              >
+                <Trash2 className="w-4 h-4" />
+              </Button>
+            </>
+          )}
+        </div>
+      ))}
+      {canManage && (
+        <div className="flex flex-wrap gap-2 items-end">
+          <div className="space-y-1 flex-1 min-w-[160px]">
+            <Label className="text-xs text-muted-foreground">Nome do novo adicional</Label>
+            <Input
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="Ex.: Adicional de função"
+              onKeyDown={(e) => e.key === "Enter" && void add()}
+            />
+          </div>
+          <div className="space-y-1 w-32">
+            <Label className="text-xs text-muted-foreground">Valor (R$)</Label>
+            <Input
+              type="number"
+              min="0"
+              step="0.01"
+              inputMode="decimal"
+              value={newValue}
+              onChange={(e) => setNewValue(e.target.value)}
+              placeholder="0,00"
+              onKeyDown={(e) => e.key === "Enter" && void add()}
+            />
+          </div>
+          <Button
+            variant="outline"
+            onClick={() => void add()}
+            disabled={adding || !newName.trim() || newValue.trim() === ""}
+          >
+            <Plus className="w-4 h-4 mr-2" />
+            {adding ? "Adicionando..." : "Adicionar"}
+          </Button>
+        </div>
+      )}
+      <AlertDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setDeleteTarget(null);
+        }}
+      >
+        <AlertDialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-lg">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Excluir o adicional "{deleteTarget?.name}"?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Ele sai da conta do salário de todos os colaboradores deste nível
+              {scope === "employee" ? " (só deste funcionário)" : ""} e da reserva na carteira na
+              próxima sincronização. Essa exclusão não pode ser desfeita.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>Cancelar</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={deleting}
+              onClick={(e) => {
+                e.preventDefault();
+                void confirmDelete();
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {deleting ? "Excluindo..." : "Excluir"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
@@ -106,6 +411,15 @@ const ITEM_PRESETS: Array<{
   { name: "Vale Alimentação", kind: "benefit", calc: "fixed", value: 0, applies_to: "base" },
 ];
 
+const initials = (name: string) =>
+  name
+    .split(" ")
+    .map((n) => n[0])
+    .filter(Boolean)
+    .join("")
+    .toUpperCase()
+    .slice(0, 2);
+
 export default function HrPayrollSettings() {
   const { slug } = useParams<{ slug: string }>();
   const { toast } = useToast();
@@ -113,13 +427,20 @@ export default function HrPayrollSettings() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [userRole, setUserRole] = useState("employee");
   const [loading, setLoading] = useState(true);
-  const [fixedEmployees, setFixedEmployees] = useState<FixedEmployee[]>([]);
+  const [employees, setEmployees] = useState<PayrollEmployee[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [syncResult, setSyncResult] = useState<{
     employees_synced: number;
     total_reserved: number;
   } | null>(null);
   const [newFunctionName, setNewFunctionName] = useState<Record<string, string>>({});
+  const [addingFunctionId, setAddingFunctionId] = useState<string | null>(null);
+  const [deleteFunctionTarget, setDeleteFunctionTarget] = useState<{
+    fn: HrFunction;
+    blockedReason: string | null;
+  } | null>(null);
+  const [deletingFunction, setDeletingFunction] = useState(false);
+  const [expandedEmployees, setExpandedEmployees] = useState<Set<string>>(new Set());
   const [newItem, setNewItem] = useState({
     name: "",
     kind: "deduction" as "deduction" | "benefit",
@@ -131,6 +452,13 @@ export default function HrPayrollSettings() {
   // do atalho com R$ 0,00 e precisa poder ser configurado na lista).
   const [itemValueDrafts, setItemValueDrafts] = useState<Record<string, string>>({});
   const [savingItemId, setSavingItemId] = useState<string | null>(null);
+  const [addingItemKey, setAddingItemKey] = useState<string | null>(null);
+  const [togglingItemId, setTogglingItemId] = useState<string | null>(null);
+  const [deleteItemTarget, setDeleteItemTarget] = useState<{ id: string; name: string } | null>(
+    null,
+  );
+  const [deletingItem, setDeletingItem] = useState(false);
+  const [busySectorId, setBusySectorId] = useState<string | null>(null);
   const [settingsDraft, setSettingsDraft] = useState({
     pay_mode: "single" as "single" | "advance",
     advance_day: "",
@@ -161,6 +489,33 @@ export default function HrPayrollSettings() {
     });
   }, [hr.payrollSettings]);
 
+  const loadEmployees = async (companyId: string) => {
+    const baseColumns =
+      "id,name,employee_type,is_active,termination_effective_date,org_group_id,org_position_id,org_function_id,base_salary_override,avatar_url";
+    // Matrícula só existe depois da migration 2276; sem ela, carrega
+    // sem o número em vez de quebrar a tela.
+    const full = await supabase
+      .from("employees")
+      .select(`${baseColumns},registration_number`)
+      .eq("company_id", companyId)
+      .order("name");
+    if (!full.error) {
+      setEmployees((full.data || []) as PayrollEmployee[]);
+      return;
+    }
+    const lite = await supabase
+      .from("employees")
+      .select(baseColumns)
+      .eq("company_id", companyId)
+      .order("name");
+    setEmployees(
+      ((lite.data || []) as Array<Omit<PayrollEmployee, "registration_number">>).map((e) => ({
+        ...e,
+        registration_number: null,
+      })),
+    );
+  };
+
   const loadCompany = async () => {
     setLoading(true);
     try {
@@ -186,15 +541,7 @@ export default function HrPayrollSettings() {
           .trim()
           .toLowerCase();
       setUserRole(isOwner ? "owner" : employee?.role || "employee");
-      const { data: fixed } = await supabase
-        .from("employees")
-        .select(
-          "id,name,employee_type,is_active,termination_effective_date,org_group_id,org_position_id,org_function_id,base_salary_override",
-        )
-        .eq("company_id", companyData.id)
-        .eq("employee_type", "fixo")
-        .order("name");
-      setFixedEmployees((fixed || []) as FixedEmployee[]);
+      await loadEmployees(companyData.id);
     } catch (error) {
       console.error("Erro ao carregar configurações de RH:", error);
     } finally {
@@ -202,47 +549,85 @@ export default function HrPayrollSettings() {
     }
   };
 
-  const chainOf = (emp: FixedEmployee): HrChainSalary => ({
-    group: hr.groups.find((g) => g.id === emp.org_group_id) ?? null,
-    position: hr.positions.find((p) => p.id === emp.org_position_id) ?? null,
-    function: hr.functions.find((f) => f.id === emp.org_function_id) ?? null,
-  });
+  const reloadAll = () => {
+    hr.reload();
+    if (company) void loadEmployees(company.id);
+  };
+
+  // Conta de cada colaborador ativo: mesma elegibilidade e fórmula do
+  // hr_sync_salary_reserves (fixo ativo, sem desligamento vencido,
+  // reserva = bruto). Autônomos aparecem separados e não entram.
+  const employeeRows = useMemo(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    return employees
+      .filter((emp) => emp.is_active !== false)
+      .filter((emp) => !emp.termination_effective_date || emp.termination_effective_date >= today)
+      .map((emp) => {
+        const group = hr.groups.find((g) => g.id === emp.org_group_id) ?? null;
+        const position = hr.positions.find((p) => p.id === emp.org_position_id) ?? null;
+        const fn = hr.functions.find((f) => f.id === emp.org_function_id) ?? null;
+        const breakdown = salaryBreakdown({
+          categoryBase: group?.base_salary,
+          baseSalaryOverride: emp.base_salary_override,
+          additionals: additionalsForEmployee(hr.additionals, emp),
+        });
+        const itemLines =
+          breakdown.gross !== null && breakdown.base !== null
+            ? hr.itemTypes
+                .filter((item) => item.active)
+                .map((item) => ({
+                  item,
+                  amount: payrollItemAmount(
+                    item.calc,
+                    item.value,
+                    item.applies_to === "base" ? breakdown.base! : breakdown.gross!,
+                  ),
+                }))
+            : [];
+        const netEstimate =
+          breakdown.gross !== null
+            ? roundMoney(
+                breakdown.gross +
+                  itemLines.reduce(
+                    (sum, line) =>
+                      sum + (line.item.kind === "benefit" ? line.amount : -line.amount),
+                    0,
+                  ),
+              )
+            : null;
+        const noReserveReason =
+          breakdown.gross !== null && breakdown.gross > 0
+            ? null
+            : breakdown.baseSource === "none"
+              ? group
+                ? `a categoria "${group.name}" está sem base salarial definida`
+                : "sem categoria vinculada e sem valor próprio"
+              : "a base está zerada";
+        return { employee: emp, group, position, fn, breakdown, itemLines, netEstimate, noReserveReason };
+      });
+  }, [employees, hr.groups, hr.positions, hr.functions, hr.additionals, hr.itemTypes]);
+
+  const fixedRows = employeeRows.filter((row) => row.employee.employee_type === "fixo");
+  const autonomousRows = employeeRows.filter((row) => row.employee.employee_type !== "fixo");
   const monthlyTotal = useMemo(() => {
     let total = 0;
     let count = 0;
-    for (const emp of fixedEmployees) {
-      if (emp.is_active === false) continue;
-      if (
-        emp.termination_effective_date &&
-        emp.termination_effective_date < new Date().toISOString().slice(0, 10)
-      )
-        continue;
-      const base = effectiveBaseSalary(chainOf(emp), emp.base_salary_override);
-      if (base !== null && base > 0) {
-        total += base;
+    for (const row of fixedRows) {
+      const gross = row.breakdown.gross;
+      if (gross !== null && gross > 0) {
+        total += gross;
         count += 1;
       }
     }
-    return { total, count };
+    return { total: roundMoney(total), count };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fixedEmployees, hr.groups, hr.positions, hr.functions]);
+  }, [employeeRows]);
 
-  const saveLevelSalary = async (
-    level: "group" | "position" | "function",
-    id: string,
-    field: "base_salary" | "salary_additional",
-    value: number | null,
-  ) => {
-    const table =
-      level === "group"
-        ? "company_groups"
-        : level === "position"
-          ? "company_group_positions"
-          : "company_group_position_functions";
+  const saveCategoryBase = async (groupId: string, value: number | null) => {
     const { error } = await supabase
-      .from(table)
-      .update({ [field]: value })
-      .eq("id", id);
+      .from("company_groups")
+      .update({ base_salary: value })
+      .eq("id", groupId);
     if (error) {
       toast({
         title: "Não foi possível salvar",
@@ -250,19 +635,21 @@ export default function HrPayrollSettings() {
         variant: "destructive",
       });
     } else {
-      toast({ title: "Salário salvo" });
+      toast({ title: "Base da categoria salva" });
       hr.reload();
     }
   };
 
   const addFunction = async (positionId: string) => {
     const name = (newFunctionName[positionId] || "").trim();
-    if (!company || !name) return;
+    if (!company || !name || addingFunctionId) return;
+    setAddingFunctionId(positionId);
     const { error } = await supabase.from("company_group_position_functions").insert({
       company_id: company.id,
       position_id: positionId,
       name,
     });
+    setAddingFunctionId(null);
     if (error) {
       toast({
         title: "Não foi possível criar a função",
@@ -274,39 +661,56 @@ export default function HrPayrollSettings() {
     setNewFunctionName((prev) => ({ ...prev, [positionId]: "" }));
     toast({
       title: "Função criada",
-      description: "Agora defina o salário base e o adicional dela abaixo.",
+      description: "Ela já aparece na Estrutura Organizacional. Defina os adicionais dela abaixo.",
     });
     hr.reload();
   };
 
-  const deleteFunction = async (fn: HrFunction) => {
-    const { error } = await supabase
-      .from("company_group_position_functions")
-      .delete()
-      .eq("id", fn.id);
-    if (error)
+  const askDeleteFunction = (fn: HrFunction) => {
+    const employeeCount = employees.filter((e) => e.org_function_id === fn.id).length;
+    setDeleteFunctionTarget({
+      fn,
+      blockedReason:
+        employeeCount > 0
+          ? `A função "${fn.name}" ainda tem ${employeeCount} colaborador(es) vinculado(s). Mova os colaboradores para outra função ou desvincule em Colaboradores/Estrutura Organizacional antes de excluir.`
+          : null,
+    });
+  };
+
+  const confirmDeleteFunction = async () => {
+    if (!company || !deleteFunctionTarget || deleteFunctionTarget.blockedReason) return;
+    if (deletingFunction) return;
+    setDeletingFunction(true);
+    const { error } = await supabase.rpc("org_delete_group_position_function", {
+      _company_id: company.id,
+      _function_id: deleteFunctionTarget.fn.id,
+    });
+    setDeletingFunction(false);
+    if (error) {
       toast({
-        title: "Não foi possível excluir",
+        title: "Não foi possível excluir a função",
         description: error.message,
         variant: "destructive",
       });
-    else {
-      toast({ title: "Função excluída" });
-      hr.reload();
+      return;
     }
+    toast({ title: `Função "${deleteFunctionTarget.fn.name}" excluída` });
+    setDeleteFunctionTarget(null);
+    reloadAll();
   };
 
   const saveOvertimeRule = async (
     sectorId: string,
     patch: { allows_overtime?: boolean; pay_mode?: "money" | "bank"; rate_pct?: number },
   ) => {
-    if (!company) return;
+    if (!company || busySectorId) return;
     const current = hr.overtimeRules[sectorId] || {
       allows_overtime: true,
       pay_mode: "money" as const,
       rate_pct: 50,
     };
     const next = { ...current, ...patch };
+    setBusySectorId(sectorId);
     const { error } = await supabase.from("company_overtime_rules").upsert(
       {
         company_id: company.id,
@@ -317,6 +721,7 @@ export default function HrPayrollSettings() {
       },
       { onConflict: "company_id,sector_id" },
     );
+    setBusySectorId(null);
     if (error)
       toast({
         title: "Não foi possível salvar a regra",
@@ -327,7 +732,7 @@ export default function HrPayrollSettings() {
   };
 
   const savePayrollSettings = async () => {
-    if (!company) return;
+    if (!company || savingSettings) return;
     setSavingSettings(true);
     const { error } = await supabase.from("company_payroll_settings").upsert(
       {
@@ -355,7 +760,8 @@ export default function HrPayrollSettings() {
   };
 
   const addItemType = async (preset?: (typeof ITEM_PRESETS)[number]) => {
-    if (!company) return;
+    if (!company || addingItemKey) return;
+    const key = preset ? preset.name : "new";
     const item = preset || {
       name: newItem.name.trim(),
       kind: newItem.kind,
@@ -371,6 +777,7 @@ export default function HrPayrollSettings() {
       });
       return;
     }
+    setAddingItemKey(key);
     const { error } = await supabase.from("company_payroll_item_types").insert({
       company_id: company.id,
       name: item.name,
@@ -380,6 +787,7 @@ export default function HrPayrollSettings() {
       applies_to: item.applies_to,
       active: true,
     });
+    setAddingItemKey(null);
     if (error)
       toast({
         title: "Não foi possível criar",
@@ -393,22 +801,35 @@ export default function HrPayrollSettings() {
     }
   };
 
-  const deleteItemType = async (id: string) => {
-    const { error } = await supabase.from("company_payroll_item_types").delete().eq("id", id);
+  const confirmDeleteItemType = async () => {
+    if (!deleteItemTarget || deletingItem) return;
+    setDeletingItem(true);
+    const { error } = await supabase
+      .from("company_payroll_item_types")
+      .delete()
+      .eq("id", deleteItemTarget.id);
+    setDeletingItem(false);
     if (error)
       toast({
         title: "Não foi possível excluir",
         description: error.message,
         variant: "destructive",
       });
-    else hr.reload();
+    else {
+      toast({ title: `"${deleteItemTarget.name}" excluído` });
+      setDeleteItemTarget(null);
+      hr.reload();
+    }
   };
 
   const toggleItemType = async (id: string, active: boolean) => {
+    if (togglingItemId) return;
+    setTogglingItemId(id);
     const { error } = await supabase
       .from("company_payroll_item_types")
       .update({ active })
       .eq("id", id);
+    setTogglingItemId(null);
     if (error)
       toast({
         title: "Não foi possível atualizar",
@@ -453,7 +874,7 @@ export default function HrPayrollSettings() {
   };
 
   const syncReserves = async () => {
-    if (!company) return;
+    if (!company || syncing) return;
     setSyncing(true);
     const { data, error } = await supabase.rpc("hr_sync_salary_reserves", {
       p_company_id: company.id,
@@ -518,6 +939,13 @@ export default function HrPayrollSettings() {
   const positionsOfGroup = (groupId: string) => hr.positions.filter((p) => p.group_id === groupId);
   const functionsOfPosition = (positionId: string) =>
     hr.functions.filter((f) => f.position_id === positionId);
+  const toggleExpanded = (employeeId: string) =>
+    setExpandedEmployees((prev) => {
+      const next = new Set(prev);
+      if (next.has(employeeId)) next.delete(employeeId);
+      else next.add(employeeId);
+      return next;
+    });
 
   return (
     <BusinessLayout
@@ -544,6 +972,15 @@ export default function HrPayrollSettings() {
             </CardContent>
           </Card>
         )}
+        {hr.salaryReady && !hr.additionalsReady && (
+          <Card className="border-amber-500/50">
+            <CardContent className="p-4 text-sm text-amber-700">
+              A migration 2276 ainda não foi aplicada no banco — os adicionais nomeados e a
+              matrícula ficam indisponíveis até aplicá-la no SQL Editor do Supabase. Por enquanto a
+              conta mostra só a base da categoria.
+            </CardContent>
+          </Card>
+        )}
 
         {/* 1) Salários da cadeia */}
         <Card>
@@ -553,10 +990,11 @@ export default function HrPayrollSettings() {
               Salários da cadeia
             </CardTitle>
             <CardDescription>
-              Piso (base) e adicional de cada nível. A base do funcionário é o piso do nível mais
-              específico que tiver valor (função, senão cargo, senão categoria) + os adicionais dos
-              3 níveis. Ex.: categoria R$ 1.621 + cargo R$ 200 + função R$ 127 = R$ 1.948. Setores,
-              categorias e cargos são criados em Estrutura organizacional.
+              A categoria tem o salário base; cargo e função só complementam com adicionais
+              nomeados. Bruto = base da categoria + adicionais da categoria, do cargo, da função e
+              individuais do funcionário. Ex.: categoria R$ 1.800 + cargo R$ 200 + função R$ 500 =
+              R$ 2.500. Setores, categorias e cargos são criados em Estrutura organizacional;
+              função criada aqui aparece lá, e vice-versa.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-6">
@@ -576,84 +1014,65 @@ export default function HrPayrollSettings() {
                     <div className="flex flex-col sm:flex-row sm:items-end gap-3">
                       <div className="flex-1">
                         <p className="font-medium">Categoria: {group.name}</p>
+                        <p className="text-xs text-muted-foreground">
+                          Todos desta categoria partem desta base.
+                        </p>
                       </div>
-                      <div className="grid grid-cols-2 gap-2 w-full sm:w-auto">
+                      <div className="w-full sm:w-44">
                         <MoneyField
-                          label="Piso da categoria (R$)"
+                          label="Base da categoria (R$)"
                           value={group.base_salary}
                           disabled={!canManage}
-                          onSave={(v) => saveLevelSalary("group", group.id, "base_salary", v)}
-                        />
-                        <MoneyField
-                          label="Adicional da categoria (R$)"
-                          value={group.salary_additional}
-                          disabled={!canManage}
-                          onSave={(v) => saveLevelSalary("group", group.id, "salary_additional", v)}
+                          onSave={(v) => saveCategoryBase(group.id, v)}
                         />
                       </div>
                     </div>
+                    <AdditionalsEditor
+                      companyId={company.id}
+                      scope="group"
+                      scopeId={group.id}
+                      additionals={hr.additionals}
+                      canManage={canManage && hr.additionalsReady}
+                      onChanged={hr.reload}
+                    />
                     {positionsOfGroup(group.id).map((position: HrPosition) => (
                       <div key={position.id} className="rounded-md bg-muted/30 p-3 space-y-3">
-                        <div className="flex flex-col sm:flex-row sm:items-end gap-3">
-                          <div className="flex-1">
-                            <p className="text-sm font-medium">Cargo: {position.name}</p>
-                          </div>
-                          <div className="grid grid-cols-2 gap-2 w-full sm:w-auto">
-                            <MoneyField
-                              label="Piso do cargo (R$)"
-                              value={position.base_salary}
-                              disabled={!canManage}
-                              onSave={(v) =>
-                                saveLevelSalary("position", position.id, "base_salary", v)
-                              }
-                            />
-                            <MoneyField
-                              label="Adicional do cargo (R$)"
-                              value={position.salary_additional}
-                              disabled={!canManage}
-                              onSave={(v) =>
-                                saveLevelSalary("position", position.id, "salary_additional", v)
-                              }
-                            />
-                          </div>
-                        </div>
+                        <p className="text-sm font-medium">Cargo: {position.name}</p>
+                        <AdditionalsEditor
+                          companyId={company.id}
+                          scope="position"
+                          scopeId={position.id}
+                          additionals={hr.additionals}
+                          canManage={canManage && hr.additionalsReady}
+                          onChanged={hr.reload}
+                        />
                         {functionsOfPosition(position.id).map((fn: HrFunction) => (
-                          <div
-                            key={fn.id}
-                            className="rounded-md border bg-background p-3 flex flex-col sm:flex-row sm:items-end gap-3"
-                          >
-                            <div className="flex-1">
+                          <div key={fn.id} className="rounded-md border bg-background p-3 space-y-3">
+                            <div className="flex items-center justify-between gap-2">
                               <p className="text-sm">
                                 Função: <span className="font-medium">{fn.name}</span>
                               </p>
+                              {canManage && (
+                                <Button
+                                  size="icon"
+                                  variant="ghost"
+                                  className="text-destructive shrink-0"
+                                  disabled={deletingFunction}
+                                  onClick={() => askDeleteFunction(fn)}
+                                  aria-label={`Excluir função ${fn.name}`}
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </Button>
+                              )}
                             </div>
-                            <div className="grid grid-cols-2 gap-2">
-                              <MoneyField
-                                label="Piso da função (R$)"
-                                value={fn.base_salary}
-                                disabled={!canManage}
-                                onSave={(v) => saveLevelSalary("function", fn.id, "base_salary", v)}
-                              />
-                              <MoneyField
-                                label="Adicional da função (R$)"
-                                value={fn.salary_additional}
-                                disabled={!canManage}
-                                onSave={(v) =>
-                                  saveLevelSalary("function", fn.id, "salary_additional", v)
-                                }
-                              />
-                            </div>
-                            {canManage && (
-                              <Button
-                                size="icon"
-                                variant="ghost"
-                                className="text-destructive"
-                                onClick={() => deleteFunction(fn)}
-                                aria-label={`Excluir ${fn.name}`}
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </Button>
-                            )}
+                            <AdditionalsEditor
+                              companyId={company.id}
+                              scope="function"
+                              scopeId={fn.id}
+                              additionals={hr.additionals}
+                              canManage={canManage && hr.additionalsReady}
+                              onChanged={hr.reload}
+                            />
                           </div>
                         ))}
                         {canManage && (
@@ -667,15 +1086,18 @@ export default function HrPayrollSettings() {
                                 }))
                               }
                               placeholder="Nova função (ex.: Cozinheiro de massas)"
-                              onKeyDown={(e) => e.key === "Enter" && addFunction(position.id)}
+                              onKeyDown={(e) => e.key === "Enter" && void addFunction(position.id)}
                             />
                             <Button
                               variant="outline"
-                              onClick={() => addFunction(position.id)}
-                              disabled={!(newFunctionName[position.id] || "").trim()}
+                              onClick={() => void addFunction(position.id)}
+                              disabled={
+                                addingFunctionId !== null ||
+                                !(newFunctionName[position.id] || "").trim()
+                              }
                             >
                               <Plus className="w-4 h-4 mr-2" />
-                              Função
+                              {addingFunctionId === position.id ? "Criando..." : "Função"}
                             </Button>
                           </div>
                         )}
@@ -697,7 +1119,7 @@ export default function HrPayrollSettings() {
             </CardTitle>
             <CardDescription>
               Defina por setor se pode fazer hora extra e se ela é paga em dinheiro ou vai para
-              banco de horas. O valor da hora extra é base ÷ jornada mensal × (1 + adicional).
+              banco de horas. O valor da hora extra é bruto ÷ jornada mensal × (1 + adicional).
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -710,6 +1132,7 @@ export default function HrPayrollSettings() {
                 pay_mode: "money" as const,
                 rate_pct: 50,
               };
+              const busy = busySectorId === sector.id;
               return (
                 <div
                   key={sector.id}
@@ -727,16 +1150,18 @@ export default function HrPayrollSettings() {
                     <div className="flex items-center gap-2">
                       <Switch
                         checked={rule.allows_overtime}
-                        disabled={!canManage}
-                        onCheckedChange={(v) => saveOvertimeRule(sector.id, { allows_overtime: v })}
+                        disabled={!canManage || busySectorId !== null}
+                        onCheckedChange={(v) =>
+                          void saveOvertimeRule(sector.id, { allows_overtime: v })
+                        }
                       />
                       <Label className="text-sm">Permite</Label>
                     </div>
                     <Select
                       value={rule.pay_mode}
-                      disabled={!canManage || !rule.allows_overtime}
+                      disabled={!canManage || !rule.allows_overtime || busySectorId !== null}
                       onValueChange={(v) =>
-                        saveOvertimeRule(sector.id, { pay_mode: v as "money" | "bank" })
+                        void saveOvertimeRule(sector.id, { pay_mode: v as "money" | "bank" })
                       }
                     >
                       <SelectTrigger className="w-[170px]">
@@ -753,15 +1178,20 @@ export default function HrPayrollSettings() {
                         min="0"
                         max="300"
                         step="1"
-                        className="w-20 h-8"
-                        value={String(rule.rate_pct)}
-                        disabled={!canManage || !rule.allows_overtime}
-                        onChange={(e) =>
-                          saveOvertimeRule(sector.id, { rate_pct: Number(e.target.value || 0) })
-                        }
+                        className="w-20 h-9"
+                        defaultValue={String(rule.rate_pct)}
+                        key={`${sector.id}-${rule.rate_pct}`}
+                        disabled={!canManage || !rule.allows_overtime || busy}
+                        onBlur={(e) => {
+                          const rate = Number(e.target.value || 0);
+                          if (rate !== rule.rate_pct)
+                            void saveOvertimeRule(sector.id, { rate_pct: rate });
+                        }}
+                        aria-label={`Percentual de hora extra de ${sector.name}`}
                       />
                       <span className="text-sm text-muted-foreground">% adicional</span>
                     </div>
+                    {busy && <span className="text-xs text-muted-foreground">Salvando...</span>}
                   </div>
                 </div>
               );
@@ -860,7 +1290,7 @@ export default function HrPayrollSettings() {
               </div>
             </div>
             {canManage && (
-              <Button onClick={savePayrollSettings} disabled={savingSettings}>
+              <Button onClick={() => void savePayrollSettings()} disabled={savingSettings}>
                 {savingSettings ? "Salvando..." : "Salvar pagamento"}
               </Button>
             )}
@@ -875,9 +1305,9 @@ export default function HrPayrollSettings() {
               Deduções e benefícios
             </CardTitle>
             <CardDescription>
-              Tipos que a empresa aplica na folha. Percentual incide sobre o salário base ou o
-              bruto; valor fixo é em reais. O cálculo automático do INSS na folha fica para o passo
-              da folha de pagamento — aqui ficam os tipos configurados.
+              Tipos que a empresa aplica na folha. Percentual incide sobre a base ou o bruto;
+              valor fixo é em reais. O cálculo automático do INSS na folha fica para o passo da
+              folha de pagamento — aqui ficam os tipos configurados.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -887,11 +1317,11 @@ export default function HrPayrollSettings() {
                   key={preset.name}
                   variant="outline"
                   size="sm"
-                  disabled={!canManage}
-                  onClick={() => addItemType(preset)}
+                  disabled={!canManage || addingItemKey !== null}
+                  onClick={() => void addItemType(preset)}
                 >
                   <Plus className="w-4 h-4 mr-1" />
-                  {preset.name}
+                  {addingItemKey === preset.name ? "Criando..." : preset.name}
                 </Button>
               ))}
             </div>
@@ -914,7 +1344,7 @@ export default function HrPayrollSettings() {
                     <div className="flex items-center gap-2">
                       <Label className="text-sm text-muted-foreground">
                         {item.calc === "percent"
-                          ? `% sobre ${item.applies_to === "base" ? "o base" : "o bruto"}`
+                          ? `% sobre ${item.applies_to === "base" ? "a base" : "o bruto"}`
                           : "R$ fixo"}
                       </Label>
                       <Input
@@ -944,15 +1374,15 @@ export default function HrPayrollSettings() {
                   ) : (
                     <span className="text-sm text-muted-foreground">
                       {item.calc === "percent"
-                        ? `${item.value}% sobre ${item.applies_to === "base" ? "o base" : "o bruto"}`
+                        ? `${item.value}% sobre ${item.applies_to === "base" ? "a base" : "o bruto"}`
                         : `${formatBRL(item.value)} fixo`}
                     </span>
                   )}
                   <div className="flex items-center gap-2">
                     <Switch
                       checked={item.active}
-                      disabled={!canManage}
-                      onCheckedChange={(v) => toggleItemType(item.id, v)}
+                      disabled={!canManage || togglingItemId !== null}
+                      onCheckedChange={(v) => void toggleItemType(item.id, v)}
                     />
                     <Label className="text-sm">Ativo</Label>
                   </div>
@@ -961,7 +1391,8 @@ export default function HrPayrollSettings() {
                       size="icon"
                       variant="ghost"
                       className="text-destructive"
-                      onClick={() => deleteItemType(item.id)}
+                      disabled={deletingItem}
+                      onClick={() => setDeleteItemTarget({ id: item.id, name: item.name })}
                       aria-label={`Excluir ${item.name}`}
                     >
                       <Trash2 className="w-4 h-4" />
@@ -1025,16 +1456,233 @@ export default function HrPayrollSettings() {
                     placeholder="0"
                   />
                 </div>
-                <Button onClick={() => addItemType()}>
+                <Button
+                  onClick={() => void addItemType()}
+                  disabled={addingItemKey !== null || !newItem.name.trim()}
+                >
                   <Plus className="w-4 h-4 mr-2" />
-                  Criar
+                  {addingItemKey === "new" ? "Criando..." : "Criar"}
                 </Button>
               </div>
             )}
           </CardContent>
         </Card>
 
-        {/* 5) Reservas de salário na carteira */}
+        {/* 5) Funcionários e salários */}
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Users className="w-5 h-5" />
+              Funcionários e salários
+            </CardTitle>
+            <CardDescription>
+              Bruto e líquido estimado de cada fixo ativo, com a conta aberta. O líquido é uma
+              estimativa com os descontos e benefícios configurados acima — o INSS progressivo de
+              verdade entra na folha processada. Autônomos não entram na reserva de salário.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {fixedRows.length === 0 && (
+              <p className="text-sm text-muted-foreground">Nenhum colaborador fixo ativo.</p>
+            )}
+            {fixedRows.map(({ employee, group, position, fn, breakdown, itemLines, netEstimate, noReserveReason }) => {
+              const expanded = expandedEmployees.has(employee.id);
+              const registration = formatRegistration(employee.registration_number);
+              const chain = [group?.name, position?.name, fn?.name].filter(Boolean).join(" › ");
+              const hasGross = breakdown.gross !== null && breakdown.gross > 0;
+              return (
+                <div key={employee.id} className="rounded-lg border p-3 space-y-2">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Avatar className="w-11 h-11 shrink-0">
+                      {employee.avatar_url && (
+                        <AvatarImage src={employee.avatar_url} alt={employee.name} />
+                      )}
+                      <AvatarFallback>{initials(employee.name)}</AvatarFallback>
+                    </Avatar>
+                    <div className="flex-1 min-w-[160px]">
+                      <p className="font-medium">
+                        {employee.name}
+                        {registration && (
+                          <span className="text-muted-foreground font-normal">
+                            {" "}
+                            · matrícula {registration}
+                          </span>
+                        )}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {chain || "Sem categoria, cargo ou função vinculados"}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      {hasGross ? (
+                        <>
+                          <p className="font-bold">Bruto {formatBRL(breakdown.gross)}</p>
+                          <p className="text-sm text-muted-foreground">
+                            Líquido {formatBRL(netEstimate)}{" "}
+                            <Badge variant="outline" className="ml-1">
+                              estimativa
+                            </Badge>
+                          </p>
+                        </>
+                      ) : (
+                        <Badge variant="outline" className="text-amber-700 border-amber-500/50">
+                          sem reserva
+                        </Badge>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => toggleExpanded(employee.id)}
+                        aria-expanded={expanded}
+                      >
+                        {expanded ? (
+                          <ChevronUp className="w-4 h-4 mr-1" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4 mr-1" />
+                        )}
+                        Conta
+                      </Button>
+                      <Button size="sm" variant="ghost" asChild>
+                        <Link to={`/${company.slug}/admin/colaboradores`}>Ver colaborador</Link>
+                      </Button>
+                    </div>
+                  </div>
+                  {!hasGross && (
+                    <p className="text-sm text-amber-700">
+                      sem reserva — {noReserveReason}. Defina a base da categoria ou um valor
+                      próprio no cadastro do colaborador
+                      {breakdown.additionalsTotal > 0 &&
+                        ` (há ${formatBRL(breakdown.additionalsTotal)} em adicionais, mas adicional sem base não entra sozinho)`}
+                      .
+                    </p>
+                  )}
+                  {expanded && (
+                    <div className="border-t pt-3 space-y-3 text-sm">
+                      {breakdown.base !== null ? (
+                        <div className="space-y-1">
+                          <div className="flex justify-between gap-2">
+                            <span>
+                              {breakdown.baseSource === "override"
+                                ? "Base própria do funcionário (substitui a base da categoria)"
+                                : `Base da categoria${group ? ` "${group.name}"` : ""}`}
+                            </span>
+                            <span className="font-medium">{formatBRL(breakdown.base)}</span>
+                          </div>
+                          {breakdown.additionals.map((additional) => (
+                            <div key={additional.id} className="flex justify-between gap-2">
+                              <span className="text-muted-foreground">
+                                + {additional.name}{" "}
+                                <span className="text-xs">
+                                  ({ADDITIONAL_SCOPE_LABEL[additional.scope]})
+                                </span>
+                              </span>
+                              <span>{formatBRL(additional.value)}</span>
+                            </div>
+                          ))}
+                          {breakdown.additionals.length === 0 && (
+                            <p className="text-muted-foreground">Sem adicionais.</p>
+                          )}
+                          <div className="flex justify-between gap-2 border-t pt-1 font-medium">
+                            <span>Salário bruto (entra na reserva)</span>
+                            <span>{formatBRL(breakdown.gross)}</span>
+                          </div>
+                          {itemLines.map(({ item, amount }) => (
+                            <div key={item.id} className="flex justify-between gap-2">
+                              <span className="text-muted-foreground">
+                                {item.kind === "benefit" ? "+" : "−"} {item.name}
+                                {item.calc === "percent" &&
+                                  ` (${item.value}% sobre ${item.applies_to === "base" ? "a base" : "o bruto"})`}
+                              </span>
+                              <span>{formatBRL(amount)}</span>
+                            </div>
+                          ))}
+                          <div className="flex justify-between gap-2 border-t pt-1 font-medium">
+                            <span>
+                              Líquido estimado{" "}
+                              <Badge variant="outline" className="ml-1">
+                                estimativa
+                              </Badge>
+                            </span>
+                            <span>{formatBRL(netEstimate)}</span>
+                          </div>
+                          <p className="text-xs text-muted-foreground">
+                            Estimativa com os tipos configurados; INSS progressivo e demais regras
+                            da folha entram na folha processada.
+                          </p>
+                        </div>
+                      ) : (
+                        <p className="text-muted-foreground">
+                          Sem base configurada, a conta não fecha. Adicionais que valeriam para
+                          ele:{" "}
+                          {breakdown.additionals.length > 0
+                            ? breakdown.additionals
+                                .map((a) => `${a.name} ${formatBRL(a.value)}`)
+                                .join(", ")
+                            : "nenhum"}
+                          .
+                        </p>
+                      )}
+                      <AdditionalsEditor
+                        companyId={company.id}
+                        scope="employee"
+                        scopeId={employee.id}
+                        additionals={hr.additionals}
+                        canManage={canManage && hr.additionalsReady}
+                        onChanged={hr.reload}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            {autonomousRows.length > 0 && (
+              <div className="space-y-2 pt-2">
+                <p className="text-sm font-medium">
+                  Autônomos <span className="text-muted-foreground font-normal">(não entram na reserva de salário)</span>
+                </p>
+                {autonomousRows.map(({ employee, group, position, fn }) => {
+                  const registration = formatRegistration(employee.registration_number);
+                  const chain = [group?.name, position?.name, fn?.name].filter(Boolean).join(" › ");
+                  return (
+                    <div
+                      key={employee.id}
+                      className="rounded-lg border p-3 flex flex-wrap items-center gap-3"
+                    >
+                      <Avatar className="w-10 h-10 shrink-0">
+                        {employee.avatar_url && (
+                          <AvatarImage src={employee.avatar_url} alt={employee.name} />
+                        )}
+                        <AvatarFallback>{initials(employee.name)}</AvatarFallback>
+                      </Avatar>
+                      <div className="flex-1 min-w-[160px]">
+                        <p className="font-medium">
+                          {employee.name}
+                          {registration && (
+                            <span className="text-muted-foreground font-normal">
+                              {" "}
+                              · matrícula {registration}
+                            </span>
+                          )}
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          {chain || "Sem categoria, cargo ou função vinculados"}
+                        </p>
+                      </div>
+                      <Badge variant="secondary">Autônomo</Badge>
+                      <Button size="sm" variant="ghost" asChild>
+                        <Link to={`/${company.slug}/admin/colaboradores`}>Ver colaborador</Link>
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* 6) Reservas de salário na carteira */}
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
@@ -1042,8 +1690,9 @@ export default function HrPayrollSettings() {
               Reservas de salário na carteira
             </CardTitle>
             <CardDescription>
-              Os salários dos fixos viram reserva na carteira da empresa (categoria “reservado”),
-              travando o valor para saque. Sincronize quando mudar salários ou o quadro de fixos.
+              O bruto de cada fixo ativo (base + adicionais) vira reserva na carteira da empresa
+              (categoria “reservado”), travando o valor para saque. Sincronize quando mudar
+              salários ou o quadro de fixos.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
@@ -1052,6 +1701,18 @@ export default function HrPayrollSettings() {
               <span className="font-bold">{formatBRL(monthlyTotal.total)}</span>{" "}
               <span className="text-muted-foreground">({monthlyTotal.count} colaborador(es))</span>
             </p>
+            {fixedRows.some((row) => row.noReserveReason) && (
+              <p className="text-sm text-amber-700">
+                {fixedRows.filter((row) => row.noReserveReason).length} fixo(s) sem reserva — veja o
+                motivo na lista de funcionários acima.
+              </p>
+            )}
+            <p className="text-xs text-muted-foreground">
+              A reserva é o salário bruto: descontos e benefícios (INSS, Vale Transporte, Vale
+              Alimentação) não mudam o valor reservado — eles aparecem no líquido estimado da lista
+              acima. E adicional de categoria, cargo ou função sem nenhum colaborador vinculado não
+              entra: só conta quem está vinculado a ele.
+            </p>
             {syncResult && (
               <p className="text-sm text-muted-foreground">
                 Última sincronização: {syncResult.employees_synced} salário(s), total reservado{" "}
@@ -1059,13 +1720,85 @@ export default function HrPayrollSettings() {
               </p>
             )}
             {canManage && (
-              <Button onClick={syncReserves} disabled={syncing}>
+              <Button onClick={() => void syncReserves()} disabled={syncing}>
                 {syncing ? "Sincronizando..." : "Sincronizar reservas na carteira"}
               </Button>
             )}
           </CardContent>
         </Card>
       </div>
+
+      <AlertDialog
+        open={deleteFunctionTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !deletingFunction) setDeleteFunctionTarget(null);
+        }}
+      >
+        <AlertDialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-lg">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {deleteFunctionTarget?.blockedReason
+                ? "Não dá para excluir esta função ainda"
+                : `Excluir a função "${deleteFunctionTarget?.fn.name}"?`}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {deleteFunctionTarget?.blockedReason ??
+                "Essa exclusão não pode ser desfeita. Os adicionais nomeados desta função são apagados junto; nenhum colaborador está vinculado, então nada mais é afetado."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            {deleteFunctionTarget?.blockedReason ? (
+              <AlertDialogAction onClick={() => setDeleteFunctionTarget(null)}>
+                Entendi
+              </AlertDialogAction>
+            ) : (
+              <>
+                <AlertDialogCancel disabled={deletingFunction}>Cancelar</AlertDialogCancel>
+                <AlertDialogAction
+                  disabled={deletingFunction}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    void confirmDeleteFunction();
+                  }}
+                  className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                >
+                  {deletingFunction ? "Excluindo..." : "Excluir"}
+                </AlertDialogAction>
+              </>
+            )}
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={deleteItemTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !deletingItem) setDeleteItemTarget(null);
+        }}
+      >
+        <AlertDialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-lg">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Excluir "{deleteItemTarget?.name}"?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Esse tipo de desconto/benefício sai da estimativa de líquido de todos os
+              colaboradores. Essa exclusão não pode ser desfeita.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deletingItem}>Cancelar</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={deletingItem}
+              onClick={(e) => {
+                e.preventDefault();
+                void confirmDeleteItemType();
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {deletingItem ? "Excluindo..." : "Excluir"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </BusinessLayout>
   );
 }

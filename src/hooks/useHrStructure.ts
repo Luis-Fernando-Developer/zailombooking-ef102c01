@@ -1,11 +1,18 @@
 // Estrutura de RH da empresa (cadeia setor → categoria → cargo → função)
-// + regras de hora extra, configuração de pagamento e tipos de
-// dedução/benefício (migration 2269). Reaproveita as tabelas da estrutura
-// organizacional (2261): company_sectors, company_groups (categoria) e
-// company_group_positions (cargo); a função é o 4º nível novo.
+// + adicionais nomeados, regras de hora extra, configuração de
+// pagamento e tipos de dedução/benefício (migrations 2269/2276).
+// Reaproveita as tabelas da estrutura organizacional (2261):
+// company_sectors, company_groups (categoria, dona da base salarial) e
+// company_group_positions (cargo); a função é o 4º nível. Cargo e
+// função não têm piso: só adicionais nomeados (hr_salary_additionals).
 import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
-import { DEFAULT_MONTHLY_HOURS, DEFAULT_OVERTIME_RULE, type HrOvertimeRule } from "@/lib/hrSalary";
+import {
+  DEFAULT_MONTHLY_HOURS,
+  DEFAULT_OVERTIME_RULE,
+  type HrOvertimeRule,
+  type HrSalaryAdditional,
+} from "@/lib/hrSalary";
 
 export interface HrSector {
   id: string;
@@ -15,23 +22,19 @@ export interface HrGroup {
   id: string;
   sector_id: string;
   name: string;
+  /** Base salarial da categoria — a única base da cadeia (2276). */
   base_salary: number | null;
-  salary_additional: number | null;
 }
 export interface HrPosition {
   id: string;
   group_id: string;
   name: string;
-  base_salary: number | null;
-  salary_additional: number | null;
 }
 export interface HrFunction {
   id: string;
   position_id: string;
   name: string;
   description: string | null;
-  base_salary: number | null;
-  salary_additional: number | null;
 }
 export interface HrPayrollSettings {
   id?: string;
@@ -56,11 +59,15 @@ export interface HrStructure {
   groups: HrGroup[];
   positions: HrPosition[];
   functions: HrFunction[];
+  /** Adicionais nomeados (categoria/cargo/função/funcionário). */
+  additionals: HrSalaryAdditional[];
   overtimeRules: Record<string, HrOvertimeRule>;
   payrollSettings: HrPayrollSettings;
   itemTypes: HrPayrollItemType[];
-  /** false quando a migration 2269 ainda não foi aplicada (sem colunas de salário). */
+  /** false quando a migration 2269 ainda não foi aplicada (sem base da categoria). */
   salaryReady: boolean;
+  /** false quando a migration 2276 ainda não foi aplicada (sem adicionais nomeados). */
+  additionalsReady: boolean;
   loading: boolean;
   reload: () => Promise<void>;
 }
@@ -68,7 +75,7 @@ export interface HrStructure {
 async function selectGroups(companyId: string) {
   const full = await supabase
     .from("company_groups")
-    .select("id,sector_id,name,base_salary,salary_additional")
+    .select("id,sector_id,name,base_salary")
     .eq("company_id", companyId)
     .order("position")
     .order("name");
@@ -81,29 +88,19 @@ async function selectGroups(companyId: string) {
     .order("position")
     .order("name");
   return {
-    data: (lite.data || []).map((g) => ({ ...g, base_salary: null, salary_additional: 0 })),
+    data: (lite.data || []).map((g) => ({ ...g, base_salary: null })),
     salaryReady: false,
   };
 }
 
 async function selectPositions(companyId: string) {
-  const full = await supabase
-    .from("company_group_positions")
-    .select("id,group_id,name,base_salary,salary_additional")
-    .eq("company_id", companyId)
-    .order("position")
-    .order("name");
-  if (!full.error) return { data: full.data, salaryReady: true };
-  const lite = await supabase
+  const res = await supabase
     .from("company_group_positions")
     .select("id,group_id,name")
     .eq("company_id", companyId)
     .order("position")
     .order("name");
-  return {
-    data: (lite.data || []).map((p) => ({ ...p, base_salary: null, salary_additional: 0 })),
-    salaryReady: false,
-  };
+  return { data: res.data || [] };
 }
 
 export function useHrStructure(companyId: string | null): HrStructure {
@@ -111,6 +108,8 @@ export function useHrStructure(companyId: string | null): HrStructure {
   const [groups, setGroups] = useState<HrGroup[]>([]);
   const [positions, setPositions] = useState<HrPosition[]>([]);
   const [functions, setFunctions] = useState<HrFunction[]>([]);
+  const [additionals, setAdditionals] = useState<HrSalaryAdditional[]>([]);
+  const [additionalsReady, setAdditionalsReady] = useState(false);
   const [overtimeRules, setOvertimeRules] = useState<Record<string, HrOvertimeRule>>({});
   const [payrollSettings, setPayrollSettings] = useState<HrPayrollSettings>({
     pay_mode: "single",
@@ -130,7 +129,7 @@ export function useHrStructure(companyId: string | null): HrStructure {
     }
     setLoading(true);
     try {
-      const [sectorRes, groupRes, positionRes, functionRes, overtimeRes, settingsRes, itemsRes] =
+      const [sectorRes, groupRes, positionRes, functionRes, additionalsRes, overtimeRes, settingsRes, itemsRes] =
         await Promise.all([
           supabase
             .from("company_sectors")
@@ -142,7 +141,13 @@ export function useHrStructure(companyId: string | null): HrStructure {
           selectPositions(companyId),
           supabase
             .from("company_group_position_functions")
-            .select("id,position_id,name,description,base_salary,salary_additional")
+            .select("id,position_id,name,description")
+            .eq("company_id", companyId)
+            .order("position")
+            .order("name"),
+          supabase
+            .from("hr_salary_additionals")
+            .select("id,scope,scope_id,name,value,active,position")
             .eq("company_id", companyId)
             .order("position")
             .order("name"),
@@ -166,7 +171,18 @@ export function useHrStructure(companyId: string | null): HrStructure {
       // A tabela de funções só existe depois da migration 2269 aplicada.
       // Sem ela, o restante da estrutura continua carregando.
       if (!functionRes.error) setFunctions((functionRes.data || []) as HrFunction[]);
-      setSalaryReady(Boolean(groupRes.salaryReady && positionRes.salaryReady));
+      // Adicionais nomeados só existem depois da migration 2276; sem
+      // ela, a tela avisa e a conta fica só com a base da categoria.
+      setAdditionalsReady(!additionalsRes.error);
+      setAdditionals(
+        additionalsRes.error
+          ? []
+          : ((additionalsRes.data || []) as HrSalaryAdditional[]).map((a) => ({
+              ...a,
+              value: Number(a.value ?? 0),
+            })),
+      );
+      setSalaryReady(Boolean(groupRes.salaryReady));
       setSectors((sectorRes.data || []) as HrSector[]);
       setGroups((groupRes.data || []) as HrGroup[]);
       setPositions((positionRes.data || []) as HrPosition[]);
@@ -206,10 +222,12 @@ export function useHrStructure(companyId: string | null): HrStructure {
     groups,
     positions,
     functions,
+    additionals,
     overtimeRules,
     payrollSettings,
     itemTypes,
     salaryReady,
+    additionalsReady,
     loading,
     reload: load,
   };

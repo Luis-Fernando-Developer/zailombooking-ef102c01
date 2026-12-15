@@ -4,7 +4,7 @@ import { BusinessLayout } from "@/components/business/BusinessLayout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Edit, Trash2, Mail, Phone, UserCheck, UserX, Send } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
@@ -13,7 +13,7 @@ import { AddEmployeeDialog } from "@/components/business/AddEmployeeDialog";
 import { EditEmployeeDialog } from "@/components/business/EditEmployeeDialog";
 import { SelfEditEmployeeDialog } from "@/components/business/SelfEditEmployeeDialog";
 import { useHrStructure } from "@/hooks/useHrStructure";
-import { effectiveBaseSalary, formatBRL } from "@/lib/hrSalary";
+import { additionalsForEmployee, formatBRL, formatRegistration, grossSalary } from "@/lib/hrSalary";
 
 interface Employee {
   id: string; name: string; email: string | null; phone?: string | null; role: string | null; is_active: boolean | null; created_at: string; invite_accepted?: boolean | null; employee_type?: string; avatar_url?: string;
@@ -21,6 +21,7 @@ interface Employee {
   org_position_id?: string | null;
   org_function_id?: string | null;
   base_salary_override?: number | null; overtime_hour_value_override?: number | null;
+  registration_number?: number | null;
 }
 interface Company { id: string; name: string; slug: string; }
 interface CurrentEmployee { id: string; role: string; company: Company; }
@@ -40,7 +41,7 @@ export default function BusinessEmployees() {
   const { toast } = useToast();
   const hr = useHrStructure(company?.id ?? null);
 
-  /** Cadeia (setor › categoria › cargo › função) e base efetiva do colaborador. */
+  /** Cadeia (setor › categoria › cargo › função) e bruto do colaborador. */
   const hrInfo = (employee: Employee) => {
     const group = hr.groups.find((g) => g.id === employee.org_group_id);
     const position = hr.positions.find((p) => p.id === employee.org_position_id);
@@ -49,16 +50,17 @@ export default function BusinessEmployees() {
     const chain = [sector?.name, group?.name, position?.name, fn?.name]
       .filter(Boolean)
       .join(" › ");
-    const base =
+    const gross =
       employee.employee_type === "fixo"
-        ? effectiveBaseSalary(
-            { group: group ?? null, position: position ?? null, function: fn ?? null },
-            employee.base_salary_override,
-          )
+        ? grossSalary({
+            categoryBase: group?.base_salary,
+            baseSalaryOverride: employee.base_salary_override,
+            additionals: additionalsForEmployee(hr.additionals, employee),
+          })
         : null;
     return {
       chain,
-      base,
+      gross,
       hasOverride:
         employee.base_salary_override !== null &&
         employee.base_salary_override !== undefined,
@@ -181,9 +183,9 @@ export default function BusinessEmployees() {
           {employees.map((employee) => (
             <Card key={employee.id}>
               <CardHeader><div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-4"><Avatar className="w-12 h-12"><AvatarFallback>{getInitials(employee.name)}</AvatarFallback></Avatar><div>
+                <div className="flex items-center gap-4"><Avatar className="w-12 h-12">{employee.avatar_url && <AvatarImage src={employee.avatar_url} alt={employee.name} />}<AvatarFallback>{getInitials(employee.name)}</AvatarFallback></Avatar><div>
                   <CardTitle className="flex items-center gap-2">{employee.name}{employee.is_active ? <UserCheck className="w-4 h-4 text-green-500" /> : <UserX className="w-4 h-4 text-red-500" />}</CardTitle>
-                  <div className="flex items-center gap-2 mt-1 flex-wrap">{getRoleBadge(employee.role || 'employee')}{employee.role !== 'owner' && employee.invite_accepted === true && <Badge variant="secondary" className="bg-green-100 text-green-700 hover:bg-green-100">Convite aceito</Badge>}{employee.role !== 'owner' && employee.invite_accepted === false && <Badge variant="secondary" className="bg-yellow-100 text-yellow-800 hover:bg-yellow-100">Convite pendente</Badge>}{!employee.is_active && <Badge variant="destructive">Inativo</Badge>}</div>
+                  <div className="flex items-center gap-2 mt-1 flex-wrap">{formatRegistration(employee.registration_number) && <Badge variant="outline">Matrícula {formatRegistration(employee.registration_number)}</Badge>}{getRoleBadge(employee.role || 'employee')}{employee.role !== 'owner' && employee.invite_accepted === true && <Badge variant="secondary" className="bg-green-100 text-green-700 hover:bg-green-100">Convite aceito</Badge>}{employee.role !== 'owner' && employee.invite_accepted === false && <Badge variant="secondary" className="bg-yellow-100 text-yellow-800 hover:bg-yellow-100">Convite pendente</Badge>}{!employee.is_active && <Badge variant="destructive">Inativo</Badge>}</div>
                 </div></div>
                 {(isSelf(employee) || canEditOtherEmployees) && employee.role !== 'owner' && <div className="flex gap-1">{!isSelf(employee) && canEditOtherEmployees && employee.invite_accepted === false && <Button variant="outline" size="sm" onClick={() => handleResendInvitation(employee)} disabled={resendingInviteId === employee.id}><Send className="w-4 h-4 mr-1" />{resendingInviteId === employee.id ? "Enviando..." : "Reenviar convite"}</Button>}<Button variant="ghost" size="sm" onClick={() => handleEditEmployee(employee)}><Edit className="w-4 h-4" /></Button>{!isSelf(employee) && canEditOtherEmployees && <AlertDialog><AlertDialogTrigger asChild><Button variant="ghost" size="sm" className="text-destructive hover:text-destructive"><Trash2 className="w-4 h-4" /></Button></AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Confirmar exclusão</AlertDialogTitle><AlertDialogDescription>Tem certeza que deseja remover o colaborador {employee.name}? Esta ação não pode ser desfeita.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Cancelar</AlertDialogCancel><AlertDialogAction onClick={() => handleDeleteEmployee(employee.id)} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">Excluir</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>}</div>}
               </div></CardHeader>
@@ -191,17 +193,17 @@ export default function BusinessEmployees() {
                 <div className="grid gap-3 md:grid-cols-2"><div className="flex items-center gap-2 text-sm"><Mail className="w-4 h-4 text-primary" /><span>{employee.email}</span></div>{employee.phone && <div className="flex items-center gap-2 text-sm"><Phone className="w-4 h-4 text-primary" /><span>{employee.phone}</span></div>}</div>
                 {(() => {
                   const info = hrInfo(employee);
-                  if (!info.chain && info.base === null) return null;
+                  if (!info.chain && info.gross === null) return null;
                   return (
                     <div className="mt-3 space-y-1 border-t pt-3 text-sm">
                       {info.chain && <p className="text-muted-foreground">{info.chain}</p>}
-                      {info.base !== null && (
+                      {info.gross !== null && (
                         <p>
-                          Salário base:{" "}
-                          <span className="font-medium">{formatBRL(info.base)}</span>
+                          Salário bruto:{" "}
+                          <span className="font-medium">{formatBRL(info.gross)}</span>
                           {info.hasOverride && (
                             <Badge variant="outline" className="ml-2">
-                              valor próprio
+                              base própria
                             </Badge>
                           )}
                           {employee.overtime_hour_value_override !== null &&
