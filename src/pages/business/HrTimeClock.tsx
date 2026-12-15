@@ -197,6 +197,7 @@ export default function HrTimeClock() {
   const [adjustPunchType, setAdjustPunchType] = useState<PunchType>("clock_in");
   const [adjustTime, setAdjustTime] = useState("08:00");
   const [adjustReason, setAdjustReason] = useState("");
+  const [adjustSubmitting, setAdjustSubmitting] = useState(false);
 
   const [closeStart, setCloseStart] = useState(initial.start);
   const [closeEnd, setCloseEnd] = useState(initial.end);
@@ -502,32 +503,37 @@ export default function HrTimeClock() {
   };
 
   const submitAdjustment = async () => {
-    if (!company || !adjustEmployeeId) return;
-    const corrected =
-      adjustType === "void_punch"
-        ? null
-        : new Date(`${adjustDate}T${adjustTime}:00-03:00`).toISOString();
-    const { error } = await supabase.rpc("hr_time_clock_adjust_punch", {
-      p_company_id: company.id,
-      p_employee_id: adjustEmployeeId,
-      p_work_date: adjustDate,
-      p_adjustment_type: adjustType,
-      p_punch_type: adjustPunchType,
-      p_corrected_punched_at: corrected,
-      p_reason: adjustReason,
-    });
-    if (error) {
-      toast({
-        title: "Não foi possível ajustar",
-        description: error.message,
-        variant: "destructive",
+    if (!company || !adjustEmployeeId || adjustSubmitting) return;
+    setAdjustSubmitting(true);
+    try {
+      const corrected =
+        adjustType === "void_punch"
+          ? null
+          : new Date(`${adjustDate}T${adjustTime}:00-03:00`).toISOString();
+      const { error } = await supabase.rpc("hr_time_clock_adjust_punch", {
+        p_company_id: company.id,
+        p_employee_id: adjustEmployeeId,
+        p_work_date: adjustDate,
+        p_adjustment_type: adjustType,
+        p_punch_type: adjustPunchType,
+        p_corrected_punched_at: corrected,
+        p_reason: adjustReason,
       });
-      return;
+      if (error) {
+        toast({
+          title: "Não foi possível ajustar",
+          description: error.message,
+          variant: "destructive",
+        });
+        return;
+      }
+      toast({ title: "Ajuste registrado com auditoria" });
+      setAdjustOpen(false);
+      setAdjustReason("");
+      void loadTimeClock();
+    } finally {
+      setAdjustSubmitting(false);
     }
-    toast({ title: "Ajuste registrado com auditoria" });
-    setAdjustOpen(false);
-    setAdjustReason("");
-    void loadTimeClock();
   };
 
   const closePeriod = async () => {
@@ -1324,14 +1330,20 @@ export default function HrTimeClock() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setAdjustOpen(false)}>
+            <Button
+              variant="ghost"
+              onClick={() => setAdjustOpen(false)}
+              disabled={adjustSubmitting}
+            >
               Cancelar
             </Button>
             <Button
               onClick={() => void submitAdjustment()}
-              disabled={!adjustEmployeeId || adjustReason.trim().length < 3}
+              disabled={
+                adjustSubmitting || !adjustEmployeeId || adjustReason.trim().length < 3
+              }
             >
-              Registrar ajuste
+              {adjustSubmitting ? "Registrando..." : "Registrar ajuste"}
             </Button>
           </DialogFooter>
         </DialogContent>
