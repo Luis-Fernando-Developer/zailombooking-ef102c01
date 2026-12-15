@@ -201,7 +201,10 @@ export function AbsencesManager({ companyId, viewerRole, viewerEmployeeId }: Abs
   };
 
   const getAbsenceTypeBadge = (type: string) => {
-    const absenceType = ABSENCE_TYPES.find(t => t.value === type);
+    const absenceType = ABSENCE_TYPES.find(t => t.value === type)
+      ?? (type === 'notice_reduction'
+        ? { value: type, label: 'Redução do aviso prévio', color: 'bg-amber-500' }
+        : undefined);
     return absenceType ? (
       <Badge className={`${absenceType.color} text-white`}>
         {absenceType.label}

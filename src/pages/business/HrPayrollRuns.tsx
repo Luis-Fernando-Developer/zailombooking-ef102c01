@@ -76,8 +76,12 @@ import {
   formatDateBR,
   irrfProgressive,
   monthlyPaymentDate,
+  NOTICE_REDUCTION_LABEL,
   noticeDaysFor,
+  noticePeriod,
+  noticeReductionWindow,
   parseISODate,
+  resolveNoticeReduction,
   proportional,
   terminationDeadline,
   thirteenthAmount,
@@ -129,6 +133,10 @@ interface Termination {
   id: string; employee_id: string; termination_type: string; last_work_date: string;
   notice_type: string; notice_days: number; fgts_balance: number | null;
   payment_deadline: string | null; status: string; reason: string | null;
+  notice_reduction_choice: string | null;
+  notice_reduction_applied: string | null;
+  notice_start_date: string | null;
+  notice_reduction_absence_id: string | null;
 }
 
 const RUN_STATUS_LABEL: Record<string, string> = {
@@ -171,6 +179,7 @@ export default function HrPayrollRuns() {
   const [termDraft, setTermDraft] = useState({
     employee_id: "", termination_type: "dismissal_without_cause", last_work_date: "",
     notice_type: "worked", notice_days: "", fgts_balance: "", reason: "",
+    notice_reduction_choice: "auto",
   });
   const [holidayDraft, setHolidayDraft] = useState({ holiday_date: "", name: "" });
   const [irrfYear, setIrrfYear] = useState<string | null>(null);
@@ -652,6 +661,19 @@ export default function HrPayrollRuns() {
               amount: roundMoney((fullGross / 30) * term.notice_days),
             });
           }
+          if (term.notice_type === "worked" && term.notice_reduction_applied) {
+            const applied = term.notice_reduction_applied as keyof typeof NOTICE_REDUCTION_LABEL;
+            const window = noticeReductionWindow(applied, term.last_work_date, term.notice_days);
+            calcItems.push({
+              kind: "info", code: "notice_reduction",
+              name: `Redução do aviso trabalhado: ${NOTICE_REDUCTION_LABEL[applied]}`,
+              reference: window
+                ? `${formatDateBR(window.start)} a ${formatDateBR(window.end)} · ` +
+                  `${term.notice_reduction_choice === "auto" ? "automática" : "manual"} · sem desconto no salário`
+                : `${term.notice_reduction_choice === "auto" ? "automática" : "manual"} · sem desconto no salário`,
+              amount: 0,
+            });
+          }
           // Férias vencidas + proporcionais (não na justa causa proporcionais).
           const takenDays = vacations
             .filter((v) => v.employee_id === e.id && v.status !== "cancelled")
@@ -912,7 +934,7 @@ export default function HrPayrollRuns() {
     });
   };
 
-  const createTermination = async () => {
+  const createTermination = async (confirmedNoReduction = false) => {
     if (!company || busy) return;
     const employee = employeeById.get(termDraft.employee_id);
     if (!employee || !termDraft.last_work_date) {
@@ -923,17 +945,64 @@ export default function HrPayrollRuns() {
       ? Number(termDraft.notice_days)
       : noticeDaysFor(employee.admission_date, termDraft.last_work_date);
     const deadline = terminationDeadline(termDraft.last_work_date, termDraft.notice_type, noticeDays);
+    // Redução do aviso trabalhado (CLT art. 488): manual do RH ou
+    // automática (2h/dia) quando nada foi definido manualmente.
+    const reductionChoice = termDraft.notice_type === "worked"
+      ? termDraft.notice_reduction_choice : "auto";
+    const reductionApplied = resolveNoticeReduction(reductionChoice, termDraft.notice_type);
+    if (reductionApplied === "none" && !confirmedNoReduction) {
+      setConfirm({
+        title: "Registrar sem redução do aviso?",
+        description:
+          "A lei garante ao empregado, no aviso prévio trabalhado, reduzir 2 horas por dia ou " +
+          "faltar os últimos 7 dias corridos, sem prejuízo do salário. Sem redução só vale com " +
+          "a escolha registrada do empregado. A escolha manual ficará gravada no desligamento.",
+        action: async () => { await createTermination(true); },
+      });
+      return;
+    }
+    const period = noticePeriod(termDraft.last_work_date, noticeDays);
+    const reductionWindow = noticeReductionWindow(
+      reductionApplied, termDraft.last_work_date, noticeDays);
     setBusy("termination");
+    // Últimos 7 dias: ausência justificada, como férias, para escala,
+    // ponto e folha não marcarem falta nem descontarem.
+    let absenceId: string | null = null;
+    if (reductionApplied === "last_seven_days" && reductionWindow) {
+      const { data: absence, error: absenceError } = await supabase.from("employee_absences")
+        .insert({
+          company_id: company.id, employee_id: employee.id,
+          start_date: reductionWindow.start, end_date: reductionWindow.end,
+          absence_type: "notice_reduction",
+          reason: "Redução do aviso prévio trabalhado: últimos 7 dias corridos (CLT art. 488)",
+          created_by: currentUser?.id ?? null,
+        }).select("id").single();
+      if (absenceError) {
+        setBusy(null);
+        fail("Não foi possível registrar a ausência da redução do aviso", absenceError);
+        return;
+      }
+      absenceId = absence.id;
+    }
     const { data: termination, error } = await supabase.from("employee_terminations").insert({
       company_id: company.id, employee_id: employee.id,
       termination_type: termDraft.termination_type,
       last_work_date: termDraft.last_work_date,
       notice_type: termDraft.notice_type, notice_days: noticeDays,
+      notice_reduction_choice: reductionChoice,
+      notice_reduction_applied: reductionApplied,
+      notice_start_date: termDraft.notice_type === "worked" ? period.start : null,
+      notice_reduction_absence_id: absenceId,
       fgts_balance: termDraft.fgts_balance ? Number(termDraft.fgts_balance) : employee.fgts_balance_reported,
       payment_deadline: deadline, reason: termDraft.reason || null,
       created_by: currentUser?.id ?? null,
     }).select("*").single();
-    if (error) { setBusy(null); fail("Não foi possível registrar o desligamento", error); return; }
+    if (error) {
+      if (absenceId) await supabase.from("employee_absences").delete().eq("id", absenceId);
+      setBusy(null);
+      fail("Não foi possível registrar o desligamento", error);
+      return;
+    }
     await supabase.from("employees").update({
       termination_effective_date: termDraft.last_work_date,
       termination_reason: TERMINATION_LABEL[termDraft.termination_type],
@@ -942,7 +1011,11 @@ export default function HrPayrollRuns() {
     setBusy(null);
     toast({
       title: "Desligamento registrado",
-      description: `Prazo legal de pagamento da rescisão: ${formatDateBR(deadline)} (10 dias corridos).`,
+      description: reductionApplied
+        ? `Aviso de ${formatDateBR(period.start)} a ${formatDateBR(period.end)} com redução ` +
+          `${NOTICE_REDUCTION_LABEL[reductionApplied]} (${reductionChoice === "auto" ? "automática" : "manual"}), ` +
+          `sem desconto no salário. Prazo da rescisão: ${formatDateBR(deadline)}.`
+        : `Prazo legal de pagamento da rescisão: ${formatDateBR(deadline)} (10 dias corridos).`,
     });
     await loadAll(company.id);
     const last = parseISODate(termDraft.last_work_date);
@@ -1448,6 +1521,21 @@ export default function HrPayrollRuns() {
                     <Input type="number" min="0" max="90" className="w-32" value={termDraft.notice_days}
                       onChange={(e) => setTermDraft((p) => ({ ...p, notice_days: e.target.value }))} />
                   </div>
+                  {termDraft.notice_type === "worked" && (
+                    <div className="space-y-1">
+                      <Label>Redução do aviso trabalhado</Label>
+                      <Select value={termDraft.notice_reduction_choice}
+                        onValueChange={(v) => setTermDraft((p) => ({ ...p, notice_reduction_choice: v }))}>
+                        <SelectTrigger className="w-64"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="auto">Automática (2 horas por dia)</SelectItem>
+                          <SelectItem value="two_hours">Manual: 2 horas por dia</SelectItem>
+                          <SelectItem value="last_seven_days">Manual: últimos 7 dias corridos</SelectItem>
+                          <SelectItem value="none">Manual: sem redução</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
                   <div className="space-y-1">
                     <Label>Saldo FGTS informado (R$)</Label>
                     <Input type="number" min="0" step="0.01" className="w-40" value={termDraft.fgts_balance}
@@ -1457,11 +1545,38 @@ export default function HrPayrollRuns() {
                     {busy === "termination" ? "Registrando..." : "Registrar desligamento"}
                   </Button>
                 </div>
+                {termDraft.notice_type === "worked" && termDraft.last_work_date && (() => {
+                  const employee = employeeById.get(termDraft.employee_id);
+                  const days = termDraft.notice_days
+                    ? Number(termDraft.notice_days)
+                    : noticeDaysFor(employee?.admission_date ?? null, termDraft.last_work_date);
+                  const period = noticePeriod(termDraft.last_work_date, days);
+                  const applied = resolveNoticeReduction(
+                    termDraft.notice_reduction_choice, "worked");
+                  const window = noticeReductionWindow(applied, termDraft.last_work_date, days);
+                  return (
+                    <p className="text-sm text-muted-foreground">
+                      Automática: 2 horas por dia, se nada for definido. Período do aviso:{" "}
+                      {formatDateBR(period.start)} a {formatDateBR(period.end)} ({days} dias).
+                      {applied && (
+                        <> Redução aplicada: {NOTICE_REDUCTION_LABEL[applied]}
+                        {termDraft.notice_reduction_choice === "auto" ? " (automática)" : " (manual)"}
+                        {window && <> de {formatDateBR(window.start)} a {formatDateBR(window.end)}</>},
+                        sem desconto no salário.</>
+                      )}
+                    </p>
+                  );
+                })()}
                 <div className="space-y-2">
                   {terminations.map((t) => (
                     <div key={t.id} className="flex flex-wrap justify-between gap-2 rounded-lg border p-3 text-sm">
                       <span>{employeeById.get(t.employee_id)?.name} · {TERMINATION_LABEL[t.termination_type]} ·
-                        último dia {formatDateBR(t.last_work_date)} · aviso {t.notice_type} ({t.notice_days} dias) ·
+                        último dia {formatDateBR(t.last_work_date)} · aviso {t.notice_type} ({t.notice_days} dias)
+                        {t.notice_type === "worked" && t.notice_reduction_applied && (
+                          <> · redução {NOTICE_REDUCTION_LABEL[t.notice_reduction_applied as keyof typeof NOTICE_REDUCTION_LABEL]}
+                          {" "}({t.notice_reduction_choice === "auto" ? "automática" : "manual"})
+                          {t.notice_start_date && <> · aviso de {formatDateBR(t.notice_start_date)} a {formatDateBR(t.last_work_date)}</>}</>
+                        )} ·
                         prazo {formatDateBR(t.payment_deadline)}</span>
                       <Badge variant="secondary">{t.status}</Badge>
                     </div>

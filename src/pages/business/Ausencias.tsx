@@ -22,6 +22,7 @@ const ABSENCE_TYPES: Record<string, { label: string; tone: string }> = {
   day_off:    { label: "Folga",           tone: "bg-emerald-500/10 text-emerald-500 border-emerald-500/30" },
   sick_leave: { label: "Atestado Médico", tone: "bg-amber-500/10 text-amber-500 border-amber-500/30" },
   suspension: { label: "Suspensão",       tone: "bg-red-500/10 text-red-500 border-red-500/30" },
+  notice_reduction: { label: "Redução do aviso prévio", tone: "bg-amber-500/10 text-amber-500 border-amber-500/30" },
   other:      { label: "Outro",           tone: "bg-muted text-muted-foreground border-border" },
 };
 

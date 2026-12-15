@@ -420,3 +420,60 @@ export function terminationDeadline(lastWorkDate: string, noticeType: string, no
     noticeType === "indemnified" ? addDays(end, noticeDays) : end;
   return toISODate(addDays(contractEnd, 10));
 }
+
+// ------------------------------------------------- redução do aviso (488)
+/**
+ * Redução de jornada do aviso prévio trabalhado (CLT art. 488): o
+ * empregado escolhe reduzir 2 horas por dia ou faltar os últimos 7 dias
+ * corridos, sem prejuízo do salário. O RH registra a escolha manual;
+ * quando nada é definido manualmente ("auto"), o sistema aplica o
+ * padrão automático de 2 horas por dia (sair 2h mais cedo), que mantém
+ * o funcionário na escala. "none" só existe como escolha manual
+ * confirmada pelo RH.
+ */
+export type NoticeReductionChoice = "auto" | "two_hours" | "last_seven_days" | "none";
+export type NoticeReductionApplied = "two_hours" | "last_seven_days" | "none";
+
+export const NOTICE_REDUCTION_LABEL: Record<NoticeReductionApplied, string> = {
+  two_hours: "2 horas por dia",
+  last_seven_days: "últimos 7 dias corridos",
+  none: "sem redução",
+};
+
+/** Redução aplicada a partir da escolha; null fora do aviso trabalhado. */
+export function resolveNoticeReduction(
+  choice: string | null | undefined,
+  noticeType: string,
+): NoticeReductionApplied | null {
+  if (noticeType !== "worked") return null;
+  if (choice === "two_hours" || choice === "last_seven_days" || choice === "none") {
+    return choice;
+  }
+  return "two_hours"; // automática: padrão quando nada foi definido
+}
+
+/** Período do aviso trabalhado: notice_days corridos até o último dia. */
+export function noticePeriod(
+  lastWorkDate: string,
+  noticeDays: number,
+): { start: string; end: string } {
+  const end = parseISODate(lastWorkDate);
+  const days = Math.max(1, noticeDays || 1);
+  return { start: toISODate(addDays(end, -(days - 1))), end: lastWorkDate };
+}
+
+/** Janela em que a redução vale dentro do período do aviso. */
+export function noticeReductionWindow(
+  applied: NoticeReductionApplied | null,
+  lastWorkDate: string,
+  noticeDays: number,
+): { start: string; end: string } | null {
+  if (!applied || applied === "none") return null;
+  const period = noticePeriod(lastWorkDate, noticeDays);
+  if (applied === "two_hours") return period;
+  const lastSevenStart = toISODate(addDays(parseISODate(lastWorkDate), -6));
+  return {
+    start: lastSevenStart > period.start ? lastSevenStart : period.start,
+    end: period.end,
+  };
+}
