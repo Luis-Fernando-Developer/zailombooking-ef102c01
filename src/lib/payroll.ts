@@ -362,6 +362,107 @@ export function vacationAmounts(input: {
   };
 }
 
+/** Regra interna da empresa para liberar férias (2281). */
+export interface VacationReleaseRule {
+  releaseMonths: number;
+  releaseDays: number;
+  alertMonths: number;
+}
+
+/**
+ * Data em que a empresa libera as férias do período aquisitivo
+ * `periodIndex` (0 = primeiro ano): admissão + 12 meses por período
+ * anterior + regra da empresa (meses e dias). Ex.: admissão
+ * 05/11/2026, regra de 14 meses -> 05/01/2028; regra de 12 meses e
+ * 15 dias -> 20/11/2027.
+ */
+export function vacationReleaseDate(
+  admissionDate: string,
+  rule: Pick<VacationReleaseRule, "releaseMonths" | "releaseDays">,
+  periodIndex = 0,
+): string {
+  const adm = parseISODate(admissionDate);
+  return toISODate(addDays(
+    addMonthsClamped(adm, periodIndex * 12 + rule.releaseMonths),
+    rule.releaseDays,
+  ));
+}
+
+/** Início do alerta de férias próximas: liberação menos a antecedência. */
+export function vacationAlertStartDate(
+  admissionDate: string,
+  rule: VacationReleaseRule,
+  periodIndex = 0,
+): string {
+  return toISODate(addMonthsClamped(
+    parseISODate(vacationReleaseDate(admissionDate, rule, periodIndex)),
+    -rule.alertMonths,
+  ));
+}
+
+/**
+ * Fim do período concessivo legal do período `periodIndex`:
+ * admissão + 24 meses (12 aquisitivos + 12 concessivos). Conceder
+ * depois disso gera pagamento em dobro (CLT art. 137).
+ */
+export function vacationConcessiveEndDate(
+  admissionDate: string,
+  periodIndex = 0,
+): string {
+  return toISODate(addMonthsClamped(
+    parseISODate(admissionDate), periodIndex * 12 + 24,
+  ));
+}
+
+export interface VacationAlertInfo {
+  periodIndex: number;
+  acquisitionStart: string;
+  releaseDate: string;
+  alertStartDate: string;
+  concessiveEndDate: string;
+  /** Dias ainda não gozados/vendidos do período (direito de 30). */
+  remainingDays: number;
+  /** Dias até a liberação; negativo = já liberado. */
+  daysUntilRelease: number;
+  /** true quando hoje já passou do fim do concessivo (risco de dobro). */
+  overdueDoubleRisk: boolean;
+}
+
+/**
+ * Próximo período de férias ainda não totalmente gozado e se ele já
+ * entrou na janela de alerta da empresa. `takenDays` conta só férias
+ * efetivadas (programadas/pagas/gozadas), nunca pré-programações.
+ */
+export function vacationAlertInfo(input: {
+  admissionDate: string;
+  rule: VacationReleaseRule;
+  takenDays: number;
+  referenceDate: Date;
+}): VacationAlertInfo {
+  const periodIndex = Math.floor(Math.max(0, input.takenDays) / 30);
+  const releaseDate = vacationReleaseDate(input.admissionDate, input.rule, periodIndex);
+  const concessiveEndDate = vacationConcessiveEndDate(input.admissionDate, periodIndex);
+  const today = new Date(
+    input.referenceDate.getFullYear(),
+    input.referenceDate.getMonth(),
+    input.referenceDate.getDate(),
+  );
+  return {
+    periodIndex,
+    acquisitionStart: toISODate(addMonthsClamped(
+      parseISODate(input.admissionDate), periodIndex * 12,
+    )),
+    releaseDate,
+    alertStartDate: vacationAlertStartDate(input.admissionDate, input.rule, periodIndex),
+    concessiveEndDate,
+    remainingDays: (periodIndex + 1) * 30 - Math.max(0, input.takenDays),
+    daysUntilRelease: Math.floor(
+      (parseISODate(releaseDate).getTime() - today.getTime()) / 86400000,
+    ),
+    overdueDoubleRisk: today > parseISODate(concessiveEndDate),
+  };
+}
+
 // ------------------------------------------------------------ décimo terceiro
 /** Meses do ano com 15+ dias trabalhados (contam para o 13º). */
 export function thirteenthMonths(input: {
@@ -630,7 +731,7 @@ export function terminationDeadline(
 }
 
 /** Soma meses mantendo o dia âncora (31/01 + 1 mês = 28/02). */
-function addMonthsClamped(date: Date, months: number): Date {
+export function addMonthsClamped(date: Date, months: number): Date {
   const target = new Date(date.getFullYear(), date.getMonth() + months, 1);
   const lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
   target.setDate(Math.min(date.getDate(), lastDay));

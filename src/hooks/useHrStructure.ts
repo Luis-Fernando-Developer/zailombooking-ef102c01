@@ -56,6 +56,11 @@ export interface HrPayrollSettings {
   thirteenth_first_day: number;
   thirteenth_second_month: number;
   thirteenth_second_day: number;
+  /** Regra interna de liberação das férias (2281): meses + dias da admissão. */
+  vacation_release_months: number;
+  vacation_release_days: number;
+  /** Antecedência do alerta de férias próximas, em meses. */
+  vacation_alert_months: number;
 }
 export interface HrCompanyHoliday {
   id: string;
@@ -77,6 +82,9 @@ export const DEFAULT_PAYROLL_SETTINGS: HrPayrollSettings = {
   thirteenth_first_day: 30,
   thirteenth_second_month: 12,
   thirteenth_second_day: 20,
+  vacation_release_months: 12,
+  vacation_release_days: 0,
+  vacation_alert_months: 2,
 };
 export interface HrPayrollItemType {
   id: string;
@@ -277,6 +285,9 @@ export function useHrStructure(companyId: string | null): HrStructure {
           thirteenth_first_day: Number(d.thirteenth_first_day ?? 30),
           thirteenth_second_month: Number(d.thirteenth_second_month ?? 12),
           thirteenth_second_day: Number(d.thirteenth_second_day ?? 20),
+          vacation_release_months: Number(d.vacation_release_months ?? 12),
+          vacation_release_days: Number(d.vacation_release_days ?? 0),
+          vacation_alert_months: Number(d.vacation_alert_months ?? 2),
         });
       }
       setItemTypes(

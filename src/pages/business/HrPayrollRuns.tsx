@@ -93,8 +93,10 @@ import {
   thirteenthMonths,
   workedNoticeDays,
   toISODate,
+  vacationAlertInfo,
   vacationAmounts,
   vacationEntitlement,
+  vacationReleaseDate,
   workedDaysInCompetence,
   type PayrollRunKind,
 } from "@/lib/payroll";
@@ -146,7 +148,24 @@ interface Vacation {
   id: string; employee_id: string; acquisition_start: string; acquisition_end: string;
   start_date: string; end_date: string; days: number; sold_days: number;
   advance_thirteenth: boolean; status: string; absence_id: string | null;
+  notes: string | null; requested_by: string | null;
+  decided_by: string | null; decided_at: string | null;
+  decision_reason: string | null; created_at: string | null;
 }
+
+// Férias efetivadas contam para saldo, folha e rescisão.
+// Pré-programada (aguardando aprovação), recusada e cancelada não
+// criam ausência, não bloqueiam escala e não geram holerite (2281).
+const isEffectiveVacation = (v: Pick<Vacation, "status">) =>
+  v.status === "scheduled" || v.status === "paid" || v.status === "taken";
+const VACATION_STATUS_LABEL: Record<string, string> = {
+  pre_scheduled: "Pré-programada (aguardando aprovação)",
+  scheduled: "Programada",
+  paid: "Paga",
+  taken: "Gozada",
+  rejected: "Recusada",
+  cancelled: "Cancelada",
+};
 interface Termination {
   id: string; employee_id: string; termination_type: string; last_work_date: string;
   notice_type: string; notice_days: number; fgts_balance: number | null;
@@ -203,6 +222,13 @@ export default function HrPayrollRuns() {
   const [irrfYear, setIrrfYear] = useState<string | null>(null);
   const [irrfDraft, setIrrfDraft] = useState<Array<{ salary_from: string; salary_to: string; rate: string; deduction: string }> | null>(null);
   const [reopenReason, setReopenReason] = useState("");
+  const [activeTab, setActiveTab] = useState("runs");
+  const [decision, setDecision] = useState<
+    { vacation: Vacation; kind: "rejected" | "cancelled"; reason: string } | null
+  >(null);
+  const [vacConfigDraft, setVacConfigDraft] = useState<
+    { months: string; days: string; alertMonths: string } | null
+  >(null);
 
   const hr = useHrStructure(company?.id ?? null);
   const { hasPermission } = usePermissions(company?.id, currentUser);
@@ -478,7 +504,7 @@ export default function HrPayrollRuns() {
           // Dias de férias na competência saem da folha mensal (pagos
           // no holerite de férias) para não duplicar.
           const vac = vacations.filter(
-            (v) => v.employee_id === e.id && v.status !== "cancelled",
+            (v) => v.employee_id === e.id && isEffectiveVacation(v),
           );
           let vacationDays = 0;
           const compStart = new Date(year, month - 1, 1);
@@ -736,7 +762,7 @@ export default function HrPayrollRuns() {
           // indenizado: a projeção é tempo de serviço e pode completar
           // período aquisitivo (vira vencida) ou gerar avo a mais.
           const takenDays = vacations
-            .filter((v) => v.employee_id === e.id && v.status !== "cancelled")
+            .filter((v) => v.employee_id === e.id && isEffectiveVacation(v))
             .reduce((sum, v) => sum + v.days + v.sold_days, 0);
           const entitlement = admission.date
             ? vacationEntitlement({
@@ -964,7 +990,9 @@ export default function HrPayrollRuns() {
     await loadRunDetails(selectedRun.id);
   };
 
-  const createVacation = async () => {
+  // Registrar direto (efetiva na hora) ou pré-programar (pedido que
+  // só entra em vigor com aprovação manual do RH, 2281).
+  const createVacation = async (mode: "register" | "pre" = "register", confirmedEarly = false) => {
     if (!company || busy) return;
     const employee = employeeById.get(vacDraft.employee_id);
     if (!employee || !vacDraft.start_date) {
@@ -983,6 +1011,61 @@ export default function HrPayrollRuns() {
     const entitlement = vacationEntitlement({
       admissionDate: admission.date, referenceDate: start,
     });
+    // Férias são direito depois de 12 meses de período aquisitivo
+    // (CLT art. 130). Registrar antes disso, ou além do saldo dos
+    // períodos completos, é antecipação: não bloqueia (teste, acordo
+    // registrado, férias coletivas têm regra própria), mas exige
+    // confirmação explícita para ninguém conceder sem perceber —
+    // ex.: admissão recente preenchida com a data do cadastro.
+    const takenDays = vacations
+      .filter((v) => v.employee_id === employee.id && isEffectiveVacation(v))
+      .reduce((s, v) => s + v.days + v.sold_days, 0);
+    const remainingDays =
+      entitlement.completedPeriods * entitlement.entitledDays - takenDays;
+    const requestedDays = days + soldDays;
+    if (requestedDays > remainingDays && !confirmedEarly) {
+      setConfirm({
+        title: mode === "pre"
+          ? "Pré-programar férias antecipadas?"
+          : "Registrar férias antecipadas?",
+        description:
+          `${employee.name} foi admitido em ${formatDateBR(admission.date)} e, ` +
+          `na data de início escolhida, tem ${entitlement.completedPeriods} ` +
+          `período(s) aquisitivo(s) completo(s), com saldo de ` +
+          `${Math.max(0, remainingDays)} dia(s) de férias já adquiridos. ` +
+          `Você está ${mode === "pre" ? "pré-programando" : "registrando"} ` +
+          `${requestedDays} dia(s) (${days} de gozo` +
+          `${soldDays ? ` + ${soldDays} vendidos` : ""}), ou seja, férias ` +
+          `antecipadas, pagas com salário + 1/3 antes de o direito se ` +
+          `completar. Se a data de admissão real for anterior à do ` +
+          `cadastro, corrija no cadastro do colaborador antes. ` +
+          `Confirmar só se a antecipação for intencional.`,
+        action: async () => { await createVacation(mode, true); },
+      });
+      return;
+    }
+    if (mode === "pre") {
+      setBusy("vacation-pre");
+      const { error } = await supabase.from("employee_vacations").insert({
+        company_id: company.id, employee_id: employee.id,
+        acquisition_start: entitlement.acquisitionStart,
+        acquisition_end: entitlement.acquisitionEnd,
+        start_date: vacDraft.start_date, end_date: toISODate(end),
+        days, sold_days: soldDays,
+        advance_thirteenth: vacDraft.advance_thirteenth,
+        status: "pre_scheduled",
+        requested_by: currentUser?.id ?? null,
+        created_by: currentUser?.id ?? null,
+      });
+      setBusy(null);
+      if (error) { fail("Não foi possível pré-programar as férias", error); return; }
+      toast({
+        title: "Férias pré-programadas",
+        description: "Ainda não valem: só entram em vigor depois da aprovação manual do RH.",
+      });
+      await loadAll(company.id);
+      return;
+    }
     setBusy("vacation");
     const { data: absence, error: absenceError } = await supabase.from("employee_absences")
       .insert({
@@ -999,6 +1082,7 @@ export default function HrPayrollRuns() {
       start_date: vacDraft.start_date, end_date: toISODate(end),
       days, sold_days: soldDays,
       advance_thirteenth: vacDraft.advance_thirteenth,
+      status: "scheduled",
       absence_id: absence.id, created_by: currentUser?.id ?? null,
     }).select("*").single();
     setBusy(null);
@@ -1010,6 +1094,139 @@ export default function HrPayrollRuns() {
       competence_year: start.getFullYear(), competence_month: start.getMonth() + 1,
       payment_date: toISODate(addDays(start, -2)),
     });
+  };
+
+  // Aprovação manual da pré-programação: só agora as férias entram
+  // em vigor (ausência na escala + folha de férias).
+  const approveVacation = (vacation: Vacation) => {
+    if (!company || busy) return;
+    const employee = employeeById.get(vacation.employee_id);
+    const admission = employee ? effectiveAdmission(employee) : null;
+    let earlyNote = "";
+    if (employee && admission?.date) {
+      const entitlement = vacationEntitlement({
+        admissionDate: admission.date,
+        referenceDate: parseISODate(vacation.start_date),
+      });
+      const takenDays = vacations
+        .filter((v) => v.employee_id === employee.id && isEffectiveVacation(v))
+        .reduce((s, v) => s + v.days + v.sold_days, 0);
+      const remaining =
+        entitlement.completedPeriods * entitlement.entitledDays - takenDays;
+      if (vacation.days + vacation.sold_days > remaining) {
+        earlyNote =
+          ` Atenção: na data de início o saldo adquirido é de ` +
+          `${Math.max(0, remaining)} dia(s), então aprovar é conceder ` +
+          `férias antecipadas (salário + 1/3 antes de o direito se completar).`;
+      }
+    }
+    setConfirm({
+      title: "Aprovar e efetivar estas férias?",
+      description:
+        `${employee?.name ?? "Funcionário"} · ${formatDateBR(vacation.start_date)} a ` +
+        `${formatDateBR(vacation.end_date)} · ${vacation.days} dias` +
+        `${vacation.sold_days ? ` + ${vacation.sold_days} vendidos` : ""}. ` +
+        `Ao aprovar, as férias entram em vigor: cria a ausência na escala e no ` +
+        `ponto e a folha de férias com pagamento até 2 dias antes do início.` +
+        earlyNote,
+      action: async () => {
+        if (!company) return;
+        setBusy(`vac-approve-${vacation.id}`);
+        const { data: absence, error: absenceError } = await supabase
+          .from("employee_absences").insert({
+            company_id: company.id, employee_id: vacation.employee_id,
+            start_date: vacation.start_date, end_date: vacation.end_date,
+            absence_type: "vacation", reason: "Férias aprovadas (pré-programação)",
+            created_by: currentUser?.id ?? null,
+          }).select("id").single();
+        if (absenceError) {
+          setBusy(null);
+          fail("Não foi possível criar a ausência de férias", absenceError);
+          return;
+        }
+        const { error } = await supabase.from("employee_vacations").update({
+          status: "scheduled",
+          absence_id: absence.id,
+          decided_by: currentUser?.id ?? null,
+          decided_at: new Date().toISOString(),
+          decision_reason: null,
+        }).eq("id", vacation.id).eq("status", "pre_scheduled");
+        setBusy(null);
+        if (error) { fail("Não foi possível aprovar as férias", error); return; }
+        toast({
+          title: "Férias aprovadas",
+          description: "Já refletem na escala e nas ausências; folha de férias criada.",
+        });
+        await loadAll(company.id);
+        const start = parseISODate(vacation.start_date);
+        await createRun("vacation", {
+          vacation_id: vacation.id, employee_id: vacation.employee_id,
+          competence_year: start.getFullYear(), competence_month: start.getMonth() + 1,
+          payment_date: toISODate(addDays(start, -2)),
+        });
+      },
+    });
+  };
+
+  const decideVacation = async () => {
+    if (!company || !decision || busy) return;
+    if (!decision.reason.trim()) {
+      toast({ title: "Informe o motivo", description: "O motivo fica registrado na pré-programação.", variant: "destructive" });
+      return;
+    }
+    setBusy(`vac-decide-${decision.vacation.id}`);
+    const { error } = await supabase.from("employee_vacations").update({
+      status: decision.kind,
+      decided_by: currentUser?.id ?? null,
+      decided_at: new Date().toISOString(),
+      decision_reason: decision.reason.trim(),
+    }).eq("id", decision.vacation.id).eq("status", "pre_scheduled");
+    setBusy(null);
+    if (error) { fail("Não foi possível registrar a decisão", error); return; }
+    toast({
+      title: decision.kind === "rejected" ? "Pré-programação recusada" : "Pré-programação cancelada",
+      description: "Nenhuma ausência ou holerite foi gerado.",
+    });
+    setDecision(null);
+    await loadAll(company.id);
+  };
+
+  const saveVacationConfig = async () => {
+    if (!vacConfigDraft || busy) return;
+    const months = Number(vacConfigDraft.months);
+    const days = Number(vacConfigDraft.days);
+    const alertMonths = Number(vacConfigDraft.alertMonths);
+    if (!Number.isInteger(months) || months < 0 || months > 24 ||
+        !Number.isInteger(days) || days < 0 || days > 31 ||
+        !Number.isInteger(alertMonths) || alertMonths < 0 || alertMonths > 12) {
+      toast({
+        title: "Configuração de férias inválida",
+        description: "Liberação: 0 a 24 meses e 0 a 31 dias. Alerta: 0 a 12 meses de antecedência.",
+        variant: "destructive",
+      });
+      return;
+    }
+    const doSave = async () => {
+      await saveSettings({
+        vacation_release_months: months,
+        vacation_release_days: days,
+        vacation_alert_months: alertMonths,
+      });
+      setVacConfigDraft(null);
+    };
+    if (months * 30 + days < 12 * 30) {
+      setConfirm({
+        title: "Liberar férias antes dos 12 meses legais?",
+        description:
+          "O período aquisitivo legal é de 12 meses. Liberar antes disso " +
+          "significa conceder férias antecipadas, pagas com salário + 1/3 " +
+          "antes de o direito se completar. Confirmar só se for a regra " +
+          "intencional da empresa.",
+        action: doSave,
+      });
+      return;
+    }
+    await doSave();
   };
 
   const createTermination = async (confirmedNoReduction = false) => {
@@ -1195,6 +1412,38 @@ export default function HrPayrollRuns() {
 
   const settings = hr.payrollSettings;
   const currentYear = new Date().getFullYear();
+
+  // Alerta de férias próximas (2281): fixos ativos cujo próximo
+  // período ainda não gozado entra na janela de alerta da empresa
+  // (liberação pela regra interna menos a antecedência configurada),
+  // incluindo quem já liberou e ainda não tirou. Quem já tem
+  // pré-programação ou férias efetivadas do período aparece marcado.
+  const vacationRule = {
+    releaseMonths: settings.vacation_release_months,
+    releaseDays: settings.vacation_release_days,
+    alertMonths: settings.vacation_alert_months,
+  };
+  const vacationAlerts = employees
+    .filter((e) => e.is_active !== false && !e.termination_effective_date)
+    .flatMap((e) => {
+      const admission = effectiveAdmission(e);
+      if (!admission.date) return [];
+      const takenDays = vacations
+        .filter((v) => v.employee_id === e.id && isEffectiveVacation(v))
+        .reduce((sum, v) => sum + v.days + v.sold_days, 0);
+      const info = vacationAlertInfo({
+        admissionDate: admission.date, rule: vacationRule,
+        takenDays, referenceDate: new Date(),
+      });
+      if (toISODate(new Date()) < info.alertStartDate) return [];
+      const covering = vacations.find((v) =>
+        v.employee_id === e.id &&
+        (v.status === "pre_scheduled" || isEffectiveVacation(v)) &&
+        v.acquisition_start === info.acquisitionStart);
+      return [{ employee: e, admission, info, covering: covering ?? null }];
+    })
+    .sort((a, b) => a.info.releaseDate.localeCompare(b.info.releaseDate));
+  const vacationAlertsPending = vacationAlerts.filter((a) => !a.covering);
   const irrfYears = [...new Set(hr.irrfBrackets.map((b) => b.competence_year))].sort();
   const irrfMissingCurrentYear = hr.payslipsReady && !irrfYears.includes(currentYear);
 
@@ -1247,7 +1496,23 @@ export default function HrPayrollRuns() {
           </Card>
         )}
 
-        <Tabs defaultValue="runs">
+        {vacationAlertsPending.length > 0 && (
+          <Card className="border-amber-500/50">
+            <CardContent className="flex flex-wrap items-center gap-2 pt-6 text-sm">
+              <Palmtree className="h-5 w-5 shrink-0 text-amber-500" />
+              <span>
+                {vacationAlertsPending.length} colaborador(es) com férias próximas
+                ou liberadas sem programação. Programe antes do fim do período
+                concessivo para não pagar em dobro.
+              </span>
+              <Button size="sm" variant="outline" onClick={() => setActiveTab("vacations")}>
+                Ver alerta de férias
+              </Button>
+            </CardContent>
+          </Card>
+        )}
+
+        <Tabs value={activeTab} onValueChange={setActiveTab}>
           <TabsList className="flex-wrap">
             <TabsTrigger value="runs">Folhas e holerites</TabsTrigger>
             <TabsTrigger value="vacations">Férias</TabsTrigger>
@@ -1510,11 +1775,112 @@ export default function HrPayrollRuns() {
           <TabsContent value="vacations" className="space-y-4">
             <Card>
               <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <Palmtree className="h-5 w-5" /> Alerta de férias próximas
+                </CardTitle>
+                <CardDescription>
+                  Regra da empresa: libera com {settings.vacation_release_months} meses
+                  {settings.vacation_release_days ? ` e ${settings.vacation_release_days} dias` : ""} de
+                  admissão; o alerta começa {settings.vacation_alert_months} mês(es) antes.
+                  Pela lei são 12 meses aquisitivos + 12 meses concessivos para conceder;
+                  depois do fim do concessivo, paga em dobro.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                {vacationAlerts.length === 0 && (
+                  <p className="text-sm text-muted-foreground">
+                    Ninguém na janela de alerta agora.
+                  </p>
+                )}
+                {vacationAlerts.map(({ employee: e, admission, info, covering }) => (
+                  <div key={e.id} className="space-y-2 rounded-lg border p-3 text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium">
+                        {e.name}
+                        {e.registration_number
+                          ? ` · matrícula ${String(e.registration_number).padStart(4, "0")}` : ""}
+                      </span>
+                      {covering ? (
+                        <Badge variant="secondary">
+                          {covering.status === "pre_scheduled"
+                            ? "Pré-programada (aguardando aprovação)"
+                            : "Já programada"}
+                        </Badge>
+                      ) : info.overdueDoubleRisk ? (
+                        <Badge variant="destructive">Concessivo vencido — risco de dobro</Badge>
+                      ) : info.daysUntilRelease <= 0 ? (
+                        <Badge>Férias liberadas</Badge>
+                      ) : (
+                        <Badge variant="secondary">
+                          Faltam {info.daysUntilRelease} dia(s) para liberar
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="text-muted-foreground">
+                      Admissão {formatDateBR(admission.date)}
+                      {admission.fromRegistration ? " (data do cadastro)" : ""} ·
+                      liberação {formatDateBR(info.releaseDate)} ·
+                      fim do concessivo legal {formatDateBR(info.concessiveEndDate)} ·
+                      saldo do período: {info.remainingDays} dia(s)
+                      {covering
+                        ? ` · ${formatDateBR(covering.start_date)} a ${formatDateBR(covering.end_date)}`
+                        : ""}
+                    </p>
+                    {!covering && (
+                      <div className="flex flex-wrap gap-2">
+                        <Button size="sm" variant="outline" disabled={!canManage || busy !== null}
+                          onClick={() => {
+                            setVacDraft((d) => ({
+                              ...d, employee_id: e.id,
+                              start_date: info.releaseDate,
+                              days: String(Math.min(30, info.remainingDays)),
+                              sold_days: "0",
+                            }));
+                            toast({
+                              title: "Pré-programação preenchida",
+                              description: `Início na data exata da liberação (${formatDateBR(info.releaseDate)}). Confira e clique em Pré-programar.`,
+                            });
+                          }}>
+                          Programar na liberação
+                        </Button>
+                        <Button size="sm" variant="outline" disabled={!canManage || busy !== null}
+                          onClick={() => {
+                            const postponed = toISODate(addDays(
+                              parseISODate(vacationReleaseDate(
+                                admission.date!,
+                                { releaseMonths: vacationRule.releaseMonths + 2, releaseDays: vacationRule.releaseDays },
+                                info.periodIndex,
+                              )), 0));
+                            setVacDraft((d) => ({
+                              ...d, employee_id: e.id,
+                              start_date: postponed,
+                              days: String(Math.min(30, info.remainingDays)),
+                              sold_days: "0",
+                            }));
+                            toast({
+                              title: "Pré-programação preenchida (adiada)",
+                              description: postponed > info.concessiveEndDate
+                                ? `Início adiado para ${formatDateBR(postponed)}, depois do fim do concessivo (${formatDateBR(info.concessiveEndDate)}): risco de pagamento em dobro.`
+                                : `Início adiado para ${formatDateBR(postponed)}, dentro do concessivo (até ${formatDateBR(info.concessiveEndDate)}). Confira e clique em Pré-programar.`,
+                            });
+                          }}>
+                          Adiar 2 meses
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader>
                 <CardTitle className="flex items-center gap-2"><Palmtree className="h-5 w-5" /> Registrar férias</CardTitle>
                 <CardDescription>
-                  Cria a ausência de férias (reflete na escala e no ponto) e a folha de férias com
-                  salário + 1/3, abono pecuniário e adiantamento de 50% do 13º quando pedido.
-                  Pagamento até 2 dias antes do início.
+                  Registrar efetiva na hora: cria a ausência de férias (reflete na escala e no
+                  ponto) e a folha de férias com salário + 1/3, abono pecuniário e adiantamento
+                  de 50% do 13º quando pedido, pagamento até 2 dias antes do início.
+                  Pré-programar só guarda o pedido: não bloqueia escala nem gera holerite,
+                  e só entra em vigor com a aprovação manual do RH.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
@@ -1545,8 +1911,12 @@ export default function HrPayrollRuns() {
                       onCheckedChange={(v) => setVacDraft((p) => ({ ...p, advance_thirteenth: v }))} />
                     Adiantamento de 50% do 13º
                   </label>
-                  <Button disabled={!canManage || busy !== null} onClick={() => void createVacation()}>
+                  <Button disabled={!canManage || busy !== null} onClick={() => void createVacation("register")}>
                     {busy === "vacation" ? "Registrando..." : "Registrar férias"}
+                  </Button>
+                  <Button variant="outline" disabled={!canManage || busy !== null}
+                    onClick={() => void createVacation("pre")}>
+                    {busy === "vacation-pre" ? "Pré-programando..." : "Pré-programar (aguardar aprovação)"}
                   </Button>
                 </div>
                 {vacDraft.employee_id && employeeById.get(vacDraft.employee_id) && effectiveAdmission(employeeById.get(vacDraft.employee_id)!).date && (
@@ -1558,18 +1928,46 @@ export default function HrPayrollRuns() {
                         admissionDate: admission.date!,
                         referenceDate: vacDraft.start_date ? parseISODate(vacDraft.start_date) : new Date(),
                       });
-                      const taken = vacations.filter((v) => v.employee_id === e.id && v.status !== "cancelled")
+                      const taken = vacations.filter((v) => v.employee_id === e.id && isEffectiveVacation(v))
                         .reduce((s, v) => s + v.days + v.sold_days, 0);
-                      return `Admissão ${formatDateBR(admission.date)}${admission.fromRegistration ? " (data do cadastro no sistema; corrija no cadastro do colaborador se for outra)" : ""} · períodos aquisitivos completos: ${ent.completedPeriods} · direito de ${ent.entitledDays} dias/período · já registrados: ${taken} dias.`;
+                      const remaining = ent.completedPeriods * ent.entitledDays - taken;
+                      const requested = (Number(vacDraft.days) || 0) + (Number(vacDraft.sold_days) || 0);
+                      const early = requested > remaining
+                        ? ` Atenção: saldo adquirido de ${Math.max(0, remaining)} dia(s) — registrar ${requested} dia(s) agora é férias antecipadas e o sistema vai pedir confirmação.`
+                        : "";
+                      return `Admissão ${formatDateBR(admission.date)}${admission.fromRegistration ? " (data do cadastro no sistema; corrija no cadastro do colaborador se for outra)" : ""} · períodos aquisitivos completos: ${ent.completedPeriods} · direito de ${ent.entitledDays} dias/período · já registrados: ${taken} dias · saldo adquirido: ${Math.max(0, remaining)} dias.${early}`;
                     })()}
                   </p>
                 )}
                 <div className="space-y-2">
                   {vacations.map((v) => (
-                    <div key={v.id} className="flex flex-wrap justify-between gap-2 rounded-lg border p-3 text-sm">
-                      <span>{employeeById.get(v.employee_id)?.name} · {formatDateBR(v.start_date)} a {formatDateBR(v.end_date)} · {v.days} dias
-                        {v.sold_days ? ` + ${v.sold_days} vendidos` : ""}{v.advance_thirteenth ? " · com 50% do 13º" : ""}</span>
-                      <Badge variant="secondary">{v.status}</Badge>
+                    <div key={v.id} className="space-y-2 rounded-lg border p-3 text-sm">
+                      <div className="flex flex-wrap justify-between gap-2">
+                        <span>{employeeById.get(v.employee_id)?.name} · {formatDateBR(v.start_date)} a {formatDateBR(v.end_date)} · {v.days} dias
+                          {v.sold_days ? ` + ${v.sold_days} vendidos` : ""}{v.advance_thirteenth ? " · com 50% do 13º" : ""}</span>
+                        <Badge variant={v.status === "pre_scheduled" ? "default" : "secondary"}>
+                          {VACATION_STATUS_LABEL[v.status] ?? v.status}
+                        </Badge>
+                      </div>
+                      {v.decision_reason && (
+                        <p className="text-muted-foreground">Motivo: {v.decision_reason}</p>
+                      )}
+                      {v.status === "pre_scheduled" && (
+                        <div className="flex flex-wrap gap-2">
+                          <Button size="sm" disabled={!canManage || busy !== null}
+                            onClick={() => approveVacation(v)}>
+                            {busy === `vac-approve-${v.id}` ? "Aprovando..." : "Aprovar e efetivar"}
+                          </Button>
+                          <Button size="sm" variant="outline" disabled={!canManage || busy !== null}
+                            onClick={() => setDecision({ vacation: v, kind: "rejected", reason: "" })}>
+                            Recusar
+                          </Button>
+                          <Button size="sm" variant="ghost" disabled={!canManage || busy !== null}
+                            onClick={() => setDecision({ vacation: v, kind: "cancelled", reason: "" })}>
+                            Cancelar pré-programação
+                          </Button>
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -1818,6 +2216,59 @@ export default function HrPayrollRuns() {
                   2ª até {settings.thirteenth_second_day}/{settings.thirteenth_second_month} (padrões legais).
                   Reserva na carteira continua pelo bruto mensal.
                 </p>
+                <div className="space-y-2 border-t pt-4">
+                  <p className="font-medium">Férias: liberação e alerta</p>
+                  <p className="text-sm text-muted-foreground">
+                    Pela lei: 12 meses de período aquisitivo para ganhar o direito e
+                    mais 12 meses de período concessivo para a empresa conceder;
+                    passou disso, paga em dobro. A regra abaixo é a interna da
+                    empresa (ex.: 12 meses e 15 dias, 14 meses, 1 ano e 6 meses) e
+                    só organiza quando ela costuma liberar — não muda o prazo legal.
+                  </p>
+                  <div className="flex flex-wrap items-end gap-3">
+                    <div className="space-y-1">
+                      <Label>Liberar com (meses de admissão)</Label>
+                      <Input type="number" min="0" max="24" className="w-32"
+                        value={vacConfigDraft?.months ?? String(settings.vacation_release_months)}
+                        onChange={(e) => setVacConfigDraft((d) => ({
+                          months: e.target.value,
+                          days: d?.days ?? String(settings.vacation_release_days),
+                          alertMonths: d?.alertMonths ?? String(settings.vacation_alert_months),
+                        }))} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Mais (dias)</Label>
+                      <Input type="number" min="0" max="31" className="w-24"
+                        value={vacConfigDraft?.days ?? String(settings.vacation_release_days)}
+                        onChange={(e) => setVacConfigDraft((d) => ({
+                          months: d?.months ?? String(settings.vacation_release_months),
+                          days: e.target.value,
+                          alertMonths: d?.alertMonths ?? String(settings.vacation_alert_months),
+                        }))} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Alerta começa (meses antes)</Label>
+                      <Input type="number" min="0" max="12" className="w-32"
+                        value={vacConfigDraft?.alertMonths ?? String(settings.vacation_alert_months)}
+                        onChange={(e) => setVacConfigDraft((d) => ({
+                          months: d?.months ?? String(settings.vacation_release_months),
+                          days: d?.days ?? String(settings.vacation_release_days),
+                          alertMonths: e.target.value,
+                        }))} />
+                    </div>
+                    <Button disabled={!canManage || busy !== null || !vacConfigDraft}
+                      onClick={() => void saveVacationConfig()}>
+                      {busy === "settings" ? "Salvando..." : "Salvar regra de férias"}
+                    </Button>
+                  </div>
+                  {(Number(vacConfigDraft?.months ?? settings.vacation_release_months) * 30 +
+                    Number(vacConfigDraft?.days ?? settings.vacation_release_days) < 360) && (
+                    <p className="text-sm text-amber-600">
+                      Atenção: liberar antes dos 12 meses legais é conceder férias
+                      antecipadas, com salário + 1/3 antes de o direito se completar.
+                    </p>
+                  )}
+                </div>
                 <div className="space-y-2">
                   <p className="font-medium">Feriados municipais</p>
                   {hr.companyHolidays.map((h) => (
@@ -1915,6 +2366,36 @@ export default function HrPayrollRuns() {
             </Card>
           </TabsContent>
         </Tabs>
+
+        <Dialog open={decision !== null} onOpenChange={(open) => { if (!open) setDecision(null); }}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>
+                {decision?.kind === "rejected"
+                  ? "Recusar pré-programação de férias?"
+                  : "Cancelar pré-programação de férias?"}
+              </DialogTitle>
+              <DialogDescription>
+                {decision
+                  ? `${employeeById.get(decision.vacation.employee_id)?.name ?? "Funcionário"} · ` +
+                    `${formatDateBR(decision.vacation.start_date)} a ${formatDateBR(decision.vacation.end_date)}. ` +
+                    "A pré-programação não gerou ausência nem holerite; o motivo fica registrado."
+                  : ""}
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-1">
+              <Label>Motivo</Label>
+              <Input value={decision?.reason ?? ""} placeholder="Ex.: período de pico, remarcar para outro mês"
+                onChange={(e) => setDecision((d) => d ? { ...d, reason: e.target.value } : d)} />
+            </div>
+            <DialogFooter>
+              <Button variant="outline" disabled={busy !== null} onClick={() => setDecision(null)}>Voltar</Button>
+              <Button disabled={busy !== null} onClick={() => void decideVacation()}>
+                {busy !== null ? "Registrando..." : "Confirmar"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
 
         <Dialog open={confirm !== null} onOpenChange={(open) => { if (!open) setConfirm(null); }}>
           <DialogContent>

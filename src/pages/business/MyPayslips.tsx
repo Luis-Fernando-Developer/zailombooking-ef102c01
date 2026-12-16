@@ -4,7 +4,7 @@
 // Rota: /:slug/admin/meus-holerites
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
-import { CheckCircle2, Printer, ReceiptText } from "lucide-react";
+import { CheckCircle2, Palmtree, Printer, ReceiptText } from "lucide-react";
 import { BusinessLayout } from "@/components/business/BusinessLayout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -13,7 +13,13 @@ import { supabase } from "@/lib/supabaseClient";
 import type { User } from "@supabase/supabase-js";
 import { useToast } from "@/hooks/use-toast";
 import { formatBRL, formatRegistration } from "@/lib/hrSalary";
-import { PAYROLL_KIND_LABEL, formatDateBR, type PayrollRunKind } from "@/lib/payroll";
+import {
+  PAYROLL_KIND_LABEL, addDays, formatDateBR, parseISODate, toISODate,
+  vacationEntitlement, type PayrollRunKind,
+} from "@/lib/payroll";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 
 interface Company { id: string; name: string; slug: string; owner_email: string | null }
 interface Payslip {
@@ -24,6 +30,19 @@ interface Payslip {
   published_at: string | null; acknowledged_at: string | null;
 }
 interface Item { id: string; payslip_id: string; kind: string; name: string; reference: string | null; amount: number; position: number }
+interface MyVacation {
+  id: string; start_date: string; end_date: string; days: number;
+  sold_days: number; advance_thirteenth: boolean; status: string;
+  decision_reason: string | null;
+}
+const VACATION_STATUS_LABEL: Record<string, string> = {
+  pre_scheduled: "Pré-programada (aguardando aprovação do RH)",
+  scheduled: "Aprovada e programada",
+  paid: "Paga",
+  taken: "Gozada",
+  rejected: "Recusada",
+  cancelled: "Cancelada",
+};
 interface RunInfo { id: string; kind: PayrollRunKind; competence_year: number; competence_month: number; payment_date: string | null; status: string }
 
 const MONTHS = ["Janeiro","Fevereiro","Março","Abril","Maio","Junho","Julho","Agosto","Setembro","Outubro","Novembro","Dezembro"];
@@ -40,6 +59,21 @@ export default function MyPayslips() {
   const [runs, setRuns] = useState<Map<string, RunInfo>>(new Map());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [myEmployee, setMyEmployee] = useState<
+    { id: string; admission_date: string | null; created_at: string | null } | null
+  >(null);
+  const [myVacations, setMyVacations] = useState<MyVacation[]>([]);
+  const [vacDraft, setVacDraft] = useState(
+    { start_date: "", days: "30", sold_days: "0", advance_thirteenth: false },
+  );
+
+  const loadVacations = useCallback(async (companyId: string) => {
+    const { data } = await supabase.from("employee_vacations")
+      .select("id,start_date,end_date,days,sold_days,advance_thirteenth,status,decision_reason")
+      .eq("company_id", companyId)
+      .order("start_date", { ascending: false });
+    setMyVacations((data || []) as MyVacation[]);
+  }, []);
 
   const load = useCallback(async (companyId: string) => {
     const { data: slips } = await supabase.from("payslips").select("*")
@@ -70,12 +104,15 @@ export default function MyPayslips() {
       if (!companyData || !authData.user) { setLoading(false); return; }
       setCompany(companyData as Company);
       setCurrentUser(authData.user);
-      const { data: employee } = await supabase.from("employees").select("id,role")
+      const { data: employee } = await supabase.from("employees")
+        .select("id,role,admission_date,created_at")
         .eq("company_id", companyData.id).eq("user_id", authData.user.id).maybeSingle();
+      if (employee) setMyEmployee(employee as typeof myEmployee);
       const isOwner = String(companyData.owner_email ?? "").trim().toLowerCase() ===
         String(authData.user.email ?? "").trim().toLowerCase();
       setUserRole(isOwner ? "owner" : employee?.role || "employee");
       await load(companyData.id);
+      await loadVacations(companyData.id);
       setLoading(false);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -92,6 +129,62 @@ export default function MyPayslips() {
     }
     toast({ title: "Ciência registrada", description: "O RH consegue ver que você viu este holerite." });
     if (company) await load(company.id);
+  };
+
+  const requestVacation = async () => {
+    if (!company || !myEmployee || busy) return;
+    if (!vacDraft.start_date) {
+      toast({ title: "Escolha a data de início das férias", variant: "destructive" });
+      return;
+    }
+    const admission = myEmployee.admission_date ?? myEmployee.created_at?.slice(0, 10);
+    if (!admission) {
+      toast({ title: "Sem data de admissão no cadastro", description: "Peça ao RH para cadastrar antes de pedir férias.", variant: "destructive" });
+      return;
+    }
+    const days = Math.min(30, Math.max(1, Number(vacDraft.days) || 30));
+    const soldDays = Math.min(10, Math.max(0, Number(vacDraft.sold_days) || 0));
+    const start = parseISODate(vacDraft.start_date);
+    const entitlement = vacationEntitlement({ admissionDate: admission, referenceDate: start });
+    setBusy("vacation-request");
+    const { error } = await supabase.from("employee_vacations").insert({
+      company_id: company.id, employee_id: myEmployee.id,
+      acquisition_start: entitlement.acquisitionStart,
+      acquisition_end: entitlement.acquisitionEnd,
+      start_date: vacDraft.start_date,
+      end_date: toISODate(addDays(start, days - 1)),
+      days, sold_days: soldDays,
+      advance_thirteenth: vacDraft.advance_thirteenth,
+      status: "pre_scheduled",
+      requested_by: currentUser?.id ?? null,
+      created_by: currentUser?.id ?? null,
+    });
+    setBusy(null);
+    if (error) {
+      toast({ title: "Não foi possível enviar o pedido", description: error.message, variant: "destructive" });
+      return;
+    }
+    toast({
+      title: "Pedido de férias enviado",
+      description: "Fica pré-programado e só vale depois da aprovação do RH.",
+    });
+    setVacDraft({ start_date: "", days: "30", sold_days: "0", advance_thirteenth: false });
+    await loadVacations(company.id);
+  };
+
+  const cancelVacationRequest = async (id: string) => {
+    if (!company || busy) return;
+    setBusy(`vac-cancel-${id}`);
+    const { error } = await supabase.from("employee_vacations")
+      .update({ status: "cancelled", decision_reason: "Cancelado pelo funcionário" })
+      .eq("id", id).eq("status", "pre_scheduled");
+    setBusy(null);
+    if (error) {
+      toast({ title: "Não foi possível cancelar", description: error.message, variant: "destructive" });
+      return;
+    }
+    toast({ title: "Pedido cancelado" });
+    await loadVacations(company.id);
   };
 
   const selected = payslips.find((p) => p.id === selectedId) ?? null;
@@ -115,6 +208,70 @@ export default function MyPayslips() {
             Só aparecem os holerites que o RH já disponibilizou, e só os seus.
           </p>
         </div>
+        {myEmployee && (
+          <Card className="print:hidden">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Palmtree className="h-5 w-5" /> Minhas férias
+              </CardTitle>
+              <CardDescription>
+                Peça o período que você quer: fica pré-programado e só entra em
+                vigor depois da aprovação do RH.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="flex flex-wrap items-end gap-2">
+                <div className="space-y-1">
+                  <Label>Início</Label>
+                  <Input type="date" value={vacDraft.start_date}
+                    onChange={(e) => setVacDraft((d) => ({ ...d, start_date: e.target.value }))} />
+                </div>
+                <div className="space-y-1">
+                  <Label>Dias</Label>
+                  <Input type="number" min="1" max="30" className="w-24" value={vacDraft.days}
+                    onChange={(e) => setVacDraft((d) => ({ ...d, days: e.target.value }))} />
+                </div>
+                <div className="space-y-1">
+                  <Label>Dias vendidos (abono)</Label>
+                  <Input type="number" min="0" max="10" className="w-28" value={vacDraft.sold_days}
+                    onChange={(e) => setVacDraft((d) => ({ ...d, sold_days: e.target.value }))} />
+                </div>
+                <label className="flex items-center gap-2 text-sm">
+                  <Switch checked={vacDraft.advance_thirteenth}
+                    onCheckedChange={(v) => setVacDraft((d) => ({ ...d, advance_thirteenth: v }))} />
+                  Adiantamento de 50% do 13º
+                </label>
+                <Button disabled={busy !== null} onClick={() => void requestVacation()}>
+                  {busy === "vacation-request" ? "Enviando..." : "Pedir férias"}
+                </Button>
+              </div>
+              <div className="space-y-2">
+                {myVacations.length === 0 && (
+                  <p className="text-sm text-muted-foreground">Nenhum pedido ou férias registradas ainda.</p>
+                )}
+                {myVacations.map((v) => (
+                  <div key={v.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-sm">
+                    <span>
+                      {formatDateBR(v.start_date)} a {formatDateBR(v.end_date)} · {v.days} dias
+                      {v.sold_days ? ` + ${v.sold_days} vendidos` : ""}
+                      {v.advance_thirteenth ? " · com 50% do 13º" : ""}
+                      {v.decision_reason ? ` · ${v.decision_reason}` : ""}
+                    </span>
+                    <span className="flex items-center gap-2">
+                      <Badge variant="secondary">{VACATION_STATUS_LABEL[v.status] ?? v.status}</Badge>
+                      {v.status === "pre_scheduled" && (
+                        <Button size="sm" variant="ghost" disabled={busy !== null}
+                          onClick={() => void cancelVacationRequest(v.id)}>
+                          {busy === `vac-cancel-${v.id}` ? "Cancelando..." : "Cancelar pedido"}
+                        </Button>
+                      )}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+        )}
         {payslips.length === 0 && (
           <Card><CardContent className="pt-6 text-sm text-muted-foreground">
             Nenhum holerite disponibilizado ainda. Quando o RH disponibilizar, ele aparece aqui antes do pagamento.
