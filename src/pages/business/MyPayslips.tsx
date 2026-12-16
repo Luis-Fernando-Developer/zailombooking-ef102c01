@@ -15,7 +15,7 @@ import { useToast } from "@/hooks/use-toast";
 import { formatBRL, formatRegistration } from "@/lib/hrSalary";
 import {
   PAYROLL_KIND_LABEL, addDays, formatDateBR, parseISODate, toISODate,
-  vacationEntitlement, type PayrollRunKind,
+  vacationDaysError, vacationEntitlement, type PayrollRunKind,
 } from "@/lib/payroll";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -142,8 +142,13 @@ export default function MyPayslips() {
       toast({ title: "Sem data de admissão no cadastro", description: "Peça ao RH para cadastrar antes de pedir férias.", variant: "destructive" });
       return;
     }
-    const days = Math.min(30, Math.max(1, Number(vacDraft.days) || 30));
-    const soldDays = Math.min(10, Math.max(0, Number(vacDraft.sold_days) || 0));
+    const days = Number(vacDraft.days);
+    const soldDays = vacDraft.sold_days.trim() === "" ? 0 : Number(vacDraft.sold_days);
+    const daysError = vacationDaysError(days, soldDays);
+    if (daysError) {
+      toast({ title: "Pedido não enviado", description: daysError, variant: "destructive" });
+      return;
+    }
     const start = parseISODate(vacDraft.start_date);
     const entitlement = vacationEntitlement({ admissionDate: admission, referenceDate: start });
     setBusy("vacation-request");
@@ -235,6 +240,15 @@ export default function MyPayslips() {
                   <Label>Dias vendidos (abono)</Label>
                   <Input type="number" min="0" max="10" className="w-28" value={vacDraft.sold_days}
                     onChange={(e) => setVacDraft((d) => ({ ...d, sold_days: e.target.value }))} />
+                  <p className="max-w-56 text-xs text-muted-foreground">
+                    Abono: a lei permite vender no máximo 1/3 das férias (10 dias em 30).
+                    Gozo + vendidos não passa de 30.
+                  </p>
+                  {vacationDaysError(Number(vacDraft.days), vacDraft.sold_days.trim() === "" ? 0 : Number(vacDraft.sold_days)) && (
+                    <p className="max-w-56 text-xs font-medium text-destructive">
+                      {vacationDaysError(Number(vacDraft.days), vacDraft.sold_days.trim() === "" ? 0 : Number(vacDraft.sold_days))}
+                    </p>
+                  )}
                 </div>
                 <label className="flex items-center gap-2 text-sm">
                   <Switch checked={vacDraft.advance_thirteenth}

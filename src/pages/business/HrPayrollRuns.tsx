@@ -12,6 +12,7 @@ import {
   Banknote,
   CalendarDays,
   CheckCircle2,
+  Info,
   Lock,
   Palmtree,
   Plus,
@@ -42,6 +43,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   Table,
   TableBody,
@@ -75,6 +77,8 @@ import {
   currentIrrfSettings,
   formatDateBR,
   indemnifiedNotice,
+  isFutureCompetence,
+  monthlyApurationStillOpen,
   irrfProgressive,
   monthlyPaymentDate,
   normalizeNotice,
@@ -96,6 +100,7 @@ import {
   toISODate,
   vacationAlertInfo,
   vacationAmounts,
+  vacationDaysError,
   vacationEntitlement,
   vacationReleaseDate,
   workedDaysInCompetence,
@@ -189,6 +194,13 @@ const TERMINATION_LABEL: Record<string, string> = {
   mutual_agreement: "Acordo (art. 484-A)",
   contract_end: "Fim de contrato",
 };
+const TERMINATION_INFO: Array<[string, string]> = [
+  ["Pedido de demissão", "o funcionário pede para sair. Aviso de 30 dias, sem multa de 40% do FGTS e sem seguro-desemprego."],
+  ["Dispensa sem justa causa", "a empresa manda embora sem falta grave. Aviso proporcional (30 dias + 3 por ano), multa de 40% do FGTS e direito ao seguro-desemprego."],
+  ["Dispensa com justa causa", "falta grave do funcionário. Perde aviso, férias proporcionais, 13º proporcional, multa e seguro-desemprego."],
+  ["Acordo (art. 484-A)", "os dois concordam em encerrar. Aviso e multa pela metade, saca 80% do FGTS, sem seguro-desemprego."],
+  ["Fim de contrato", "contrato com prazo certo que acabou. Sem aviso e sem multa, mas recebe férias e 13º proporcionais."],
+];
 const MONTHS = ["Janeiro","Fevereiro","Março","Abril","Maio","Junho","Julho","Agosto","Setembro","Outubro","Novembro","Dezembro"];
 
 export default function HrPayrollRuns() {
@@ -225,6 +237,7 @@ export default function HrPayrollRuns() {
   const [irrfDraft, setIrrfDraft] = useState<Array<{ salary_from: string; salary_to: string; rate: string; deduction: string }> | null>(null);
   const [reopenReason, setReopenReason] = useState("");
   const [activeTab, setActiveTab] = useState("runs");
+  const [termInfoOpen, setTermInfoOpen] = useState(false);
   const [decision, setDecision] = useState<
     { vacation: Vacation; kind: "rejected" | "cancelled"; reason: string } | null
   >(null);
@@ -327,6 +340,17 @@ export default function HrPayrollRuns() {
     if (!company || busy) return;
     const year = Number(competence.year);
     const month = Number(competence.month);
+    // Competência futura não gera nem rascunho: o mês ainda não foi
+    // trabalhado. Férias e rescisão entram com competência própria
+    // (extra) e podem ser programadas para frente, por isso ficam fora.
+    if (!extra && isFutureCompetence(year, month)) {
+      toast({
+        title: "Competência futura não pode ser criada",
+        description: `${MONTHS[month - 1]}/${year} ainda não chegou: folha mensal, adiantamento e 13º só podem ser criados até o mês corrente.`,
+        variant: "destructive",
+      });
+      return;
+    }
     const settings = hr.payrollSettings;
     const period = apurationPeriod(year, month, settings.apuration_cut_day);
     let paymentDate: string | null = null;
@@ -924,7 +948,12 @@ export default function HrPayrollRuns() {
       await supabase.from("payroll_runs")
         .update({ status: "calculated", updated_at: new Date().toISOString() })
         .eq("id", run.id);
-      toast({ title: "Folha calculada", description: `${slips.length} holerite(s) em rascunho. Confira e disponibilize.` });
+      toast({
+        title: "Folha calculada",
+        description: monthlyApurationStillOpen({ kind: run.kind, apurationEnd: run.apuration_end })
+          ? `${slips.length} holerite(s) em rascunho, como prévia: a apuração fecha em ${formatDateBR(run.apuration_end)} e falta, atraso e hora extra ainda podem mudar. Disponibilizar só depois do fechamento.`
+          : `${slips.length} holerite(s) em rascunho. Confira e disponibilize.`,
+      });
       await loadAll(company.id);
       await loadRunDetails(run.id);
     } catch (error) {
@@ -937,6 +966,14 @@ export default function HrPayrollRuns() {
   // --------------------------------------------------------------- ações
   const publishRun = async (run: Run) => {
     if (!company || busy) return;
+    if (monthlyApurationStillOpen({ kind: run.kind, apurationEnd: run.apuration_end })) {
+      toast({
+        title: "Apuração ainda não fechou",
+        description: `Esta folha é prévia até ${formatDateBR(run.apuration_end)}. Falta, atraso e hora extra ainda mudam; disponibilize os holerites depois do fechamento da apuração.`,
+        variant: "destructive",
+      });
+      return;
+    }
     setBusy("publish");
     const drafts = payslips.filter((p) => p.status === "draft");
     // Versões anteriores publicadas viram histórico.
@@ -959,6 +996,14 @@ export default function HrPayrollRuns() {
 
   const markPaid = async (run: Run) => {
     if (!company || busy) return;
+    if (monthlyApurationStillOpen({ kind: run.kind, apurationEnd: run.apuration_end })) {
+      toast({
+        title: "Apuração ainda não fechou",
+        description: `A folha mensal só pode ser marcada como paga depois do fechamento da apuração, em ${formatDateBR(run.apuration_end)}.`,
+        variant: "destructive",
+      });
+      return;
+    }
     setBusy("paid");
     const { error } = await supabase.from("payroll_runs")
       .update({ status: "paid", paid_at: new Date().toISOString(), updated_at: new Date().toISOString() })
@@ -1035,8 +1080,13 @@ export default function HrPayrollRuns() {
       toast({ title: "Funcionário sem data de admissão", description: "Cadastre a admissão antes das férias.", variant: "destructive" });
       return;
     }
-    const days = Math.min(30, Math.max(1, Number(vacDraft.days) || 30));
-    const soldDays = Math.min(10, Math.max(0, Number(vacDraft.sold_days) || 0));
+    const days = Number(vacDraft.days);
+    const soldDays = vacDraft.sold_days.trim() === "" ? 0 : Number(vacDraft.sold_days);
+    const daysError = vacationDaysError(days, soldDays);
+    if (daysError) {
+      toast({ title: "Férias não registradas", description: daysError, variant: "destructive" });
+      return;
+    }
     const start = parseISODate(vacDraft.start_date);
     const end = addDays(start, days - 1);
     const entitlement = vacationEntitlement({
@@ -1131,6 +1181,15 @@ export default function HrPayrollRuns() {
   // em vigor (ausência na escala + folha de férias).
   const approveVacation = (vacation: Vacation) => {
     if (!company || busy) return;
+    const daysError = vacationDaysError(vacation.days, vacation.sold_days);
+    if (daysError) {
+      toast({
+        title: "Não dá para aprovar estas férias",
+        description: `${daysError} Recuse esta pré-programação e peça uma nova dentro do limite.`,
+        variant: "destructive",
+      });
+      return;
+    }
     const employee = employeeById.get(vacation.employee_id);
     const admission = employee ? effectiveAdmission(employee) : null;
     let earlyNote = "";
@@ -1622,6 +1681,17 @@ export default function HrPayrollRuns() {
                 <CardContent className="space-y-4">
                   {selectedRun && (
                     <>
+                      {monthlyApurationStillOpen({ kind: selectedRun.kind, apurationEnd: selectedRun.apuration_end }) && (
+                        <p className="flex gap-2 rounded-lg border border-amber-500/50 p-3 text-sm text-amber-600">
+                          <AlertTriangle className="h-4 w-4 shrink-0" />
+                          <span>
+                            Prévia: a apuração fecha em {formatDateBR(selectedRun.apuration_end)} e ainda não
+                            acabou. O salário aparece cheio, mas falta, atraso e hora extra ainda podem mudar
+                            até lá. Calcular para conferir pode; disponibilizar holerites e marcar como paga
+                            só depois do fechamento da apuração.
+                          </span>
+                        </p>
+                      )}
                       <div className="flex flex-wrap gap-2">
                         <Button disabled={!canManage || busy !== null || selectedRun.status === "published" || selectedRun.status === "paid"}
                           onClick={() => void calculateRun(selectedRun)}>
@@ -1629,7 +1699,8 @@ export default function HrPayrollRuns() {
                           {busy === "calculate" ? "Calculando..." : "Calcular"}
                         </Button>
                         <Button variant="outline"
-                          disabled={!canManage || busy !== null || selectedRun.status !== "calculated" || payslips.every((p) => p.status !== "draft")}
+                          disabled={!canManage || busy !== null || selectedRun.status !== "calculated" || payslips.every((p) => p.status !== "draft") || monthlyApurationStillOpen({ kind: selectedRun.kind, apurationEnd: selectedRun.apuration_end })}
+                          title={monthlyApurationStillOpen({ kind: selectedRun.kind, apurationEnd: selectedRun.apuration_end }) ? `Apuração fecha em ${formatDateBR(selectedRun.apuration_end)}: disponibilizar só depois do fechamento.` : undefined}
                           onClick={() => setConfirm({
                             title: "Disponibilizar holerites?",
                             description: "Cada funcionário passa a ver só o próprio holerite, congelado nesta versão. Correção depois exige reabrir e gera nova versão.",
@@ -1639,7 +1710,8 @@ export default function HrPayrollRuns() {
                           {busy === "publish" ? "Disponibilizando..." : "Disponibilizar holerites"}
                         </Button>
                         <Button variant="outline"
-                          disabled={!canManage || busy !== null || selectedRun.status !== "published"}
+                          disabled={!canManage || busy !== null || selectedRun.status !== "published" || monthlyApurationStillOpen({ kind: selectedRun.kind, apurationEnd: selectedRun.apuration_end })}
+                          title={monthlyApurationStillOpen({ kind: selectedRun.kind, apurationEnd: selectedRun.apuration_end }) ? `Apuração fecha em ${formatDateBR(selectedRun.apuration_end)}: marcar como paga só depois do fechamento.` : undefined}
                           onClick={() => setConfirm({
                             title: "Marcar folha como paga?",
                             description: "Registra o pagamento nesta data. O dinheiro em si continua fora do sistema.",
@@ -1922,6 +1994,15 @@ export default function HrPayrollRuns() {
                     <Label>Dias vendidos (abono)</Label>
                     <Input type="number" min="0" max="10" className="w-28" value={vacDraft.sold_days}
                       onChange={(e) => setVacDraft((p) => ({ ...p, sold_days: e.target.value }))} />
+                    <p className="max-w-56 text-xs text-muted-foreground">
+                      Abono: a lei permite vender no máximo 1/3 das férias (10 dias em 30).
+                      Gozo + vendidos não passa de 30.
+                    </p>
+                    {vacationDaysError(Number(vacDraft.days), vacDraft.sold_days.trim() === "" ? 0 : Number(vacDraft.sold_days)) && (
+                      <p className="max-w-56 text-xs font-medium text-destructive">
+                        {vacationDaysError(Number(vacDraft.days), vacDraft.sold_days.trim() === "" ? 0 : Number(vacDraft.sold_days))}
+                      </p>
+                    )}
                   </div>
                   <label className="flex items-center gap-2 text-sm">
                     <Switch checked={vacDraft.advance_thirteenth}
@@ -2013,7 +2094,30 @@ export default function HrPayrollRuns() {
                     </Select>
                   </div>
                   <div className="space-y-1">
-                    <Label>Tipo</Label>
+                    <div className="flex items-center gap-1">
+                      <Label>Tipo</Label>
+                      <Popover open={termInfoOpen} onOpenChange={setTermInfoOpen}>
+                        <PopoverTrigger asChild>
+                          <button type="button" aria-label="Explicação dos tipos de desligamento"
+                            className="rounded-full p-1 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            onMouseEnter={() => { if (window.matchMedia("(hover: hover)").matches) setTermInfoOpen(true); }}
+                            onMouseLeave={() => { if (window.matchMedia("(hover: hover)").matches) setTermInfoOpen(false); }}>
+                            <Info className="h-4 w-4" />
+                          </button>
+                        </PopoverTrigger>
+                        <PopoverContent align="start"
+                          onMouseEnter={() => { if (window.matchMedia("(hover: hover)").matches) setTermInfoOpen(true); }}
+                          onMouseLeave={() => { if (window.matchMedia("(hover: hover)").matches) setTermInfoOpen(false); }}
+                          className="max-h-[70vh] w-[min(22rem,calc(100vw-2rem))] overflow-y-auto text-sm">
+                          <p className="mb-2 font-medium">Tipos de desligamento</p>
+                          <ul className="space-y-2">
+                            {TERMINATION_INFO.map(([label, text]) => (
+                              <li key={label}><strong>{label}:</strong> {text}</li>
+                            ))}
+                          </ul>
+                        </PopoverContent>
+                      </Popover>
+                    </div>
                     <Select value={termDraft.termination_type} onValueChange={(v) => setTermDraft((p) => ({
                       ...p,
                       termination_type: v,

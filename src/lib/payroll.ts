@@ -178,6 +178,51 @@ export function apurationPeriod(
   return { start: toISODate(start), end: toISODate(end) };
 }
 
+/** Competência além do mês corrente (ex.: criar janeiro estando em dezembro). */
+export function isFutureCompetence(
+  competenceYear: number, competenceMonth: number, today: Date = new Date(),
+): boolean {
+  return competenceYear > today.getFullYear() ||
+    (competenceYear === today.getFullYear() && competenceMonth > today.getMonth() + 1);
+}
+
+/**
+ * Folha mensal cuja apuração ainda não fechou: pode calcular como
+ * prévia/rascunho, mas disponibilizar holerite e marcar como paga só
+ * depois do último dia da apuração (mês fechado ou corte configurado),
+ * porque falta, atraso e hora extra ainda mudam até lá. Adiantamento,
+ * férias, 13º e rescisão têm regra própria e não entram nesta trava.
+ */
+export function monthlyApurationStillOpen(input: {
+  kind: string; apurationEnd: string | null; today?: Date;
+}): boolean {
+  if (input.kind !== "monthly" || !input.apurationEnd) return false;
+  return toISODate(input.today ?? new Date()) <= input.apurationEnd;
+}
+
+/** Abono pecuniário: a lei permite vender no máximo 1/3 das férias. */
+export const VACATION_SOLD_DAYS_MAX = 10;
+
+/**
+ * Valida gozo + dias vendidos sem cortar em silêncio: acima do limite
+ * não salva, com o motivo. Retorna a mensagem de erro ou null.
+ */
+export function vacationDaysError(days: number, soldDays: number): string | null {
+  if (!Number.isInteger(days) || days < 1 || days > 30) {
+    return "Dias de gozo: informe de 1 a 30 dias.";
+  }
+  if (!Number.isInteger(soldDays) || soldDays < 0) {
+    return "Dias vendidos (abono): informe 0 ou mais dias.";
+  }
+  if (soldDays > VACATION_SOLD_DAYS_MAX) {
+    return `Dias vendidos acima do limite: a lei permite vender no máximo 1/3 das férias, ou seja, ${VACATION_SOLD_DAYS_MAX} dias em 30. Você informou ${soldDays}. Reduza para ${VACATION_SOLD_DAYS_MAX} ou menos.`;
+  }
+  if (days + soldDays > 30) {
+    return `Gozo (${days}) + dias vendidos (${soldDays}) passa de 30 dias. Quem vende ${soldDays} dia(s) descansa no máximo ${30 - soldDays}; ajuste os dias de gozo.`;
+  }
+  return null;
+}
+
 // ------------------------------------------------------------------ IRRF
 export interface IrrfBracket {
   competence_year: number;
