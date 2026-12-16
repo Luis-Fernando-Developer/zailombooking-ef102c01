@@ -285,7 +285,9 @@ export function useHrStructure(companyId: string | null): HrStructure {
           thirteenth_first_day: Number(d.thirteenth_first_day ?? 30),
           thirteenth_second_month: Number(d.thirteenth_second_month ?? 12),
           thirteenth_second_day: Number(d.thirteenth_second_day ?? 20),
-          vacation_release_months: Number(d.vacation_release_months ?? 12),
+          // 12 meses é o mínimo legal (2282): valor antigo abaixo disso
+          // é tratado como 12 até a migration corrigir a linha.
+          vacation_release_months: Math.max(12, Number(d.vacation_release_months ?? 12)),
           vacation_release_days: Number(d.vacation_release_days ?? 0),
           vacation_alert_months: Number(d.vacation_alert_months ?? 2),
         });

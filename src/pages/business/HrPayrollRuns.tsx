@@ -1196,37 +1196,22 @@ export default function HrPayrollRuns() {
     const months = Number(vacConfigDraft.months);
     const days = Number(vacConfigDraft.days);
     const alertMonths = Number(vacConfigDraft.alertMonths);
-    if (!Number.isInteger(months) || months < 0 || months > 24 ||
+    if (!Number.isInteger(months) || months < 12 || months > 24 ||
         !Number.isInteger(days) || days < 0 || days > 31 ||
         !Number.isInteger(alertMonths) || alertMonths < 0 || alertMonths > 12) {
       toast({
         title: "Configuração de férias inválida",
-        description: "Liberação: 0 a 24 meses e 0 a 31 dias. Alerta: 0 a 12 meses de antecedência.",
+        description: "Liberação: 12 a 24 meses e 0 a 31 dias (12 meses é o mínimo legal). Alerta: 0 a 12 meses de antecedência.",
         variant: "destructive",
       });
       return;
     }
-    const doSave = async () => {
-      await saveSettings({
-        vacation_release_months: months,
-        vacation_release_days: days,
-        vacation_alert_months: alertMonths,
-      });
-      setVacConfigDraft(null);
-    };
-    if (months * 30 + days < 12 * 30) {
-      setConfirm({
-        title: "Liberar férias antes dos 12 meses legais?",
-        description:
-          "O período aquisitivo legal é de 12 meses. Liberar antes disso " +
-          "significa conceder férias antecipadas, pagas com salário + 1/3 " +
-          "antes de o direito se completar. Confirmar só se for a regra " +
-          "intencional da empresa.",
-        action: doSave,
-      });
-      return;
-    }
-    await doSave();
+    await saveSettings({
+      vacation_release_months: months,
+      vacation_release_days: days,
+      vacation_alert_months: alertMonths,
+    });
+    setVacConfigDraft(null);
   };
 
   const createTermination = async (confirmedNoReduction = false) => {
@@ -2221,14 +2206,14 @@ export default function HrPayrollRuns() {
                   <p className="text-sm text-muted-foreground">
                     Pela lei: 12 meses de período aquisitivo para ganhar o direito e
                     mais 12 meses de período concessivo para a empresa conceder;
-                    passou disso, paga em dobro. A regra abaixo é a interna da
-                    empresa (ex.: 12 meses e 15 dias, 14 meses, 1 ano e 6 meses) e
-                    só organiza quando ela costuma liberar — não muda o prazo legal.
+                    passou disso, paga em dobro. 12 meses é o mínimo legal: a
+                    empresa só pode liberar depois disso (ex.: 12 meses e 15 dias,
+                    14 meses, 1 ano e 6 meses).
                   </p>
                   <div className="flex flex-wrap items-end gap-3">
                     <div className="space-y-1">
                       <Label>Liberar com (meses de admissão)</Label>
-                      <Input type="number" min="0" max="24" className="w-32"
+                      <Input type="number" min="12" max="24" className="w-32"
                         value={vacConfigDraft?.months ?? String(settings.vacation_release_months)}
                         onChange={(e) => setVacConfigDraft((d) => ({
                           months: e.target.value,
@@ -2256,16 +2241,17 @@ export default function HrPayrollRuns() {
                           alertMonths: e.target.value,
                         }))} />
                     </div>
-                    <Button disabled={!canManage || busy !== null || !vacConfigDraft}
+                    <Button disabled={!canManage || busy !== null || !vacConfigDraft ||
+                      Number(vacConfigDraft.months) < 12 || Number(vacConfigDraft.months) > 24}
                       onClick={() => void saveVacationConfig()}>
                       {busy === "settings" ? "Salvando..." : "Salvar regra de férias"}
                     </Button>
                   </div>
-                  {(Number(vacConfigDraft?.months ?? settings.vacation_release_months) * 30 +
-                    Number(vacConfigDraft?.days ?? settings.vacation_release_days) < 360) && (
-                    <p className="text-sm text-amber-600">
-                      Atenção: liberar antes dos 12 meses legais é conceder férias
-                      antecipadas, com salário + 1/3 antes de o direito se completar.
+                  {(Number(vacConfigDraft?.months ?? settings.vacation_release_months) < 12) && (
+                    <p className="text-sm text-destructive">
+                      12 meses é o mínimo legal do período aquisitivo. A empresa só
+                      pode liberar as férias depois disso, então a regra não pode
+                      ficar abaixo de 12 meses.
                     </p>
                   )}
                 </div>
