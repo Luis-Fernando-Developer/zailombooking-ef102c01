@@ -7,8 +7,12 @@ import {
   Download,
   FileCode2,
   Landmark,
+  KeyRound,
   RefreshCw,
+  Send,
   ShieldAlert,
+  ShieldCheck,
+  Trash2,
   Users,
 } from "lucide-react";
 import { BusinessLayout } from "@/components/business/BusinessLayout";
@@ -19,6 +23,10 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import {
   Select,
   SelectContent,
@@ -62,12 +70,121 @@ import {
  * dos funcionários fixos e fila de eventos S-1000/S-2200/S-2299/
  * S-2230/S-1200/S-1210 no leiaute S-1.3.
  *
- * O XML gerado é prévia sem assinatura. Transmitir de verdade exige
- * certificado digital A1 da empresa e credenciamento — ainda não
- * temos, então nada aqui finge transmissão (ver aviso na tela).
+ * Cofre + transmissão: o arquivo .pfx/.p12 e a senha são enviados
+ * uma única vez para a Edge Function esocial-transmit, que os guarda
+ * criptografados no servidor; nunca voltam para esta tela (só
+ * titular/validade/metadados). A mesma função assina e transmite os
+ * eventos validados e reconsulta o lote pelo protocolo. Sem
+ * certificado válido no cofre a transmissão fica bloqueada — gerar
+ * e validar eventos continua funcionando.
  */
 
 type Row = Record<string, any>;
+
+/** Espaço do cofre: certificado da empresa ou do procurador (contador). */
+type CertificateSlot = "own" | "proxy";
+
+/** Metadados que o cofre devolve — nunca o arquivo nem a senha. */
+interface VaultCertificate {
+  slot: CertificateSlot;
+  holder: string | null;
+  expires_at: string | null;
+  file_name: string | null;
+  file_size: number | null;
+  fingerprint: string | null;
+  uploaded_at: string | null;
+}
+
+interface TransmitResult {
+  event_id: string;
+  status: "transmitted" | "error";
+  receipt_number?: string | null;
+  error?: string | null;
+}
+
+interface TransmissionOutcome {
+  results: TransmitResult[];
+  protocol: string | null;
+  environment: string | null;
+}
+
+const SLOT_LABELS: Record<CertificateSlot, string> = {
+  own: "Certificado da empresa",
+  proxy: "Certificado do procurador (contador)",
+};
+
+const MAX_CERTIFICATE_BYTES = 100 * 1024;
+
+/**
+ * Traduz o erro da Edge Function para português claro. A função pode
+ * responder {ok:false, error, message} no corpo (mesmo com HTTP de
+ * erro, que o supabase-js entrega em error.context) — a mensagem dela
+ * já vem em português e é preferida; os códigos conhecidos têm texto
+ * próprio aqui.
+ */
+function esocialFunctionError(data: any, invokeError: any): string {
+  const code = String(data?.error ?? "");
+  const message = String(data?.message ?? "").trim();
+  const known: Record<string, string> = {
+    vault_key_missing:
+      "O cofre ainda não foi configurado no servidor (chave de criptografia ausente). Avise o suporte; nada foi guardado.",
+    wrong_password:
+      "Senha do certificado incorreta: não foi possível abrir o arquivo com essa senha.",
+    invalid_password:
+      "Senha do certificado incorreta: não foi possível abrir o arquivo com essa senha.",
+    invalid_certificate:
+      "Arquivo inválido: não é um certificado A1 (.pfx/.p12) válido ou está corrompido.",
+    invalid_file:
+      "Arquivo inválido: envie o certificado A1 em formato .pfx ou .p12.",
+    certificate_expired:
+      "O certificado está vencido. Renove o certificado e guarde o novo no cofre.",
+    certificate_not_found:
+      "Nenhum certificado guardado no cofre para esta forma de envio. Guarde o certificado antes de transmitir.",
+    no_certificate:
+      "Nenhum certificado guardado no cofre para esta forma de envio. Guarde o certificado antes de transmitir.",
+    no_validated_events:
+      "Não há eventos validados para transmitir. Gere e valide os eventos primeiro.",
+  };
+  if (known[code]) return known[code];
+  if (message) return message;
+  if (/password|senha/i.test(code))
+    return "Senha do certificado incorreta: não foi possível abrir o arquivo com essa senha.";
+  if (invokeError?.message)
+    return `Não foi possível falar com o serviço de transmissão (${invokeError.message}). Confira a conexão e tente de novo.`;
+  return "O serviço de transmissão recusou a operação. Tente de novo; se repetir, avise o suporte.";
+}
+
+/**
+ * Chama a Edge Function esocial-transmit e normaliza o retorno:
+ * sucesso devolve o corpo; qualquer {ok:false} ou erro de invocação
+ * vira Error com mensagem em português para a tela mostrar.
+ */
+async function invokeEsocialTransmit(body: Record<string, unknown>): Promise<any> {
+  const { data, error } = await supabase.functions.invoke("esocial-transmit", { body });
+  if (error) {
+    let payload: any = data ?? null;
+    try {
+      const context = (error as any)?.context;
+      if (!payload && context && typeof context.json === "function")
+        payload = await context.clone().json();
+    } catch {
+      // Corpo ilegível: cai na mensagem genérica abaixo.
+    }
+    throw new Error(esocialFunctionError(payload, error));
+  }
+  if (!data || data.ok === false) throw new Error(esocialFunctionError(data, null));
+  return data;
+}
+
+/** Lê o arquivo escolhido como base64 (sem o prefixo data:). */
+async function fileToBase64(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk)
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  return btoa(binary);
+}
 
 const EDUCATION_OPTIONS: Array<[string, string]> = [
   ["01", "Analfabeto"],
@@ -149,9 +266,24 @@ export default function HrEsocial() {
   const [employees, setEmployees] = useState<EsocialEmployee[]>([]);
   const [savedSettings, setSavedSettings] = useState<EmployerEsocialSettings | null>(null);
   const [settingsForm, setSettingsForm] = useState(emptySettingsForm);
-  // Senha do A1: fica só nesta tela, nunca é enviada nem guardada.
-  // Sem cofre na arquitetura atual, o envio anota só metadados.
+  // Senha do A1: digitada para guardar no cofre, enviada uma vez à
+  // Edge Function e limpa da tela logo depois da tentativa.
   const [certificatePassword, setCertificatePassword] = useState("");
+  const [certificateFile, setCertificateFile] = useState<File | null>(null);
+  const [certificateFileInputKey, setCertificateFileInputKey] = useState(0);
+  // null = ainda não consultado (ou consulta falhou); [] = cofre vazio.
+  const [vaultCertificates, setVaultCertificates] = useState<VaultCertificate[] | null>(null);
+  const [vaultLoading, setVaultLoading] = useState(false);
+  const [vaultError, setVaultError] = useState<string | null>(null);
+  const [uploadingCertificate, setUploadingCertificate] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<CertificateSlot | null>(null);
+  const [removingSlot, setRemovingSlot] = useState<CertificateSlot | null>(null);
+  const [transmitConfirmOpen, setTransmitConfirmOpen] = useState(false);
+  const [transmitting, setTransmitting] = useState(false);
+  const [transmissionError, setTransmissionError] = useState<string | null>(null);
+  const [lastTransmission, setLastTransmission] = useState<TransmissionOutcome | null>(null);
+  const [checkingProtocol, setCheckingProtocol] = useState<string | null>(null);
   const [events, setEvents] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
   const [migrationMissing, setMigrationMissing] = useState(false);
@@ -212,6 +344,7 @@ export default function HrEsocial() {
       if (ce) throw ce;
       setCompany(c);
       await loadCompanyData(c.id);
+      await loadVaultCertificates(c.id);
     } catch (e: any) {
       toast({ title: "Erro ao carregar o eSocial", description: e.message, variant: "destructive" });
     } finally {
@@ -313,19 +446,216 @@ export default function HrEsocial() {
     });
   }
 
+  /**
+   * Consulta o que está guardado no cofre (empresa e procurador).
+   * Falha aqui não derruba a tela: gerar/validar continua, e o erro
+   * aparece no cartão do certificado com botão de tentar de novo.
+   */
+  async function loadVaultCertificates(companyId: string) {
+    setVaultLoading(true);
+    try {
+      const data = await invokeEsocialTransmit({
+        action: "certificate_status",
+        company_id: companyId,
+      });
+      setVaultCertificates(
+        Array.isArray(data.certificates) ? (data.certificates as VaultCertificate[]) : [],
+      );
+      setVaultError(null);
+    } catch (e: any) {
+      setVaultCertificates(null);
+      setVaultError(e.message);
+    } finally {
+      setVaultLoading(false);
+    }
+  }
+
+  function vaultCertificate(slot: CertificateSlot): VaultCertificate | null {
+    return vaultCertificates?.find((c) => c.slot === slot) ?? null;
+  }
+
+  /** Guarda arquivo + senha no cofre, no espaço da forma de envio. */
+  async function uploadCertificate() {
+    if (!company || uploadingCertificate) return;
+    const slot: CertificateSlot =
+      settingsForm.transmission_mode === "accountant_proxy" ? "proxy" : "own";
+    const fail = (message: string) => {
+      setUploadError(message);
+      toast({ title: "Não foi possível guardar no cofre", description: message, variant: "destructive" });
+    };
+    if (!certificateFile) return fail("Escolha o arquivo do certificado (.pfx ou .p12).");
+    if (!/\.(pfx|p12)$/i.test(certificateFile.name))
+      return fail("Arquivo inválido: o certificado A1 precisa ser .pfx ou .p12.");
+    if (certificateFile.size > MAX_CERTIFICATE_BYTES)
+      return fail("Arquivo grande demais: o certificado A1 tem no máximo 100 KB. Confira se escolheu o arquivo certo.");
+    if (!certificatePassword)
+      return fail("Digite a senha do certificado: sem ela o cofre não consegue abrir nem usar o arquivo.");
+    setUploadingCertificate(true);
+    setUploadError(null);
+    try {
+      const data = await invokeEsocialTransmit({
+        action: "upload_certificate",
+        company_id: company.id,
+        slot,
+        file_name: certificateFile.name,
+        file_base64: await fileToBase64(certificateFile),
+        password: certificatePassword,
+      });
+      const certificate = data.certificate as VaultCertificate | undefined;
+      if (certificate) {
+        setVaultCertificates((current) => [
+          ...(current ?? []).filter((c) => c.slot !== certificate.slot),
+          certificate,
+        ]);
+        setVaultError(null);
+        if (certificate.slot === "own") {
+          // Titular/validade passam a ser os do certificado de
+          // verdade (resposta do cofre), não os digitados.
+          setSettingsForm((f) => ({
+            ...f,
+            certificate_status: "configured",
+            certificate_holder: certificate.holder ?? "",
+            certificate_expires_at: certificate.expires_at
+              ? String(certificate.expires_at).slice(0, 10)
+              : "",
+            certificate_file_name: certificate.file_name ?? "",
+            certificate_file_size:
+              certificate.file_size !== null && certificate.file_size !== undefined
+                ? String(certificate.file_size)
+                : "",
+          }));
+        }
+      } else {
+        await loadVaultCertificates(company.id);
+      }
+      setCertificateFile(null);
+      setCertificateFileInputKey((k) => k + 1);
+      toast({
+        title: "Certificado guardado no cofre",
+        description: certificate?.holder
+          ? `Titular: ${certificate.holder} · validade ${formatDate(certificate.expires_at)}. Arquivo e senha ficam criptografados no servidor.`
+          : "Arquivo e senha ficam criptografados no servidor e não voltam para a tela.",
+      });
+    } catch (e: any) {
+      fail(e.message);
+    } finally {
+      // A senha sai da tela depois da tentativa, dê certo ou não.
+      setCertificatePassword("");
+      setUploadingCertificate(false);
+    }
+  }
+
+  async function removeCertificate(slot: CertificateSlot) {
+    if (!company || removingSlot) return;
+    setRemovingSlot(slot);
+    try {
+      await invokeEsocialTransmit({
+        action: "remove_certificate",
+        company_id: company.id,
+        slot,
+      });
+      setVaultCertificates((current) => (current ?? []).filter((c) => c.slot !== slot));
+      if (slot === "own")
+        setSettingsForm((f) => ({ ...f, certificate_status: "not_configured" }));
+      setRemoveTarget(null);
+      toast({
+        title: "Certificado removido do cofre",
+        description: "A transmissão fica bloqueada até guardar um certificado válido de novo.",
+      });
+    } catch (e: any) {
+      toast({ title: "Não foi possível remover", description: e.message, variant: "destructive" });
+    } finally {
+      setRemovingSlot(null);
+    }
+  }
+
+  function applyTransmissionOutcome(data: any) {
+    setLastTransmission({
+      results: Array.isArray(data.results) ? (data.results as TransmitResult[]) : [],
+      protocol: data.protocol ?? null,
+      environment: data.environment ?? null,
+    });
+    setTransmissionError(null);
+  }
+
+  /** Transmite exatamente os eventos validados confirmados na tela. */
+  async function transmitValidated(eventIds: string[]) {
+    if (!company || transmitting || !eventIds.length) return;
+    setTransmitting(true);
+    setTransmissionError(null);
+    try {
+      const data = await invokeEsocialTransmit({
+        action: "transmit",
+        company_id: company.id,
+        event_ids: eventIds,
+      });
+      applyTransmissionOutcome(data);
+      const results: TransmitResult[] = Array.isArray(data.results) ? data.results : [];
+      const ok = results.filter((r) => r.status === "transmitted").length;
+      toast({
+        title: ok ? `${ok} evento(s) transmitido(s)` : "Nenhum evento transmitido",
+        description: data.protocol
+          ? `Protocolo do lote: ${data.protocol}. Veja recibo/erro de cada evento na fila.`
+          : "Veja recibo/erro de cada evento na fila.",
+        variant: ok ? undefined : "destructive",
+      });
+      setTransmitConfirmOpen(false);
+      await loadCompanyData(company.id);
+    } catch (e: any) {
+      // Bloqueio (sem certificado, vencido, sem validados) fica
+      // visível na fila, não só no aviso passageiro.
+      setTransmissionError(e.message);
+      setTransmitConfirmOpen(false);
+      toast({ title: "Transmissão bloqueada", description: e.message, variant: "destructive" });
+    } finally {
+      setTransmitting(false);
+    }
+  }
+
+  /** Reconsulta um lote enviado cujo recibo ainda não chegou. */
+  async function checkBatch(protocol: string) {
+    if (!company || checkingProtocol) return;
+    setCheckingProtocol(protocol);
+    setTransmissionError(null);
+    try {
+      const data = await invokeEsocialTransmit({
+        action: "check_batch",
+        company_id: company.id,
+        protocol,
+      });
+      applyTransmissionOutcome({ ...data, protocol: data.protocol ?? protocol });
+      toast({ title: "Lote reconsultado", description: `Protocolo ${protocol}: veja o resultado de cada evento na fila.` });
+      await loadCompanyData(company.id);
+    } catch (e: any) {
+      setTransmissionError(e.message);
+      toast({ title: "Não foi possível reconsultar o lote", description: e.message, variant: "destructive" });
+    } finally {
+      setCheckingProtocol(null);
+    }
+  }
+
   async function saveSettings() {
     if (!company || savingSettings) return;
     setSavingSettings(true);
     try {
       const fapText = settingsForm.fap.trim().replace(",", ".");
-      const holder = settingsForm.certificate_holder.trim() || null;
-      const expires = settingsForm.certificate_expires_at || null;
-      // Só metadados: certificado e senha nunca são guardados.
-      const certificateStatus =
-        settingsForm.certificate_status === "not_configured" &&
-        (holder || expires || settingsForm.certificate_file_name.trim())
+      // Com certificado no cofre, titular/validade/arquivo são os que
+      // o cofre leu do certificado — salvar a configuração não pode
+      // rebaixar para metadado manual nem sobrescrever com digitado.
+      const vaultOwn = vaultCertificate("own");
+      const holder = vaultOwn
+        ? vaultOwn.holder
+        : settingsForm.certificate_holder.trim() || null;
+      const expires = vaultOwn
+        ? vaultOwn.expires_at
+          ? String(vaultOwn.expires_at).slice(0, 10)
+          : null
+        : settingsForm.certificate_expires_at || null;
+      const certificateStatus = vaultOwn
+        ? "configured"
+        : holder || expires || settingsForm.certificate_file_name.trim()
           ? "metadata_only"
-          : settingsForm.certificate_status;
+          : "not_configured";
       const payload = {
         company_id: company.id,
         environment: settingsForm.environment,
@@ -345,15 +675,21 @@ export default function HrEsocial() {
         certificate_status: certificateStatus,
         certificate_holder: holder,
         certificate_expires_at: expires,
-        // Só metadados do arquivo: o .pfx/.p12 e a senha nunca são
-        // enviados nem guardados (aguardam cofre de assinatura).
-        certificate_file_name: settingsForm.certificate_file_name.trim() || null,
-        certificate_file_size: settingsForm.certificate_file_size
-          ? Number(settingsForm.certificate_file_size)
-          : null,
-        certificate_noted_at: settingsForm.certificate_file_name.trim()
-          ? new Date().toISOString()
-          : null,
+        // Metadados espelhados para a tela; o arquivo e a senha em si
+        // vivem só no cofre do servidor (Edge Function).
+        certificate_file_name: vaultOwn
+          ? vaultOwn.file_name
+          : settingsForm.certificate_file_name.trim() || null,
+        certificate_file_size: vaultOwn
+          ? vaultOwn.file_size
+          : settingsForm.certificate_file_size
+            ? Number(settingsForm.certificate_file_size)
+            : null,
+        certificate_noted_at: vaultOwn
+          ? vaultOwn.uploaded_at
+          : settingsForm.certificate_file_name.trim()
+            ? new Date().toISOString()
+            : (savedSettings?.certificate_noted_at ?? null),
         transmission_mode: settingsForm.transmission_mode,
         proxy_holder_name: settingsForm.proxy_holder_name.trim() || null,
         proxy_document: settingsForm.proxy_document.trim() || null,
@@ -365,7 +701,6 @@ export default function HrEsocial() {
         .from("company_esocial_settings")
         .upsert(payload, { onConflict: "company_id" });
       if (error) throw error;
-      setCertificatePassword("");
       toast({ title: "Configuração do eSocial salva" });
       await loadCompanyData(company.id);
     } catch (e: any) {
@@ -714,7 +1049,7 @@ export default function HrEsocial() {
     );
     toast({
       title: `Lote com ${exportable.length} evento(s) baixado`,
-      description: "XML de prévia, sem assinatura. Use “Marcar exportáveis” para registrar a exportação.",
+      description: "XML de prévia, sem assinatura — para transmitir, use “Transmitir eventos validados” na fila.",
     });
   }
 
@@ -762,11 +1097,68 @@ export default function HrEsocial() {
     },
   );
   const proxyMode = settingsForm.transmission_mode === "accountant_proxy";
-  const credentialExpiry = certificateExpiryState(
-    proxyMode ? settingsForm.proxy_expires_at : settingsForm.certificate_expires_at,
+  const activeSlot: CertificateSlot = proxyMode ? "proxy" : "own";
+  const activeVaultCertificate = vaultCertificate(activeSlot);
+  const ownVaultCertificate = vaultCertificate("own");
+  const manualMetadataNoted = Boolean(
+    !ownVaultCertificate &&
+      (settingsForm.certificate_holder.trim() ||
+        settingsForm.certificate_expires_at ||
+        settingsForm.certificate_file_name.trim()),
   );
+  // Validade que manda no alerta: a do certificado no cofre; sem
+  // cofre, a anotada manualmente. Na procuração, vale a que vencer
+  // primeiro entre o certificado do procurador e a procuração.
+  const credentialDates = [
+    activeVaultCertificate?.expires_at,
+    proxyMode ? settingsForm.proxy_expires_at : null,
+    !activeVaultCertificate && !proxyMode
+      ? settingsForm.certificate_expires_at
+      : null,
+  ]
+    .filter(Boolean)
+    .map((d) => String(d).slice(0, 10))
+    .sort();
+  const credentialExpiry = certificateExpiryState(credentialDates[0] ?? null);
   const transmissionBlocked =
     credentialExpiry.state === "missing" || credentialExpiry.state === "expired";
+  const validatedEvents = events.filter((e) => e.status === "validated");
+  // Lotes enviados ainda sem recibo: protocolo do último envio e/ou
+  // batch_protocol gravado nos eventos (campo novo, opcional).
+  const pendingProtocols = [
+    ...new Set(
+      [
+        ...(lastTransmission?.protocol &&
+        lastTransmission.results.some((r) => !r.receipt_number)
+          ? [lastTransmission.protocol]
+          : []),
+        ...events
+          .filter((e) => e.batch_protocol && !e.receipt_number)
+          .map((e) => String(e.batch_protocol)),
+      ],
+    ),
+  ];
+  // A transmissão usa a configuração SALVA no servidor; se a tela tem
+  // ambiente/forma de envio diferentes sem salvar, avisa na confirmação.
+  const savedEnvironment = savedSettings?.environment ?? settingsForm.environment;
+  const savedProxyMode =
+    (savedSettings?.transmission_mode ?? settingsForm.transmission_mode) ===
+    "accountant_proxy";
+  const unsavedTransmissionConfig =
+    savedSettings !== null &&
+    (savedEnvironment !== settingsForm.environment || savedProxyMode !== proxyMode);
+  const savedVaultCertificate = vaultCertificate(savedProxyMode ? "proxy" : "own");
+  // Bloqueio conhecido localmente (cofre consultado e vazio/vencido
+  // no espaço da forma de envio salva). Se a consulta falhou, quem
+  // decide é a função, ao tentar transmitir.
+  const vaultKnownBlocked =
+    vaultCertificates !== null &&
+    (!savedVaultCertificate ||
+      certificateExpiryState(savedVaultCertificate.expires_at).state === "expired" ||
+      certificateExpiryState(savedVaultCertificate.expires_at).state === "missing");
+  const resultByEventId = new Map(
+    (lastTransmission?.results ?? []).map((r) => [r.event_id, r]),
+  );
   const setSetting = (key: string) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setSettingsForm((f) => ({ ...f, [key]: e.target.value }));
   const setEmployeeField = (key: string) => (e: React.ChangeEvent<HTMLInputElement>) =>
@@ -792,26 +1184,22 @@ export default function HrEsocial() {
             <Landmark className="w-7 h-7 text-primary" /> eSocial
           </h1>
           <p className="text-muted-foreground mt-1">
-            Fundação no leiaute S-1.3: cadastro do empregador e dos
-            funcionários, geração e validação dos eventos e exportação do
-            XML de prévia.
+            Leiaute S-1.3: cadastro do empregador e dos funcionários,
+            geração e validação dos eventos, cofre do certificado e
+            transmissão dos eventos validados.
           </p>
         </div>
 
         <Alert>
           <ShieldAlert className="w-4 h-4" />
-          <AlertTitle>Ainda não transmite — e não finge transmitir</AlertTitle>
+          <AlertTitle>Cofre do certificado e transmissão</AlertTitle>
           <AlertDescription>
-            Cada empresa configura o próprio certificado digital A1 (ou a
-            procuração eletrônica do contador) na aba Configuração, no
-            ambiente de homologação (produção restrita) ou produção dela.
-            Sem certificado ou procuração válidos, a transmissão fica
-            bloqueada — mas gerar e validar os eventos funciona. Para
-            enviar de verdade ainda falta o cofre que guarda o arquivo e a
-            senha com segurança (hoje só metadados são anotados; a senha
-            nunca é guardada nem devolvida para a tela), o credenciamento
-            no eSocial, a assinatura XML, a validação contra o XSD oficial
-            e os cadastros S-1005, S-1010 e S-1020.
+            O arquivo do certificado A1 e a senha ficam criptografados no
+            servidor e nunca voltam para esta tela — aqui aparecem só
+            titular e validade. Sem certificado válido no cofre, a
+            transmissão fica bloqueada; gerar e validar os eventos
+            continua funcionando. Confira o ambiente antes de transmitir:
+            produção restrita é teste, produção é o envio oficial.
           </AlertDescription>
         </Alert>
 
@@ -919,14 +1307,17 @@ export default function HrEsocial() {
 
             <Card>
               <CardHeader>
-                <CardTitle>Certificado digital da empresa</CardTitle>
+                <CardTitle className="flex items-center gap-2">
+                  <KeyRound className="w-5 h-5 text-primary" /> Certificado digital e cofre
+                </CardTitle>
                 <CardDescription>
                   Cada empresa envia com o próprio certificado A1 ou pela
                   procuração eletrônica do contador, no ambiente dela
-                  (homologação ou produção, no cartão do empregador). Sem
-                  certificado ou procuração válidos, a transmissão fica
-                  bloqueada — gerar e validar os eventos continua
-                  funcionando.
+                  (homologação ou produção, no cartão do empregador). O
+                  arquivo e a senha ficam criptografados no servidor e
+                  nunca voltam para esta tela. Sem certificado válido no
+                  cofre, a transmissão fica bloqueada — gerar e validar os
+                  eventos continua funcionando.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
@@ -944,76 +1335,202 @@ export default function HrEsocial() {
                     </Select>
                   </Field>
                   <Field label="Situação">
-                    <Select
-                      value={settingsForm.certificate_status}
-                      onValueChange={(v) => setSettingsForm((f) => ({ ...f, certificate_status: v }))}
-                    >
-                      <SelectTrigger><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="not_configured">Não configurado</SelectItem>
-                        <SelectItem value="metadata_only">Só metadados anotados</SelectItem>
-                        <SelectItem value="configured" disabled>
-                          Configurado (aguarda cofre/assinatura)
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
+                    <div className="flex min-h-10 items-center">
+                      {activeVaultCertificate ? (
+                        <Badge>
+                          <ShieldCheck className="w-3.5 h-3.5 mr-1" />
+                          Configurado no cofre
+                        </Badge>
+                      ) : manualMetadataNoted && !proxyMode ? (
+                        <Badge variant="outline">
+                          Anotado manualmente, ainda não está no cofre
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline">Não configurado no cofre</Badge>
+                      )}
+                    </div>
                   </Field>
                 </div>
 
-                {!proxyMode && (
-                  <>
-                    <div className="grid gap-4 sm:grid-cols-3">
-                      <Field label="Arquivo do certificado A1 (.pfx/.p12)">
-                        <Input
-                          type="file"
-                          accept=".pfx,.p12"
-                          onChange={(e) => {
-                            const file = e.target.files?.[0];
-                            if (!file) return;
-                            // Só metadados: o arquivo não sai do navegador
-                            // enquanto não houver cofre de assinatura.
-                            setSettingsForm((f) => ({
-                              ...f,
-                              certificate_file_name: file.name,
-                              certificate_file_size: String(file.size),
-                              certificate_status:
-                                f.certificate_status === "not_configured"
-                                  ? "metadata_only"
-                                  : f.certificate_status,
-                            }));
-                          }}
-                        />
-                      </Field>
-                      <Field label="Senha do certificado">
-                        <Input
-                          type="password"
-                          autoComplete="new-password"
-                          value={certificatePassword}
-                          onChange={(e) => setCertificatePassword(e.target.value)}
-                          placeholder="Não é guardada ainda"
-                        />
-                      </Field>
-                      <Field label="Titular do certificado">
-                        <Input value={settingsForm.certificate_holder} onChange={setSetting("certificate_holder")} placeholder="Nome / CNPJ do titular" />
-                      </Field>
-                      <Field label="Validade do certificado">
-                        <Input type="date" value={settingsForm.certificate_expires_at} onChange={setSetting("certificate_expires_at")} />
-                      </Field>
-                    </div>
-                    {settingsForm.certificate_file_name && (
-                      <p className="text-sm text-muted-foreground">
-                        Arquivo anotado: {settingsForm.certificate_file_name}
-                        {settingsForm.certificate_file_size &&
-                          ` (${Math.max(1, Math.round(Number(settingsForm.certificate_file_size) / 1024))} KB)`}
-                        . O arquivo e a senha não são enviados nem guardados:
-                        a arquitetura ainda não tem o cofre seguro do serviço
-                        de assinatura, então o campo fica preparado e só os
-                        metadados (nome, titular e validade) são salvos. A
-                        senha digitada é descartada ao salvar e nunca volta
-                        para a tela.
+                {/* O que está guardado no cofre, por espaço */}
+                {vaultLoading && (
+                  <p className="text-sm text-muted-foreground">Consultando o cofre...</p>
+                )}
+                {vaultError && !vaultLoading && (
+                  <Alert variant="destructive">
+                    <AlertTriangle className="w-4 h-4" />
+                    <AlertTitle>Não foi possível consultar o cofre</AlertTitle>
+                    <AlertDescription className="space-y-2">
+                      <p>{vaultError}</p>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void loadVaultCertificates(company.id)}
+                      >
+                        <RefreshCw className="w-4 h-4 mr-2" /> Tentar de novo
+                      </Button>
+                    </AlertDescription>
+                  </Alert>
+                )}
+                {vaultCertificates !== null && (
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {(["own", "proxy"] as CertificateSlot[]).map((slot) => {
+                      const certificate = vaultCertificate(slot);
+                      const expiry = certificate
+                        ? certificateExpiryState(certificate.expires_at)
+                        : null;
+                      return (
+                        <div key={slot} className="rounded-lg border p-4 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="font-medium">{SLOT_LABELS[slot]}</p>
+                            {certificate ? (
+                              <Badge variant={expiry?.state === "expired" ? "destructive" : "default"}>
+                                {expiry?.state === "expired"
+                                  ? "Vencido no cofre"
+                                  : "Configurado no cofre"}
+                              </Badge>
+                            ) : (
+                              <Badge variant="outline">Nada guardado</Badge>
+                            )}
+                          </div>
+                          {certificate ? (
+                            <>
+                              <p className="text-sm">
+                                Titular: {certificate.holder ?? "—"}
+                                <br />
+                                Validade: {formatDate(certificate.expires_at)}
+                                {expiry?.state === "expired" &&
+                                  ` (vencido há ${Math.abs(expiry.daysLeft ?? 0)} dia(s))`}
+                                {expiry?.state === "expiring" &&
+                                  ` (vence em ${expiry.daysLeft} dia(s) — programe a renovação)`}
+                                {expiry?.state === "valid" &&
+                                  ` (válido por mais ${expiry.daysLeft} dia(s))`}
+                                <br />
+                                Arquivo: {certificate.file_name ?? "—"}
+                                {certificate.file_size
+                                  ? ` (${Math.max(1, Math.round(certificate.file_size / 1024))} KB)`
+                                  : ""}
+                                {certificate.uploaded_at
+                                  ? ` · guardado em ${formatDate(certificate.uploaded_at)}`
+                                  : ""}
+                                {certificate.fingerprint && (
+                                  <>
+                                    <br />
+                                    <span className="text-muted-foreground break-all">
+                                      Impressão digital: {certificate.fingerprint}
+                                    </span>
+                                  </>
+                                )}
+                              </p>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={removingSlot === slot}
+                                onClick={() => setRemoveTarget(slot)}
+                              >
+                                <Trash2 className="w-4 h-4 mr-2" />
+                                {removingSlot === slot ? "Removendo..." : "Remover do cofre"}
+                              </Button>
+                            </>
+                          ) : (
+                            <p className="text-sm text-muted-foreground">
+                              Nenhum certificado guardado neste espaço.
+                              {slot === "own" && manualMetadataNoted
+                                ? " Os dados abaixo foram anotados manualmente e ainda não estão no cofre."
+                                : ""}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Guardar (ou trocar) o certificado do espaço ativo */}
+                <div className="rounded-lg border p-4 space-y-3">
+                  <p className="font-medium">
+                    {activeVaultCertificate
+                      ? `Trocar o ${proxyMode ? "certificado do procurador" : "certificado da empresa"} no cofre`
+                      : `Guardar o ${proxyMode ? "certificado do procurador" : "certificado da empresa"} no cofre`}
+                  </p>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Field label="Arquivo do certificado A1 (.pfx/.p12, até 100 KB)">
+                      <Input
+                        key={certificateFileInputKey}
+                        type="file"
+                        accept=".pfx,.p12"
+                        onChange={(e) => {
+                          setCertificateFile(e.target.files?.[0] ?? null);
+                          setUploadError(null);
+                        }}
+                      />
+                    </Field>
+                    <Field label="Senha do certificado">
+                      <Input
+                        type="password"
+                        autoComplete="new-password"
+                        value={certificatePassword}
+                        onChange={(e) => setCertificatePassword(e.target.value)}
+                        placeholder="Fica criptografada no servidor"
+                      />
+                    </Field>
+                  </div>
+                  {certificateFile && (
+                    <p className="text-sm text-muted-foreground">
+                      Arquivo escolhido: {certificateFile.name} (
+                      {Math.max(1, Math.round(certificateFile.size / 1024))} KB).
+                      Ele só é enviado ao clicar em guardar no cofre.
+                    </p>
+                  )}
+                  {uploadError && (
+                    <Alert variant="destructive">
+                      <AlertTriangle className="w-4 h-4" />
+                      <AlertTitle>Não foi possível guardar no cofre</AlertTitle>
+                      <AlertDescription>{uploadError}</AlertDescription>
+                    </Alert>
+                  )}
+                  <Button
+                    disabled={uploadingCertificate}
+                    onClick={() => void uploadCertificate()}
+                  >
+                    <KeyRound className="w-4 h-4 mr-2" />
+                    {uploadingCertificate ? "Guardando no cofre..." : "Guardar no cofre"}
+                  </Button>
+                  <p className="text-sm text-muted-foreground">
+                    Arquivo e senha ficam criptografados no servidor e
+                    nunca voltam para a tela; o titular e a validade
+                    mostrados são lidos do próprio certificado.
+                  </p>
+                </div>
+
+                {!proxyMode && ownVaultCertificate && (
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Field label="Titular do certificado (do cofre)">
+                      <Input value={ownVaultCertificate.holder ?? ""} readOnly />
+                    </Field>
+                    <Field label="Validade do certificado (do cofre)">
+                      <Input value={formatDate(ownVaultCertificate.expires_at)} readOnly />
+                    </Field>
+                  </div>
+                )}
+
+                {!proxyMode && !ownVaultCertificate && (
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Field label="Titular do certificado (anotado manualmente)">
+                      <Input value={settingsForm.certificate_holder} onChange={setSetting("certificate_holder")} placeholder="Nome / CNPJ do titular" />
+                    </Field>
+                    <Field label="Validade do certificado (anotada manualmente)">
+                      <Input type="date" value={settingsForm.certificate_expires_at} onChange={setSetting("certificate_expires_at")} />
+                    </Field>
+                    {manualMetadataNoted && (
+                      <p className="text-sm text-muted-foreground sm:col-span-2">
+                        Anotado manualmente, ainda não está no cofre: estes
+                        dados servem só para acompanhar a validade. Para
+                        transmitir, guarde o arquivo e a senha no cofre
+                        acima.
                       </p>
                     )}
-                  </>
+                  </div>
                 )}
 
                 {proxyMode && (
@@ -1029,9 +1546,9 @@ export default function HrEsocial() {
                     </Field>
                     <p className="text-sm text-muted-foreground sm:col-span-3">
                       A procuração eletrônica precisa estar ativa no eSocial
-                      (outorgada pela empresa ao contador). Aqui ficam só os
-                      dados para acompanhar a validade; a assinatura usa o
-                      certificado do contador.
+                      (outorgada pela empresa ao contador) e o certificado
+                      do contador precisa estar guardado no cofre acima: é
+                      com ele que os eventos são assinados e transmitidos.
                     </p>
                   </div>
                 )}
@@ -1040,12 +1557,13 @@ export default function HrEsocial() {
                   <Alert variant="destructive">
                     <AlertTriangle className="w-4 h-4" />
                     <AlertTitle>
-                      {proxyMode ? "Procuração sem validade anotada" : "Certificado sem validade anotada"}
+                      {proxyMode ? "Procuração/certificado sem validade" : "Certificado sem validade"}
                     </AlertTitle>
                     <AlertDescription>
-                      Transmissão bloqueada até configurar{" "}
-                      {proxyMode ? "a procuração do contador" : "o certificado A1 da empresa"}{" "}
-                      com validade. Gerar e validar eventos funciona normalmente.
+                      Transmissão bloqueada até guardar no cofre{" "}
+                      {proxyMode ? "o certificado do procurador" : "o certificado A1 da empresa"}{" "}
+                      válido{proxyMode ? " e anotar a validade da procuração" : ""}.
+                      Gerar e validar eventos funciona normalmente.
                     </AlertDescription>
                   </Alert>
                 )}
@@ -1053,13 +1571,14 @@ export default function HrEsocial() {
                   <Alert variant="destructive">
                     <AlertTriangle className="w-4 h-4" />
                     <AlertTitle>
-                      {proxyMode ? "Procuração vencida" : "Certificado vencido"} há{" "}
+                      {proxyMode ? "Procuração ou certificado vencido" : "Certificado vencido"} há{" "}
                       {Math.abs(credentialExpiry.daysLeft ?? 0)} dia(s)
                     </AlertTitle>
                     <AlertDescription>
                       Transmissão bloqueada. Renove{" "}
-                      {proxyMode ? "a procuração" : "o certificado"} e atualize a
-                      validade aqui. Gerar e validar eventos funciona normalmente.
+                      {proxyMode ? "a procuração/certificado" : "o certificado"} e
+                      guarde o novo no cofre. Gerar e validar eventos
+                      funciona normalmente.
                     </AlertDescription>
                   </Alert>
                 )}
@@ -1067,7 +1586,7 @@ export default function HrEsocial() {
                   <Alert>
                     <AlertTriangle className="w-4 h-4" />
                     <AlertTitle>
-                      {proxyMode ? "Procuração vence" : "Certificado vence"} em{" "}
+                      {proxyMode ? "Procuração/certificado vence" : "Certificado vence"} em{" "}
                       {credentialExpiry.daysLeft} dia(s)
                     </AlertTitle>
                     <AlertDescription>
@@ -1078,9 +1597,11 @@ export default function HrEsocial() {
                 {credentialExpiry.state === "valid" && (
                   <p className="text-sm text-muted-foreground flex items-center gap-2">
                     <CheckCircle2 className="w-4 h-4 text-primary" />
-                    {proxyMode ? "Procuração" : "Certificado"} válido por mais{" "}
-                    {credentialExpiry.daysLeft} dia(s)
-                    {transmissionBlocked ? "" : " — transmissão ainda aguarda o cofre/assinatura"}.
+                    {proxyMode ? "Procuração/certificado válido" : "Certificado válido"} por
+                    mais {credentialExpiry.daysLeft} dia(s)
+                    {activeVaultCertificate
+                      ? " — pronto para transmitir os eventos validados."
+                      : " — mas ainda falta guardar o certificado no cofre para transmitir."}
                   </p>
                 )}
 
@@ -1320,12 +1841,122 @@ export default function HrEsocial() {
               <CardHeader>
                 <CardTitle>Fila e histórico</CardTitle>
                 <CardDescription>
-                  {filteredEvents.length} de {events.length} evento(s).
-                  Recibo e transmissão só aparecem quando houver envio real
-                  com certificado A1.
+                  {filteredEvents.length} de {events.length} evento(s) ·{" "}
+                  {validatedEvents.length} validado(s) pronto(s) para
+                  transmitir. Sem certificado válido no cofre, a
+                  transmissão fica bloqueada; gerar e validar continua
+                  funcionando.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button
+                    disabled={
+                      transmitting || !validatedEvents.length || vaultKnownBlocked
+                    }
+                    onClick={() => setTransmitConfirmOpen(true)}
+                  >
+                    <Send className="w-4 h-4 mr-2" />
+                    {transmitting
+                      ? "Transmitindo..."
+                      : `Transmitir eventos validados (${validatedEvents.length})`}
+                  </Button>
+                  {vaultKnownBlocked && (
+                    <p className="text-sm text-destructive">
+                      Transmissão bloqueada:{" "}
+                      {savedVaultCertificate
+                        ? "o certificado guardado no cofre está vencido — guarde o novo na aba Configuração."
+                        : `nenhum certificado guardado no cofre para ${savedProxyMode ? "o procurador" : "a empresa"} — guarde na aba Configuração.`}
+                    </p>
+                  )}
+                  {vaultError && !vaultKnownBlocked && (
+                    <p className="text-sm text-muted-foreground">
+                      Não foi possível confirmar o cofre agora; ao
+                      transmitir, o servidor confere o certificado e
+                      bloqueia se não houver um válido.
+                    </p>
+                  )}
+                </div>
+
+                {transmissionError && (
+                  <Alert variant="destructive">
+                    <AlertTriangle className="w-4 h-4" />
+                    <AlertTitle>Transmissão não realizada</AlertTitle>
+                    <AlertDescription>{transmissionError}</AlertDescription>
+                  </Alert>
+                )}
+
+                {lastTransmission && lastTransmission.results.length > 0 && (
+                  <div className="rounded-lg border p-4 space-y-2">
+                    <p className="font-medium">
+                      Resultado do último envio
+                      {lastTransmission.environment
+                        ? ` · ambiente ${
+                            lastTransmission.environment === "production"
+                              ? "PRODUÇÃO oficial"
+                              : "produção restrita (testes)"
+                          }`
+                        : ""}
+                      {lastTransmission.protocol
+                        ? ` · protocolo do lote ${lastTransmission.protocol}`
+                        : ""}
+                    </p>
+                    <ul className="space-y-1 text-sm">
+                      {lastTransmission.results.map((result) => {
+                        const event = events.find((e) => e.id === result.event_id);
+                        const label = event
+                          ? `${ESOCIAL_EVENT_LABELS[event.event_type as EsocialEventType] ?? event.event_type}${
+                              event.employee_id && employeeName[event.employee_id]
+                                ? ` · ${employeeName[event.employee_id]}`
+                                : ""
+                            }`
+                          : `Evento ${result.event_id}`;
+                        return (
+                          <li key={result.event_id} className="flex items-start gap-2">
+                            {result.status === "transmitted" ? (
+                              <CheckCircle2 className="w-4 h-4 mt-0.5 text-primary shrink-0" />
+                            ) : (
+                              <AlertTriangle className="w-4 h-4 mt-0.5 text-destructive shrink-0" />
+                            )}
+                            <span>
+                              {label}:{" "}
+                              {result.status === "transmitted"
+                                ? result.receipt_number
+                                  ? `transmitido · recibo ${result.receipt_number}`
+                                  : "transmitido · aguardando recibo (reconsulte o lote)"
+                                : `erro — ${result.error ?? "o eSocial recusou o evento"}`}
+                            </span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                )}
+
+                {pendingProtocols.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-sm text-muted-foreground">
+                      Lote(s) enviado(s) ainda sem recibo:
+                    </p>
+                    {pendingProtocols.map((protocol) => (
+                      <Button
+                        key={protocol}
+                        size="sm"
+                        variant="outline"
+                        disabled={checkingProtocol !== null || transmitting}
+                        onClick={() => void checkBatch(protocol)}
+                      >
+                        <RefreshCw
+                          className={`w-4 h-4 mr-2 ${checkingProtocol === protocol ? "animate-spin" : ""}`}
+                        />
+                        {checkingProtocol === protocol
+                          ? "Reconsultando..."
+                          : `Reconsultar lote ${protocol}`}
+                      </Button>
+                    ))}
+                  </div>
+                )}
+
                 {filteredEvents.length === 0 && (
                   <p className="py-8 text-center text-muted-foreground">
                     Nenhum evento na fila. Gere os eventos do período acima.
@@ -1365,7 +1996,26 @@ export default function HrEsocial() {
                         {event.exported_at ? ` · exportado em ${formatDate(event.exported_at)}` : ""}
                         {event.transmitted_at ? ` · transmitido em ${formatDate(event.transmitted_at)}` : ""}
                         {event.receipt_number ? ` · recibo ${event.receipt_number}` : ""}
+                        {event.batch_protocol ? ` · protocolo do lote ${event.batch_protocol}` : ""}
                       </p>
+                      {event.transmission_error && (
+                        <p className="text-sm text-destructive">
+                          Erro de transmissão: {event.transmission_error}
+                        </p>
+                      )}
+                      {(() => {
+                        const result = resultByEventId.get(event.id);
+                        if (!result || event.receipt_number) return null;
+                        return result.status === "transmitted" ? (
+                          <p className="text-sm text-muted-foreground">
+                            Último envio: transmitido, aguardando recibo.
+                          </p>
+                        ) : (
+                          <p className="text-sm text-destructive">
+                            Último envio: erro — {result.error ?? "o eSocial recusou o evento"}
+                          </p>
+                        );
+                      })()}
                       {errors.length > 0 && (
                         <ul className="list-disc pl-5 text-sm text-destructive">
                           {errors.map((error) => <li key={error}>{error}</li>)}
@@ -1405,6 +2055,97 @@ export default function HrEsocial() {
           </TabsContent>
         </Tabs>
       </div>
+
+      <AlertDialog
+        open={removeTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !removingSlot) setRemoveTarget(null);
+        }}
+      >
+        <AlertDialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-lg">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Remover {removeTarget ? SLOT_LABELS[removeTarget].toLowerCase() : ""} do cofre?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              O arquivo e a senha guardados serão apagados do servidor e
+              não poderão ser recuperados. A transmissão fica bloqueada
+              até guardar um certificado válido de novo — gerar e validar
+              eventos continua funcionando.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={removingSlot !== null}>Cancelar</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={removingSlot !== null}
+              onClick={(e) => {
+                e.preventDefault();
+                if (removeTarget) void removeCertificate(removeTarget);
+              }}
+            >
+              {removingSlot ? "Removendo..." : "Remover do cofre"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={transmitConfirmOpen}
+        onOpenChange={(open) => {
+          if (!transmitting) setTransmitConfirmOpen(open);
+        }}
+      >
+        <AlertDialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-lg">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Transmitir eventos validados?</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2">
+                {savedEnvironment === "production" ? (
+                  <p className="font-semibold text-destructive">
+                    Ambiente: PRODUÇÃO oficial — este é o envio de verdade
+                    ao eSocial, com efeito legal.
+                  </p>
+                ) : (
+                  <p>
+                    Ambiente: produção restrita (homologação) — envio de
+                    testes, sem efeito legal.
+                  </p>
+                )}
+                <p>
+                  Serão transmitidos {validatedEvents.length} evento(s)
+                  validado(s), assinados com{" "}
+                  {savedProxyMode
+                    ? "o certificado do procurador (contador), pela procuração eletrônica"
+                    : "o certificado A1 da empresa"}
+                  {savedVaultCertificate?.holder
+                    ? ` (titular: ${savedVaultCertificate.holder})`
+                    : ""}
+                  .
+                </p>
+                {unsavedTransmissionConfig && (
+                  <p className="font-medium">
+                    Atenção: há alterações de ambiente/forma de envio não
+                    salvas na aba Configuração. Vale a configuração já
+                    salva, mostrada acima — salve antes se quiser mudar.
+                  </p>
+                )}
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={transmitting}>Cancelar</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={transmitting || !validatedEvents.length}
+              onClick={(e) => {
+                e.preventDefault();
+                void transmitValidated(validatedEvents.map((event) => event.id));
+              }}
+            >
+              {transmitting ? "Transmitindo..." : "Transmitir agora"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </BusinessLayout>
   );
 }
