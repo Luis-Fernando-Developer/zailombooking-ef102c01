@@ -1,0 +1,1410 @@
+import { useEffect, useMemo, useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  Download,
+  FileCode2,
+  Landmark,
+  RefreshCw,
+  ShieldAlert,
+  Users,
+} from "lucide-react";
+import { BusinessLayout } from "@/components/business/BusinessLayout";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Badge } from "@/components/ui/badge";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { useToast } from "@/hooks/use-toast";
+import { supabase } from "@/lib/supabaseClient";
+import { usePermissions } from "@/hooks/use-permissions";
+import {
+  buildS1000Xml,
+  certificateExpiryState,
+  buildS1200Xml,
+  buildS1210Xml,
+  buildS2200Xml,
+  buildS2230Xml,
+  buildS2299Xml,
+  dmDevId,
+  employeeEsocialPendencies,
+  maskCpf,
+  maskPis,
+  validateS1000,
+  validateS1200,
+  validateS1210,
+  validateS2200,
+  validateS2230,
+  validateS2299,
+  ESOCIAL_EVENT_LABELS,
+  ESOCIAL_STATUS_LABELS,
+  type EmployeeEsocialData,
+  type EmployerEsocialSettings,
+  type EsocialEmployee,
+  type EsocialEventStatus,
+  type EsocialEventType,
+  type TerminationType,
+} from "@/lib/esocial";
+
+/**
+ * eSocial (fundação, 16/12/2026): configuração do empregador, dados
+ * dos funcionários fixos e fila de eventos S-1000/S-2200/S-2299/
+ * S-2230/S-1200/S-1210 no leiaute S-1.3.
+ *
+ * O XML gerado é prévia sem assinatura. Transmitir de verdade exige
+ * certificado digital A1 da empresa e credenciamento — ainda não
+ * temos, então nada aqui finge transmissão (ver aviso na tela).
+ */
+
+type Row = Record<string, any>;
+
+const EDUCATION_OPTIONS: Array<[string, string]> = [
+  ["01", "Analfabeto"],
+  ["02", "Até o 5º ano incompleto do fundamental"],
+  ["03", "5º ano completo do fundamental"],
+  ["04", "Do 6º ao 9º ano do fundamental"],
+  ["05", "Fundamental completo"],
+  ["06", "Médio incompleto"],
+  ["07", "Médio completo"],
+  ["08", "Superior incompleto"],
+  ["09", "Superior completo"],
+  ["10", "Pós-graduação"],
+  ["11", "Mestrado"],
+  ["12", "Doutorado"],
+];
+
+const NONE = "none";
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="space-y-1.5">
+      <Label>{label}</Label>
+      {children}
+    </div>
+  );
+}
+
+function downloadFile(name: string, content: string) {
+  const blob = new Blob([content], { type: "application/xml;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function formatDate(value: string | null | undefined): string {
+  if (!value) return "—";
+  const d = new Date(value.length === 10 ? `${value}T00:00:00` : value);
+  return Number.isNaN(d.getTime()) ? value : d.toLocaleDateString("pt-BR");
+}
+
+const emptySettingsForm = {
+  environment: "restricted",
+  employer_document_type: NONE,
+  employer_document: "",
+  legal_nature_code: "",
+  cnae_preponderant: "",
+  fap: "",
+  tax_classification_code: "",
+  contact_name: "",
+  contact_cpf: "",
+  contact_phone: "",
+  contact_email: "",
+  certificate_status: "not_configured",
+  certificate_holder: "",
+  certificate_expires_at: "",
+  certificate_file_name: "",
+  certificate_file_size: "",
+  transmission_mode: "own_certificate",
+  proxy_holder_name: "",
+  proxy_document: "",
+  proxy_expires_at: "",
+};
+
+const emptyEmployeeForm: Record<string, string> = {
+  cpf: "", pis_nit: "", birth_date: "", sex: NONE, marital_status: NONE,
+  education_level: NONE, street: "", number: "", complement: "",
+  district: "", city: "", state: "", zip_code: "", bank_code: "",
+  bank_agency: "", bank_account: "", bank_account_type: NONE,
+};
+
+export default function HrEsocial() {
+  const { slug } = useParams<{ slug: string }>();
+  const { toast } = useToast();
+  const [company, setCompany] = useState<Row | null>(null);
+  const [user, setUser] = useState<any>(null);
+  const [employees, setEmployees] = useState<EsocialEmployee[]>([]);
+  const [savedSettings, setSavedSettings] = useState<EmployerEsocialSettings | null>(null);
+  const [settingsForm, setSettingsForm] = useState(emptySettingsForm);
+  // Senha do A1: fica só nesta tela, nunca é enviada nem guardada.
+  // Sem cofre na arquitetura atual, o envio anota só metadados.
+  const [certificatePassword, setCertificatePassword] = useState("");
+  const [events, setEvents] = useState<Row[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [migrationMissing, setMigrationMissing] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState("");
+  const [employeeForm, setEmployeeForm] = useState(emptyEmployeeForm);
+  const [savingEmployee, setSavingEmployee] = useState(false);
+  const now = new Date();
+  const [competenceYear, setCompetenceYear] = useState(now.getFullYear());
+  const [competenceMonth, setCompetenceMonth] = useState(now.getMonth() + 1);
+  const [generating, setGenerating] = useState(false);
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [typeFilter, setTypeFilter] = useState("all");
+  const [markingId, setMarkingId] = useState<string | null>(null);
+  const [markingBatch, setMarkingBatch] = useState(false);
+
+  const { hasPermission, loading: permissionLoading, userRole } =
+    usePermissions(company?.id, user);
+  const isOwner =
+    company?.owner_email &&
+    user?.email &&
+    String(company.owner_email).trim().toLowerCase() ===
+      String(user.email).trim().toLowerCase();
+  const isAdministrator =
+    Boolean(isOwner) || userRole === "owner" || userRole === "admin";
+  // Mesma regra de HrPayrollRuns / hr_can_manage_payroll (2278).
+  const canManage =
+    isAdministrator ||
+    hasPermission("hr.manage_payslips") ||
+    hasPermission("hr.manage_employees");
+
+  useEffect(() => {
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slug]);
+
+  function noteError(error: any): boolean {
+    const message = String(error?.message ?? error ?? "");
+    if (/company_esocial_settings|employee_esocial_data|esocial_events/.test(message) &&
+        /(does not exist|schema cache|not find)/i.test(message)) {
+      setMigrationMissing(true);
+      return true;
+    }
+    return false;
+  }
+
+  async function load() {
+    setLoading(true);
+    try {
+      const { data: auth } = await supabase.auth.getUser();
+      if (!auth.user) return;
+      setUser(auth.user);
+      const { data: c, error: ce } = await supabase
+        .from("companies")
+        .select("id,name,slug,owner_email")
+        .eq("slug", slug)
+        .single();
+      if (ce) throw ce;
+      setCompany(c);
+      await loadCompanyData(c.id);
+    } catch (e: any) {
+      toast({ title: "Erro ao carregar o eSocial", description: e.message, variant: "destructive" });
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadCompanyData(companyId: string) {
+    const [emps, settings, dataRows, eventRows] = await Promise.all([
+      supabase
+        .from("employees")
+        .select("id,name,is_active,registration_number,admission_date,created_at")
+        .eq("company_id", companyId)
+        .eq("employee_type", "fixo")
+        .order("name"),
+      supabase
+        .from("company_esocial_settings")
+        .select("*")
+        .eq("company_id", companyId)
+        .maybeSingle(),
+      supabase.from("employee_esocial_data").select("*").eq("company_id", companyId),
+      supabase
+        .from("esocial_events")
+        .select("*")
+        .eq("company_id", companyId)
+        .order("created_at", { ascending: false })
+        .limit(500),
+    ]);
+    if (emps.error) throw emps.error;
+    for (const result of [settings, dataRows, eventRows]) {
+      if (result.error && !noteError(result.error)) throw result.error;
+    }
+    const dataByEmployee = new Map<string, EmployeeEsocialData>(
+      (dataRows.data ?? []).map((d: Row) => [d.employee_id, d as EmployeeEsocialData]),
+    );
+    setEmployees(
+      (emps.data ?? []).map((e: Row) => ({
+        id: e.id,
+        name: e.name,
+        registration_number: e.registration_number,
+        // Mesma regra da folha: sem admissão, vale a data do cadastro.
+        admission_date: e.admission_date ?? (e.created_at ? String(e.created_at).slice(0, 10) : null),
+        is_active: e.is_active,
+        data: dataByEmployee.get(e.id) ?? null,
+      })),
+    );
+    if (settings.data) {
+      const s = settings.data as EmployerEsocialSettings;
+      setSavedSettings(s);
+      setSettingsForm({
+        environment: s.environment,
+        employer_document_type: s.employer_document_type ?? NONE,
+        employer_document: s.employer_document ?? "",
+        legal_nature_code: s.legal_nature_code ?? "",
+        cnae_preponderant: s.cnae_preponderant ?? "",
+        fap: s.fap !== null && s.fap !== undefined ? String(s.fap) : "",
+        tax_classification_code: s.tax_classification_code ?? "",
+        contact_name: s.contact_name ?? "",
+        contact_cpf: s.contact_cpf ?? "",
+        contact_phone: s.contact_phone ?? "",
+        contact_email: s.contact_email ?? "",
+        certificate_status: s.certificate_status,
+        certificate_holder: s.certificate_holder ?? "",
+        certificate_expires_at: s.certificate_expires_at ?? "",
+        certificate_file_name: s.certificate_file_name ?? "",
+        certificate_file_size:
+          s.certificate_file_size !== null && s.certificate_file_size !== undefined
+            ? String(s.certificate_file_size)
+            : "",
+        transmission_mode: s.transmission_mode ?? "own_certificate",
+        proxy_holder_name: s.proxy_holder_name ?? "",
+        proxy_document: s.proxy_document ?? "",
+        proxy_expires_at: s.proxy_expires_at ?? "",
+      });
+    }
+    setEvents(eventRows.data ?? []);
+  }
+
+  const selectedEmployee = useMemo(
+    () => employees.find((e) => e.id === selectedEmployeeId) ?? null,
+    [employees, selectedEmployeeId],
+  );
+
+  function selectEmployee(employeeId: string) {
+    setSelectedEmployeeId(employeeId);
+    const employee = employees.find((e) => e.id === employeeId);
+    const d = employee?.data;
+    setEmployeeForm({
+      cpf: d?.cpf ?? "", pis_nit: d?.pis_nit ?? "",
+      birth_date: d?.birth_date ?? "", sex: d?.sex ?? NONE,
+      marital_status: d?.marital_status ?? NONE,
+      education_level: d?.education_level ?? NONE,
+      street: d?.street ?? "", number: d?.number ?? "",
+      complement: d?.complement ?? "", district: d?.district ?? "",
+      city: d?.city ?? "", state: d?.state ?? "", zip_code: d?.zip_code ?? "",
+      bank_code: d?.bank_code ?? "", bank_agency: d?.bank_agency ?? "",
+      bank_account: d?.bank_account ?? "",
+      bank_account_type: d?.bank_account_type ?? NONE,
+    });
+  }
+
+  async function saveSettings() {
+    if (!company || savingSettings) return;
+    setSavingSettings(true);
+    try {
+      const fapText = settingsForm.fap.trim().replace(",", ".");
+      const holder = settingsForm.certificate_holder.trim() || null;
+      const expires = settingsForm.certificate_expires_at || null;
+      // Só metadados: certificado e senha nunca são guardados.
+      const certificateStatus =
+        settingsForm.certificate_status === "not_configured" &&
+        (holder || expires || settingsForm.certificate_file_name.trim())
+          ? "metadata_only"
+          : settingsForm.certificate_status;
+      const payload = {
+        company_id: company.id,
+        environment: settingsForm.environment,
+        employer_document_type:
+          settingsForm.employer_document_type === NONE
+            ? null
+            : settingsForm.employer_document_type,
+        employer_document: settingsForm.employer_document.trim() || null,
+        legal_nature_code: settingsForm.legal_nature_code.trim() || null,
+        cnae_preponderant: settingsForm.cnae_preponderant.trim() || null,
+        fap: fapText ? Number(fapText) : null,
+        tax_classification_code: settingsForm.tax_classification_code.trim() || null,
+        contact_name: settingsForm.contact_name.trim() || null,
+        contact_cpf: settingsForm.contact_cpf.trim() || null,
+        contact_phone: settingsForm.contact_phone.trim() || null,
+        contact_email: settingsForm.contact_email.trim() || null,
+        certificate_status: certificateStatus,
+        certificate_holder: holder,
+        certificate_expires_at: expires,
+        // Só metadados do arquivo: o .pfx/.p12 e a senha nunca são
+        // enviados nem guardados (aguardam cofre de assinatura).
+        certificate_file_name: settingsForm.certificate_file_name.trim() || null,
+        certificate_file_size: settingsForm.certificate_file_size
+          ? Number(settingsForm.certificate_file_size)
+          : null,
+        certificate_noted_at: settingsForm.certificate_file_name.trim()
+          ? new Date().toISOString()
+          : null,
+        transmission_mode: settingsForm.transmission_mode,
+        proxy_holder_name: settingsForm.proxy_holder_name.trim() || null,
+        proxy_document: settingsForm.proxy_document.trim() || null,
+        proxy_expires_at: settingsForm.proxy_expires_at || null,
+        layout_version: "S-1.3",
+        updated_at: new Date().toISOString(),
+      };
+      const { error } = await supabase
+        .from("company_esocial_settings")
+        .upsert(payload, { onConflict: "company_id" });
+      if (error) throw error;
+      setCertificatePassword("");
+      toast({ title: "Configuração do eSocial salva" });
+      await loadCompanyData(company.id);
+    } catch (e: any) {
+      if (!noteError(e))
+        toast({ title: "Não foi possível salvar", description: e.message, variant: "destructive" });
+    } finally {
+      setSavingSettings(false);
+    }
+  }
+
+  async function saveEmployeeData() {
+    if (!company || !selectedEmployee || savingEmployee) return;
+    setSavingEmployee(true);
+    try {
+      const text = (v: string) => v.trim() || null;
+      const choice = (v: string) => (v === NONE ? null : v);
+      const { error } = await supabase.from("employee_esocial_data").upsert(
+        {
+          employee_id: selectedEmployee.id,
+          company_id: company.id,
+          cpf: text(employeeForm.cpf),
+          pis_nit: text(employeeForm.pis_nit),
+          birth_date: employeeForm.birth_date || null,
+          sex: choice(employeeForm.sex),
+          marital_status: choice(employeeForm.marital_status),
+          education_level: choice(employeeForm.education_level),
+          street: text(employeeForm.street),
+          number: text(employeeForm.number),
+          complement: text(employeeForm.complement),
+          district: text(employeeForm.district),
+          city: text(employeeForm.city),
+          state: text(employeeForm.state)?.toUpperCase() ?? null,
+          zip_code: text(employeeForm.zip_code),
+          bank_code: text(employeeForm.bank_code),
+          bank_agency: text(employeeForm.bank_agency),
+          bank_account: text(employeeForm.bank_account),
+          bank_account_type: choice(employeeForm.bank_account_type),
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "employee_id" },
+      );
+      if (error) throw error;
+      toast({ title: `Dados de ${selectedEmployee.name} salvos` });
+      await loadCompanyData(company.id);
+    } catch (e: any) {
+      if (!noteError(e))
+        toast({ title: "Não foi possível salvar", description: e.message, variant: "destructive" });
+    } finally {
+      setSavingEmployee(false);
+    }
+  }
+
+  /**
+   * Gera os eventos da competência a partir dos dados reais, valida
+   * antes e grava na fila: válido entra com XML de prévia, inválido
+   * entra como erro de validação com a lista do que falta (nunca XML
+   * quebrado). Evento já exportado/transmitido não é sobrescrito.
+   */
+  async function generateEvents() {
+    if (!company || generating) return;
+    if (!savedSettings) {
+      toast({
+        title: "Salve a configuração primeiro",
+        description: "A geração usa a configuração do empregador já salva.",
+        variant: "destructive",
+      });
+      return;
+    }
+    setGenerating(true);
+    try {
+      const settings = savedSettings;
+      const year = competenceYear;
+      const month = competenceMonth;
+      const periodStart = `${year}-${String(month).padStart(2, "0")}-01`;
+      const periodEnd = new Date(year, month, 0).toISOString().slice(0, 10);
+      const inPeriod = (date: string | null | undefined) =>
+        Boolean(date && date >= periodStart && date <= periodEnd);
+      const employeeById = new Map(employees.map((e) => [e.id, e]));
+
+      const [terminations, vacations, absences, runs, existing] = await Promise.all([
+        supabase.from("employee_terminations").select("*")
+          .eq("company_id", company.id).neq("status", "cancelled"),
+        supabase.from("employee_vacations").select("*")
+          .eq("company_id", company.id).neq("status", "cancelled"),
+        supabase.from("employee_absences").select("*").eq("company_id", company.id),
+        supabase.from("payroll_runs").select("*")
+          .eq("company_id", company.id).eq("kind", "monthly")
+          .eq("competence_year", year).eq("competence_month", month)
+          .in("status", ["calculated", "published", "paid"]),
+        supabase.from("esocial_events")
+          .select("reference_key,status").eq("company_id", company.id),
+      ]);
+      for (const r of [terminations, vacations, absences, runs, existing])
+        if (r.error) throw r.error;
+      const preserved = new Set(
+        (existing.data ?? [])
+          .filter((e: Row) => e.status === "exported" || e.status === "transmitted")
+          .map((e: Row) => e.reference_key),
+      );
+
+      const rows: Row[] = [];
+      let sequence = 0;
+      const push = (
+        eventType: EsocialEventType,
+        referenceKey: string,
+        employeeId: string | null,
+        errors: string[],
+        buildXml: () => string,
+        sourceTable: string,
+        sourceId: string | null,
+        withCompetence = false,
+      ) => {
+        if (preserved.has(referenceKey)) return;
+        sequence += 1;
+        rows.push({
+          company_id: company.id,
+          employee_id: employeeId,
+          event_type: eventType,
+          competence_year: withCompetence ? year : null,
+          competence_month: withCompetence ? month : null,
+          reference_key: referenceKey,
+          status: errors.length ? "validation_error" : "validated",
+          xml: errors.length ? null : buildXml(),
+          validation_errors: errors,
+          source_table: sourceTable,
+          source_id: sourceId,
+          exported_at: null,
+          created_by: user?.id ?? null,
+          updated_at: new Date().toISOString(),
+        });
+      };
+      const opts = () => ({ sequence });
+
+      // S-1000 — empregador
+      push("S-1000", `S-1000:${company.id}`, null, validateS1000(settings),
+        () => buildS1000Xml(settings, opts()), "company_esocial_settings", null);
+
+      // Salário de referência do S-2200: bruto do holerite mais recente.
+      const { data: recentSlips, error: slipsError } = await supabase
+        .from("payslips")
+        .select("employee_id,gross_total,created_at")
+        .eq("company_id", company.id)
+        .neq("status", "superseded")
+        .order("created_at", { ascending: false });
+      if (slipsError) throw slipsError;
+      const latestGross = new Map<string, number>();
+      for (const slip of recentSlips ?? [])
+        if (!latestGross.has(slip.employee_id))
+          latestGross.set(slip.employee_id, Number(slip.gross_total));
+
+      // S-2200 — admissões do período
+      for (const employee of employees) {
+        if (!inPeriod(employee.admission_date)) continue;
+        const input = {
+          employee,
+          fixedSalary: latestGross.get(employee.id) ?? null,
+        };
+        push("S-2200", `S-2200:${employee.id}`, employee.id,
+          validateS2200(settings, input),
+          () => buildS2200Xml(settings, input, opts()), "employees", employee.id);
+      }
+
+      // S-2299 — desligamentos do período
+      for (const t of terminations.data ?? []) {
+        const employee = employeeById.get(t.employee_id);
+        if (!employee || !inPeriod(t.last_work_date)) continue;
+        const input = {
+          employee,
+          terminationType: t.termination_type as TerminationType,
+          lastWorkDate: t.last_work_date,
+          reason: t.reason ?? null,
+        };
+        push("S-2299", `S-2299:${t.id}`, employee.id,
+          validateS2299(settings, input),
+          () => buildS2299Xml(settings, input, opts()),
+          "employee_terminations", t.id);
+      }
+
+      // S-2230 — férias e afastamentos do período. Férias já refletidas
+      // em employee_absences (absence_id) não duplicam; falta e folga
+      // não são afastamento do eSocial e ficam de fora.
+      const vacationAbsenceIds = new Set(
+        (vacations.data ?? []).map((v: Row) => v.absence_id).filter(Boolean),
+      );
+      for (const v of vacations.data ?? []) {
+        const employee = employeeById.get(v.employee_id);
+        if (!employee || !inPeriod(v.start_date)) continue;
+        const input = {
+          employee, absenceType: "vacation",
+          startDate: v.start_date, endDate: v.end_date, reason: v.notes ?? null,
+        };
+        push("S-2230", `S-2230:vacation:${v.id}`, employee.id,
+          validateS2230(settings, input),
+          () => buildS2230Xml(settings, input, opts()),
+          "employee_vacations", v.id);
+      }
+      for (const a of absences.data ?? []) {
+        const employee = employeeById.get(a.employee_id);
+        if (!employee || !inPeriod(a.start_date)) continue;
+        if (vacationAbsenceIds.has(a.id)) continue;
+        if (!["vacation", "sick_leave", "leave"].includes(a.absence_type)) continue;
+        const input = {
+          employee, absenceType: a.absence_type as string,
+          startDate: a.start_date, endDate: a.end_date, reason: a.reason ?? null,
+        };
+        push("S-2230", `S-2230:absence:${a.id}`, employee.id,
+          validateS2230(settings, input),
+          () => buildS2230Xml(settings, input, opts()),
+          "employee_absences", a.id);
+      }
+
+      // S-1200 / S-1210 — folha mensal da competência
+      for (const run of runs.data ?? []) {
+        const { data: slips, error: runSlipsError } = await supabase
+          .from("payslips").select("*")
+          .eq("run_id", run.id).neq("status", "superseded")
+          .order("version", { ascending: false });
+        if (runSlipsError) throw runSlipsError;
+        const slipByEmployee = new Map<string, Row>();
+        for (const slip of slips ?? [])
+          if (!slipByEmployee.has(slip.employee_id))
+            slipByEmployee.set(slip.employee_id, slip);
+        const slipIds = [...slipByEmployee.values()].map((s) => s.id);
+        const { data: items, error: itemsError } = slipIds.length
+          ? await supabase.from("payslip_items").select("*")
+              .in("payslip_id", slipIds).order("position")
+          : { data: [], error: null };
+        if (itemsError) throw itemsError;
+
+        for (const slip of slipByEmployee.values()) {
+          const employee = employeeById.get(slip.employee_id);
+          if (!employee) continue;
+          const slipItems = (items ?? [])
+            .filter((i: Row) => i.payslip_id === slip.id)
+            .map((i: Row) => ({
+              code: i.code, name: i.name, amount: Number(i.amount),
+            }));
+          const remunInput = {
+            employee, competenceYear: year, competenceMonth: month,
+            items: slipItems,
+          };
+          push("S-1200", `S-1200:${year}-${month}:${employee.id}`, employee.id,
+            validateS1200(settings, remunInput),
+            () => buildS1200Xml(settings, remunInput, opts()),
+            "payroll_runs", run.id, true);
+
+          if (run.status === "paid") {
+            const paymentInput = {
+              employee, competenceYear: year, competenceMonth: month,
+              paymentDate:
+                run.payment_date ??
+                (run.paid_at ? String(run.paid_at).slice(0, 10) : ""),
+              netAmount: Number(slip.net_total),
+              dmDevId: dmDevId(remunInput),
+            };
+            push("S-1210", `S-1210:${year}-${month}:${employee.id}`, employee.id,
+              validateS1210(settings, paymentInput),
+              () => buildS1210Xml(settings, paymentInput, opts()),
+              "payroll_runs", run.id, true);
+          }
+        }
+      }
+
+      if (!rows.length) {
+        toast({
+          title: "Nenhum evento novo no período",
+          description:
+            "Sem admissões, desligamentos, afastamentos ou folha calculada na competência (eventos já exportados são preservados).",
+        });
+        return;
+      }
+      const { error } = await supabase
+        .from("esocial_events")
+        .upsert(rows, { onConflict: "company_id,reference_key" });
+      if (error) throw error;
+      const valid = rows.filter((r) => r.status === "validated").length;
+      const invalid = rows.length - valid;
+      toast({
+        title: `${rows.length} evento(s) gerado(s)`,
+        description: `${valid} validado(s) com XML de prévia · ${invalid} com erro de validação (veja o que falta em cada um).`,
+      });
+      await loadCompanyData(company.id);
+    } catch (e: any) {
+      if (!noteError(e))
+        toast({ title: "Não foi possível gerar os eventos", description: e.message, variant: "destructive" });
+    } finally {
+      setGenerating(false);
+    }
+  }
+
+  const filteredEvents = useMemo(
+    () =>
+      events.filter(
+        (e) =>
+          (statusFilter === "all" || e.status === statusFilter) &&
+          (typeFilter === "all" || e.event_type === typeFilter),
+      ),
+    [events, statusFilter, typeFilter],
+  );
+  const exportable = useMemo(
+    () => events.filter((e) => e.xml && (e.status === "validated" || e.status === "exported")),
+    [events],
+  );
+  const employeeName = useMemo(
+    () => Object.fromEntries(employees.map((e) => [e.id, e.name])),
+    [employees],
+  );
+
+  async function markExported(ids: string[], batch = false) {
+    if (!company || !ids.length || markingId || markingBatch) return;
+    if (batch) setMarkingBatch(true);
+    else setMarkingId(ids[0]);
+    try {
+      const { error } = await supabase
+        .from("esocial_events")
+        .update({ status: "exported", exported_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+        .in("id", ids)
+        .eq("company_id", company.id)
+        .eq("status", "validated");
+      if (error) throw error;
+      toast({ title: ids.length > 1 ? `${ids.length} eventos marcados como exportados` : "Evento marcado como exportado" });
+      await loadCompanyData(company.id);
+    } catch (e: any) {
+      toast({ title: "Não foi possível marcar", description: e.message, variant: "destructive" });
+    } finally {
+      setMarkingId(null);
+      setMarkingBatch(false);
+    }
+  }
+
+  function downloadBatch() {
+    if (!exportable.length) return;
+    // Arquivo único de lote: cada evento íntegro dentro de um
+    // contêiner, com a referência em comentário. Não é o envelope de
+    // transmissão do eSocial (esse exige certificado A1).
+    const body = exportable
+      .map(
+        (e) =>
+          `  <!-- ${e.event_type} · ${e.reference_key} -->\n` +
+          String(e.xml).replace(/<\?xml[^>]*\?>\s*/, "").replace(/^/gm, "  "),
+      )
+      .join("\n");
+    downloadFile(
+      `esocial-lote-${competenceYear}-${String(competenceMonth).padStart(2, "0")}.xml`,
+      `<?xml version="1.0" encoding="UTF-8"?>\n<loteEsocial layout="S-1.3" geradoEm="${new Date().toISOString()}">\n${body}\n</loteEsocial>\n`,
+    );
+    toast({
+      title: `Lote com ${exportable.length} evento(s) baixado`,
+      description: "XML de prévia, sem assinatura. Use “Marcar exportáveis” para registrar a exportação.",
+    });
+  }
+
+  if (loading || permissionLoading) {
+    return (
+      <BusinessLayout companySlug={slug || ""} companyName="Carregando..." companyId="" userRole="loading">
+        <div className="p-10 text-center">Carregando...</div>
+      </BusinessLayout>
+    );
+  }
+
+  if (!company || !canManage) {
+    return (
+      <BusinessLayout
+        companySlug={slug || ""}
+        companyName={company?.name || "eSocial"}
+        companyId={company?.id || ""}
+        userRole={isAdministrator ? "owner" : userRole ?? "employee"}
+        currentUser={user}
+      >
+        <div className="p-6 flex items-center justify-center min-h-[60vh]">
+          <Card className="max-w-md w-full">
+            <CardHeader>
+              <CardTitle>Acesso negado</CardTitle>
+              <CardDescription>
+                O eSocial é restrito a quem gerencia RH/folha (proprietário,
+                administrador ou permissão de folha/colaboradores).
+              </CardDescription>
+            </CardHeader>
+          </Card>
+        </div>
+      </BusinessLayout>
+    );
+  }
+
+  const settingsPendencies = validateS1000(
+    savedSettings ?? {
+      environment: "restricted", employer_document_type: null,
+      employer_document: null, legal_nature_code: null,
+      cnae_preponderant: null, fap: null, tax_classification_code: null,
+      contact_name: null, contact_cpf: null, contact_phone: null,
+      contact_email: null, certificate_status: "not_configured",
+      certificate_holder: null, certificate_expires_at: null,
+      layout_version: "S-1.3",
+    },
+  );
+  const proxyMode = settingsForm.transmission_mode === "accountant_proxy";
+  const credentialExpiry = certificateExpiryState(
+    proxyMode ? settingsForm.proxy_expires_at : settingsForm.certificate_expires_at,
+  );
+  const transmissionBlocked =
+    credentialExpiry.state === "missing" || credentialExpiry.state === "expired";
+  const setSetting = (key: string) => (e: React.ChangeEvent<HTMLInputElement>) =>
+    setSettingsForm((f) => ({ ...f, [key]: e.target.value }));
+  const setEmployeeField = (key: string) => (e: React.ChangeEvent<HTMLInputElement>) =>
+    setEmployeeForm((f) => ({ ...f, [key]: e.target.value }));
+
+  return (
+    <BusinessLayout
+      companySlug={company.slug}
+      companyName={company.name}
+      companyId={company.id}
+      userRole={isAdministrator ? "owner" : userRole ?? "employee"}
+      currentUser={user}
+    >
+      <div className="p-4 sm:p-6 sm:px-10 space-y-6">
+        <div>
+          <Button variant="ghost" asChild className="px-0 mb-2">
+            <Link to={`/${company.slug}/admin/recursos-humanos`}>
+              <ArrowLeft className="w-4 h-4 mr-2" />
+              Recursos Humanos
+            </Link>
+          </Button>
+          <h1 className="text-3xl font-bold flex items-center gap-2">
+            <Landmark className="w-7 h-7 text-primary" /> eSocial
+          </h1>
+          <p className="text-muted-foreground mt-1">
+            Fundação no leiaute S-1.3: cadastro do empregador e dos
+            funcionários, geração e validação dos eventos e exportação do
+            XML de prévia.
+          </p>
+        </div>
+
+        <Alert>
+          <ShieldAlert className="w-4 h-4" />
+          <AlertTitle>Ainda não transmite — e não finge transmitir</AlertTitle>
+          <AlertDescription>
+            Cada empresa configura o próprio certificado digital A1 (ou a
+            procuração eletrônica do contador) na aba Configuração, no
+            ambiente de homologação (produção restrita) ou produção dela.
+            Sem certificado ou procuração válidos, a transmissão fica
+            bloqueada — mas gerar e validar os eventos funciona. Para
+            enviar de verdade ainda falta o cofre que guarda o arquivo e a
+            senha com segurança (hoje só metadados são anotados; a senha
+            nunca é guardada nem devolvida para a tela), o credenciamento
+            no eSocial, a assinatura XML, a validação contra o XSD oficial
+            e os cadastros S-1005, S-1010 e S-1020.
+          </AlertDescription>
+        </Alert>
+
+        {migrationMissing && (
+          <Alert variant="destructive">
+            <AlertTriangle className="w-4 h-4" />
+            <AlertTitle>Tabelas do eSocial ainda não criadas</AlertTitle>
+            <AlertDescription>
+              Aplique a migration 2283_esocial_foundation.sql no Supabase
+              para liberar configuração, dados e fila de eventos.
+            </AlertDescription>
+          </Alert>
+        )}
+
+        <Tabs defaultValue="configuracao">
+          <TabsList>
+            <TabsTrigger value="configuracao">Configuração</TabsTrigger>
+            <TabsTrigger value="funcionarios">Dados dos funcionários</TabsTrigger>
+            <TabsTrigger value="eventos">Eventos</TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="configuracao" className="space-y-6">
+            <Card>
+              <CardHeader>
+                <CardTitle>Empregador</CardTitle>
+                <CardDescription>
+                  Dados do S-1000 e do estabelecimento. Ambiente padrão:
+                  produção restrita (testes).
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <Field label="Ambiente">
+                    <Select
+                      value={settingsForm.environment}
+                      onValueChange={(v) => setSettingsForm((f) => ({ ...f, environment: v }))}
+                    >
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="restricted">Homologação (produção restrita)</SelectItem>
+                        <SelectItem value="production">Produção</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  <Field label="Tipo de documento">
+                    <Select
+                      value={settingsForm.employer_document_type}
+                      onValueChange={(v) => setSettingsForm((f) => ({ ...f, employer_document_type: v }))}
+                    >
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={NONE}>Não informado</SelectItem>
+                        <SelectItem value="cnpj">CNPJ</SelectItem>
+                        <SelectItem value="cpf">CPF (empregador pessoa física)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  <Field label="CNPJ / CPF do empregador">
+                    <Input value={settingsForm.employer_document} onChange={setSetting("employer_document")} placeholder="Somente números ou formatado" />
+                  </Field>
+                  <Field label="Classificação tributária (classTrib)">
+                    <Input value={settingsForm.tax_classification_code} onChange={setSetting("tax_classification_code")} placeholder="Ex.: 99 (demais) — conferir Tabela 08" />
+                  </Field>
+                  <Field label="Natureza jurídica (código)">
+                    <Input value={settingsForm.legal_nature_code} onChange={setSetting("legal_nature_code")} placeholder="Ex.: 2062 (sociedade empresária limitada)" />
+                  </Field>
+                  <Field label="CNAE preponderante">
+                    <Input value={settingsForm.cnae_preponderant} onChange={setSetting("cnae_preponderant")} placeholder="Ex.: 4711302" />
+                  </Field>
+                  <Field label="FAP">
+                    <Input value={settingsForm.fap} onChange={setSetting("fap")} inputMode="decimal" placeholder="Ex.: 1,0000" />
+                  </Field>
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  <Field label="Contato — nome">
+                    <Input value={settingsForm.contact_name} onChange={setSetting("contact_name")} />
+                  </Field>
+                  <Field label="Contato — CPF">
+                    <Input value={settingsForm.contact_cpf} onChange={setSetting("contact_cpf")} />
+                  </Field>
+                  <Field label="Contato — telefone">
+                    <Input value={settingsForm.contact_phone} onChange={setSetting("contact_phone")} />
+                  </Field>
+                  <Field label="Contato — e-mail">
+                    <Input value={settingsForm.contact_email} onChange={setSetting("contact_email")} type="email" />
+                  </Field>
+                </div>
+                {settingsPendencies.length > 0 ? (
+                  <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm">
+                    <p className="font-medium flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4" /> Pendências do cadastro do empregador
+                    </p>
+                    <ul className="list-disc pl-5 mt-1 text-muted-foreground">
+                      {settingsPendencies.map((p) => <li key={p}>{p}</li>)}
+                    </ul>
+                  </div>
+                ) : (
+                  <p className="text-sm flex items-center gap-2 text-muted-foreground">
+                    <CheckCircle2 className="w-4 h-4 text-primary" />
+                    Cadastro do empregador completo para gerar o S-1000.
+                  </p>
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>Certificado digital da empresa</CardTitle>
+                <CardDescription>
+                  Cada empresa envia com o próprio certificado A1 ou pela
+                  procuração eletrônica do contador, no ambiente dela
+                  (homologação ou produção, no cartão do empregador). Sem
+                  certificado ou procuração válidos, a transmissão fica
+                  bloqueada — gerar e validar os eventos continua
+                  funcionando.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <Field label="Forma de envio">
+                    <Select
+                      value={settingsForm.transmission_mode}
+                      onValueChange={(v) => setSettingsForm((f) => ({ ...f, transmission_mode: v }))}
+                    >
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="own_certificate">Certificado A1 da empresa</SelectItem>
+                        <SelectItem value="accountant_proxy">Procuração do contador</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  <Field label="Situação">
+                    <Select
+                      value={settingsForm.certificate_status}
+                      onValueChange={(v) => setSettingsForm((f) => ({ ...f, certificate_status: v }))}
+                    >
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="not_configured">Não configurado</SelectItem>
+                        <SelectItem value="metadata_only">Só metadados anotados</SelectItem>
+                        <SelectItem value="configured" disabled>
+                          Configurado (aguarda cofre/assinatura)
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                </div>
+
+                {!proxyMode && (
+                  <>
+                    <div className="grid gap-4 sm:grid-cols-3">
+                      <Field label="Arquivo do certificado A1 (.pfx/.p12)">
+                        <Input
+                          type="file"
+                          accept=".pfx,.p12"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            // Só metadados: o arquivo não sai do navegador
+                            // enquanto não houver cofre de assinatura.
+                            setSettingsForm((f) => ({
+                              ...f,
+                              certificate_file_name: file.name,
+                              certificate_file_size: String(file.size),
+                              certificate_status:
+                                f.certificate_status === "not_configured"
+                                  ? "metadata_only"
+                                  : f.certificate_status,
+                            }));
+                          }}
+                        />
+                      </Field>
+                      <Field label="Senha do certificado">
+                        <Input
+                          type="password"
+                          autoComplete="new-password"
+                          value={certificatePassword}
+                          onChange={(e) => setCertificatePassword(e.target.value)}
+                          placeholder="Não é guardada ainda"
+                        />
+                      </Field>
+                      <Field label="Titular do certificado">
+                        <Input value={settingsForm.certificate_holder} onChange={setSetting("certificate_holder")} placeholder="Nome / CNPJ do titular" />
+                      </Field>
+                      <Field label="Validade do certificado">
+                        <Input type="date" value={settingsForm.certificate_expires_at} onChange={setSetting("certificate_expires_at")} />
+                      </Field>
+                    </div>
+                    {settingsForm.certificate_file_name && (
+                      <p className="text-sm text-muted-foreground">
+                        Arquivo anotado: {settingsForm.certificate_file_name}
+                        {settingsForm.certificate_file_size &&
+                          ` (${Math.max(1, Math.round(Number(settingsForm.certificate_file_size) / 1024))} KB)`}
+                        . O arquivo e a senha não são enviados nem guardados:
+                        a arquitetura ainda não tem o cofre seguro do serviço
+                        de assinatura, então o campo fica preparado e só os
+                        metadados (nome, titular e validade) são salvos. A
+                        senha digitada é descartada ao salvar e nunca volta
+                        para a tela.
+                      </p>
+                    )}
+                  </>
+                )}
+
+                {proxyMode && (
+                  <div className="grid gap-4 sm:grid-cols-3">
+                    <Field label="Contador / escritório procurador">
+                      <Input value={settingsForm.proxy_holder_name} onChange={setSetting("proxy_holder_name")} placeholder="Nome do contador ou escritório" />
+                    </Field>
+                    <Field label="CPF/CNPJ do procurador">
+                      <Input value={settingsForm.proxy_document} onChange={setSetting("proxy_document")} placeholder="Documento de quem assina" />
+                    </Field>
+                    <Field label="Validade da procuração">
+                      <Input type="date" value={settingsForm.proxy_expires_at} onChange={setSetting("proxy_expires_at")} />
+                    </Field>
+                    <p className="text-sm text-muted-foreground sm:col-span-3">
+                      A procuração eletrônica precisa estar ativa no eSocial
+                      (outorgada pela empresa ao contador). Aqui ficam só os
+                      dados para acompanhar a validade; a assinatura usa o
+                      certificado do contador.
+                    </p>
+                  </div>
+                )}
+
+                {credentialExpiry.state === "missing" && (
+                  <Alert variant="destructive">
+                    <AlertTriangle className="w-4 h-4" />
+                    <AlertTitle>
+                      {proxyMode ? "Procuração sem validade anotada" : "Certificado sem validade anotada"}
+                    </AlertTitle>
+                    <AlertDescription>
+                      Transmissão bloqueada até configurar{" "}
+                      {proxyMode ? "a procuração do contador" : "o certificado A1 da empresa"}{" "}
+                      com validade. Gerar e validar eventos funciona normalmente.
+                    </AlertDescription>
+                  </Alert>
+                )}
+                {credentialExpiry.state === "expired" && (
+                  <Alert variant="destructive">
+                    <AlertTriangle className="w-4 h-4" />
+                    <AlertTitle>
+                      {proxyMode ? "Procuração vencida" : "Certificado vencido"} há{" "}
+                      {Math.abs(credentialExpiry.daysLeft ?? 0)} dia(s)
+                    </AlertTitle>
+                    <AlertDescription>
+                      Transmissão bloqueada. Renove{" "}
+                      {proxyMode ? "a procuração" : "o certificado"} e atualize a
+                      validade aqui. Gerar e validar eventos funciona normalmente.
+                    </AlertDescription>
+                  </Alert>
+                )}
+                {credentialExpiry.state === "expiring" && (
+                  <Alert>
+                    <AlertTriangle className="w-4 h-4" />
+                    <AlertTitle>
+                      {proxyMode ? "Procuração vence" : "Certificado vence"} em{" "}
+                      {credentialExpiry.daysLeft} dia(s)
+                    </AlertTitle>
+                    <AlertDescription>
+                      Programe a renovação para a transmissão não parar.
+                    </AlertDescription>
+                  </Alert>
+                )}
+                {credentialExpiry.state === "valid" && (
+                  <p className="text-sm text-muted-foreground flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-primary" />
+                    {proxyMode ? "Procuração" : "Certificado"} válido por mais{" "}
+                    {credentialExpiry.daysLeft} dia(s)
+                    {transmissionBlocked ? "" : " — transmissão ainda aguarda o cofre/assinatura"}.
+                  </p>
+                )}
+
+                <Button disabled={savingSettings} onClick={() => void saveSettings()}>
+                  {savingSettings ? "Salvando..." : "Salvar configuração"}
+                </Button>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="funcionarios" className="space-y-6">
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <Users className="w-5 h-5 text-primary" /> Funcionários fixos
+                </CardTitle>
+                <CardDescription>
+                  CPF e PIS aparecem mascarados na lista. Selecione para
+                  editar os dados que os eventos exigem.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                {employees.length === 0 && (
+                  <p className="py-8 text-center text-muted-foreground">
+                    Nenhum funcionário fixo cadastrado.
+                  </p>
+                )}
+                {employees.map((employee) => {
+                  const pendencies = employeeEsocialPendencies(employee);
+                  return (
+                    <button
+                      key={employee.id}
+                      type="button"
+                      onClick={() => selectEmployee(employee.id)}
+                      className={`w-full text-left rounded-lg border p-3 transition-colors hover:border-primary/50 ${
+                        selectedEmployeeId === employee.id ? "border-primary bg-primary/5" : ""
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center gap-2 justify-between">
+                        <span className="font-medium">
+                          {employee.name}
+                          {employee.registration_number
+                            ? ` · matrícula ${String(employee.registration_number).padStart(4, "0")}`
+                            : ""}
+                          {employee.is_active === false ? " · inativo" : ""}
+                        </span>
+                        {pendencies.length ? (
+                          <Badge variant="destructive">{pendencies.length} pendência(s)</Badge>
+                        ) : (
+                          <Badge variant="outline">Completo</Badge>
+                        )}
+                      </div>
+                      <p className="text-sm text-muted-foreground mt-1">
+                        CPF {maskCpf(employee.data?.cpf)} · PIS/NIT {maskPis(employee.data?.pis_nit)}
+                        {pendencies.length ? ` · ${pendencies[0]}` : ""}
+                      </p>
+                    </button>
+                  );
+                })}
+              </CardContent>
+            </Card>
+
+            {selectedEmployee && (
+              <Card>
+                <CardHeader>
+                  <CardTitle>Dados de {selectedEmployee.name}</CardTitle>
+                  <CardDescription>
+                    Admissão: {formatDate(selectedEmployee.admission_date)}.
+                    {employeeEsocialPendencies(selectedEmployee).length > 0 &&
+                      ` Falta: ${employeeEsocialPendencies(selectedEmployee).join("; ")}.`}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                    <Field label="CPF"><Input value={employeeForm.cpf} onChange={setEmployeeField("cpf")} /></Field>
+                    <Field label="PIS / NIT"><Input value={employeeForm.pis_nit} onChange={setEmployeeField("pis_nit")} /></Field>
+                    <Field label="Data de nascimento">
+                      <Input type="date" value={employeeForm.birth_date} onChange={setEmployeeField("birth_date")} />
+                    </Field>
+                    <Field label="Sexo">
+                      <Select value={employeeForm.sex} onValueChange={(v) => setEmployeeForm((f) => ({ ...f, sex: v }))}>
+                        <SelectTrigger><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value={NONE}>Não informado</SelectItem>
+                          <SelectItem value="M">Masculino</SelectItem>
+                          <SelectItem value="F">Feminino</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                    <Field label="Estado civil">
+                      <Select value={employeeForm.marital_status} onValueChange={(v) => setEmployeeForm((f) => ({ ...f, marital_status: v }))}>
+                        <SelectTrigger><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value={NONE}>Não informado</SelectItem>
+                          <SelectItem value="single">Solteiro(a)</SelectItem>
+                          <SelectItem value="married">Casado(a)</SelectItem>
+                          <SelectItem value="divorced">Divorciado(a)</SelectItem>
+                          <SelectItem value="separated">Separado(a)</SelectItem>
+                          <SelectItem value="widowed">Viúvo(a)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                    <Field label="Escolaridade">
+                      <Select value={employeeForm.education_level} onValueChange={(v) => setEmployeeForm((f) => ({ ...f, education_level: v }))}>
+                        <SelectTrigger><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value={NONE}>Não informada</SelectItem>
+                          {EDUCATION_OPTIONS.map(([code, label]) => (
+                            <SelectItem key={code} value={code}>{label}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                  </div>
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                    <Field label="Rua / logradouro"><Input value={employeeForm.street} onChange={setEmployeeField("street")} /></Field>
+                    <Field label="Número"><Input value={employeeForm.number} onChange={setEmployeeField("number")} /></Field>
+                    <Field label="Complemento"><Input value={employeeForm.complement} onChange={setEmployeeField("complement")} /></Field>
+                    <Field label="Bairro"><Input value={employeeForm.district} onChange={setEmployeeField("district")} /></Field>
+                    <Field label="Cidade"><Input value={employeeForm.city} onChange={setEmployeeField("city")} /></Field>
+                    <Field label="UF"><Input value={employeeForm.state} onChange={setEmployeeField("state")} maxLength={2} placeholder="SP" /></Field>
+                    <Field label="CEP"><Input value={employeeForm.zip_code} onChange={setEmployeeField("zip_code")} /></Field>
+                  </div>
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                    <Field label="Banco (código)"><Input value={employeeForm.bank_code} onChange={setEmployeeField("bank_code")} placeholder="Ex.: 001" /></Field>
+                    <Field label="Agência"><Input value={employeeForm.bank_agency} onChange={setEmployeeField("bank_agency")} /></Field>
+                    <Field label="Conta"><Input value={employeeForm.bank_account} onChange={setEmployeeField("bank_account")} /></Field>
+                    <Field label="Tipo de conta">
+                      <Select value={employeeForm.bank_account_type} onValueChange={(v) => setEmployeeForm((f) => ({ ...f, bank_account_type: v }))}>
+                        <SelectTrigger><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value={NONE}>Não informada</SelectItem>
+                          <SelectItem value="checking">Corrente</SelectItem>
+                          <SelectItem value="savings">Poupança</SelectItem>
+                          <SelectItem value="salary">Salário</SelectItem>
+                          <SelectItem value="payment">Pagamento</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                  </div>
+                  <Button disabled={savingEmployee} onClick={() => void saveEmployeeData()}>
+                    {savingEmployee ? "Salvando..." : "Salvar dados do funcionário"}
+                  </Button>
+                </CardContent>
+              </Card>
+            )}
+          </TabsContent>
+
+          <TabsContent value="eventos" className="space-y-6">
+            <Card>
+              <CardHeader>
+                <CardTitle>Gerar eventos do período</CardTitle>
+                <CardDescription>
+                  S-1000 da empresa; S-2200 das admissões, S-2299 dos
+                  desligamentos e S-2230 das férias/afastamentos com início
+                  na competência; S-1200 da folha mensal calculada,
+                  disponibilizada ou paga; S-1210 da folha paga. Quem não
+                  passar na validação entra na fila com a lista do que
+                  falta, sem XML quebrado. Evento já exportado não é
+                  sobrescrito.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="flex flex-wrap items-end gap-3">
+                  <Field label="Mês">
+                    <Select
+                      value={String(competenceMonth)}
+                      onValueChange={(v) => setCompetenceMonth(Number(v))}
+                    >
+                      <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                          <SelectItem key={m} value={String(m)}>
+                            {new Date(2000, m - 1, 1).toLocaleDateString("pt-BR", { month: "long" })}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  <Field label="Ano">
+                    <Input
+                      type="number"
+                      className="w-28"
+                      value={competenceYear}
+                      onChange={(e) => setCompetenceYear(Number(e.target.value) || now.getFullYear())}
+                    />
+                  </Field>
+                  <Button disabled={generating} onClick={() => void generateEvents()}>
+                    <RefreshCw className={`w-4 h-4 mr-2 ${generating ? "animate-spin" : ""}`} />
+                    {generating ? "Gerando..." : "Gerar eventos"}
+                  </Button>
+                  <Button variant="outline" disabled={!exportable.length} onClick={downloadBatch}>
+                    <Download className="w-4 h-4 mr-2" />
+                    Baixar lote exportável ({exportable.length})
+                  </Button>
+                  <Button
+                    variant="outline"
+                    disabled={markingBatch || !exportable.some((e) => e.status === "validated")}
+                    onClick={() =>
+                      void markExported(
+                        exportable.filter((e) => e.status === "validated").map((e) => e.id),
+                        true,
+                      )
+                    }
+                  >
+                    {markingBatch ? "Marcando..." : "Marcar exportáveis como exportados"}
+                  </Button>
+                </div>
+                <div className="flex flex-wrap gap-3">
+                  <Field label="Filtrar por status">
+                    <Select value={statusFilter} onValueChange={setStatusFilter}>
+                      <SelectTrigger className="w-52"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">Todos</SelectItem>
+                        {(Object.keys(ESOCIAL_STATUS_LABELS) as EsocialEventStatus[]).map((s) => (
+                          <SelectItem key={s} value={s}>{ESOCIAL_STATUS_LABELS[s]}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  <Field label="Filtrar por tipo">
+                    <Select value={typeFilter} onValueChange={setTypeFilter}>
+                      <SelectTrigger className="w-64"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">Todos</SelectItem>
+                        {(Object.keys(ESOCIAL_EVENT_LABELS) as EsocialEventType[]).map((t) => (
+                          <SelectItem key={t} value={t}>{ESOCIAL_EVENT_LABELS[t]}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>Fila e histórico</CardTitle>
+                <CardDescription>
+                  {filteredEvents.length} de {events.length} evento(s).
+                  Recibo e transmissão só aparecem quando houver envio real
+                  com certificado A1.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {filteredEvents.length === 0 && (
+                  <p className="py-8 text-center text-muted-foreground">
+                    Nenhum evento na fila. Gere os eventos do período acima.
+                  </p>
+                )}
+                {filteredEvents.map((event) => {
+                  const errors: string[] = Array.isArray(event.validation_errors)
+                    ? event.validation_errors
+                    : [];
+                  return (
+                    <div key={event.id} className="rounded-lg border p-4 space-y-2">
+                      <div className="flex flex-wrap items-center gap-2 justify-between">
+                        <p className="font-medium flex items-center gap-2">
+                          <FileCode2 className="w-4 h-4 text-primary" />
+                          {ESOCIAL_EVENT_LABELS[event.event_type as EsocialEventType] ?? event.event_type}
+                          {event.employee_id && employeeName[event.employee_id]
+                            ? ` · ${employeeName[event.employee_id]}`
+                            : ""}
+                          {event.competence_year
+                            ? ` · ${String(event.competence_month).padStart(2, "0")}/${event.competence_year}`
+                            : ""}
+                        </p>
+                        <Badge
+                          variant={
+                            event.status === "validation_error"
+                              ? "destructive"
+                              : event.status === "validated"
+                                ? "default"
+                                : "outline"
+                          }
+                        >
+                          {ESOCIAL_STATUS_LABELS[event.status as EsocialEventStatus] ?? event.status}
+                        </Badge>
+                      </div>
+                      <p className="text-sm text-muted-foreground">
+                        Referência {event.reference_key} · gerado em {formatDate(event.created_at)}
+                        {event.exported_at ? ` · exportado em ${formatDate(event.exported_at)}` : ""}
+                        {event.transmitted_at ? ` · transmitido em ${formatDate(event.transmitted_at)}` : ""}
+                        {event.receipt_number ? ` · recibo ${event.receipt_number}` : ""}
+                      </p>
+                      {errors.length > 0 && (
+                        <ul className="list-disc pl-5 text-sm text-destructive">
+                          {errors.map((error) => <li key={error}>{error}</li>)}
+                        </ul>
+                      )}
+                      <div className="flex flex-wrap gap-2">
+                        {event.xml && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              downloadFile(
+                                `${event.event_type}-${event.reference_key.replace(/[^a-zA-Z0-9_-]/g, "_")}.xml`,
+                                event.xml,
+                              )
+                            }
+                          >
+                            <Download className="w-4 h-4 mr-2" /> Baixar XML
+                          </Button>
+                        )}
+                        {event.status === "validated" && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={markingId === event.id}
+                            onClick={() => void markExported([event.id])}
+                          >
+                            {markingId === event.id ? "Marcando..." : "Marcar exportado"}
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </CardContent>
+            </Card>
+          </TabsContent>
+        </Tabs>
+      </div>
+    </BusinessLayout>
+  );
+}

@@ -11,6 +11,7 @@ import {
   Clock3,
   FileText,
   HeartPulse,
+  Landmark,
   Plus,
   Users,
 } from "lucide-react";
@@ -36,6 +37,7 @@ const hrModules=[
   action: "Configurar",
 },
  {title:"Holerites / Folha",description:"Folha mensal, adiantamento, férias, 13º e rescisão, com holerite disponibilizado ao funcionário.",permission:"hr.manage_employees",icon:Banknote,path:"recursos-humanos/holerites",action:"Gerenciar"},
+ {title:"eSocial",description:"Cadastro do empregador e dos funcionários, eventos S-1000 a S-1210 no leiaute S-1.3, validação e exportação do XML de prévia.",permission:"hr.manage_employees",icon:Landmark,path:"recursos-humanos/esocial",action:"Gerenciar"},
  {title:"Férias",description:"Período aquisitivo, registro de férias, abono e adiantamento do 13º.",permission:"hr.manage_vacations",icon:CalendarDays,path:"recursos-humanos/holerites",action:"Gerenciar"},
  {title:"Afastamentos",description:"Registro e acompanhamento de afastamentos e ocorrências.",permission:"hr.manage_absences",icon:HeartPulse,path:"ausencias",action:"Gerenciar"},
  {title:"Jornada / Ponto",description:"Jornadas, escalas, ponto, horas extras e banco de horas.",permission:"hr.manage_attendance",icon:Clock3,path:"horarios",action:"Gerenciar"},

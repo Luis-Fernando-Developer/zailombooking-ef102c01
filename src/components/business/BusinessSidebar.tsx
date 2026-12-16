@@ -37,6 +37,7 @@ import {
   UserRoundCog,
   Network,
   Banknote,
+  Landmark,
   BarChart3,
   Wallet,
   Ticket,
@@ -78,6 +79,12 @@ const menuItems: MenuItem[] = [
     title: "Holerites",
     url: "/admin/recursos-humanos/holerites",
     icon: Banknote,
+    permission: "hr.view",
+  },
+  {
+    title: "eSocial",
+    url: "/admin/recursos-humanos/esocial",
+    icon: Landmark,
     permission: "hr.view",
   },
   {

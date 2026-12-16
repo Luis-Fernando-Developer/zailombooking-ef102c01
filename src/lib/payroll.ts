@@ -870,3 +870,169 @@ export function noticeReductionWindow(
     end: period.end,
   };
 }
+
+// ------------------------------------------------------- seguro-desemprego
+/**
+ * Seguro-desemprego informativo (Lei 7.998/1990, art. 4º, redação da
+ * Lei 13.134/2015). Estimativa pelos dados do cadastro: quem libera é
+ * o governo, que confere histórico de pedidos, outra renda e os
+ * salários informados. Só dispensa sem justa causa (e rescisão
+ * indireta, que não é um tipo do sistema) gera direito; acordo do
+ * art. 484-A, pedido de demissão, justa causa e fim de contrato não.
+ *
+ * Carência por solicitação: 1ª vez, 12 meses trabalhados nos últimos
+ * 18; 2ª vez, 9 nos últimos 12; 3ª em diante, 6 meses seguidos.
+ * Parcelas pelo tempo trabalhado: 6-11 meses = 3 (só 2ª solicitação
+ * em diante), 12-23 = 4, 24+ = 5. Na 1ª solicitação não há 3
+ * parcelas, porque a carência já exige 12 meses.
+ *
+ * Valor: média dos 3 últimos salários, faixas reajustadas todo ano
+ * pelo MTE. Tabela 2026 (vigência 11/01/2026, Portal FAT/MTE,
+ * conferida em gov.br em 16/12/2026): até R$ 2.222,17 = 80% da
+ * média; até R$ 3.703,99 = R$ 1.777,74 + 50% do excedente; acima,
+ * teto de R$ 2.518,65; piso de um salário mínimo (R$ 1.621,00).
+ * Ano sem tabela cadastrada usa a mais recente, com aviso na tela.
+ */
+export interface UnemploymentTable {
+  year: number;
+  firstBandLimit: number;
+  firstBandBase: number;
+  secondBandLimit: number;
+  ceiling: number;
+  minimumWage: number;
+}
+
+export const UNEMPLOYMENT_TABLES: UnemploymentTable[] = [
+  {
+    year: 2026,
+    firstBandLimit: 2222.17,
+    firstBandBase: 1777.74,
+    secondBandLimit: 3703.99,
+    ceiling: 2518.65,
+    minimumWage: 1621.0,
+  },
+];
+
+export function unemploymentTableFor(year: number): UnemploymentTable {
+  const sorted = [...UNEMPLOYMENT_TABLES].sort((a, b) => a.year - b.year);
+  let chosen = sorted[0];
+  for (const table of sorted) if (table.year <= year) chosen = table;
+  return chosen;
+}
+
+/** Valor estimado de cada parcela pela média dos últimos salários. */
+export function unemploymentInstallment(
+  averageSalary: number,
+  year: number,
+): number {
+  const table = unemploymentTableFor(year);
+  let value: number;
+  if (averageSalary <= table.firstBandLimit) {
+    value = averageSalary * 0.8;
+  } else if (averageSalary <= table.secondBandLimit) {
+    value = table.firstBandBase + (averageSalary - table.firstBandLimit) * 0.5;
+  } else {
+    value = table.ceiling;
+  }
+  return roundMoney(Math.min(table.ceiling, Math.max(table.minimumWage, value)));
+}
+
+/** Meses completos entre admissão e último dia trabalhado. */
+export function fullMonthsBetween(startISO: string, endISO: string): number {
+  const start = parseISODate(startISO);
+  const end = parseISODate(endISO);
+  let months =
+    (end.getFullYear() - start.getFullYear()) * 12 +
+    (end.getMonth() - start.getMonth());
+  if (end.getDate() < start.getDate()) months -= 1;
+  return Math.max(0, months);
+}
+
+export interface UnemploymentEstimate {
+  eligible: boolean;
+  /** Motivo em português, para tela e termo de rescisão. */
+  reason: string;
+  /** Solicitação atual: 1 = primeira vez. */
+  requestNumber: number;
+  workedMonths: number;
+  requiredMonths: number;
+  installments: number;
+  /** Valor estimado por parcela, se houver média salarial. */
+  installmentValue: number | null;
+  tableYear: number;
+  /** Janela legal do pedido: 7º ao 120º dia após a dispensa. */
+  requestWindow: { start: string; end: string } | null;
+}
+
+export function unemploymentEstimate(input: {
+  terminationType: string;
+  admissionDate: string | null;
+  lastWorkDate: string;
+  /** Quantas vezes já pediu antes (informado pelo RH; padrão 0). */
+  previousRequests?: number | null;
+  /** Média dos últimos salários disponíveis no sistema. */
+  averageSalary?: number | null;
+}): UnemploymentEstimate {
+  const previous = Math.max(0, Math.floor(input.previousRequests ?? 0));
+  const requestNumber = previous + 1;
+  const requiredMonths = requestNumber === 1 ? 12 : requestNumber === 2 ? 9 : 6;
+  const workedMonths = input.admissionDate
+    ? fullMonthsBetween(input.admissionDate, input.lastWorkDate)
+    : 0;
+  const year = parseISODate(input.lastWorkDate).getFullYear();
+  const table = unemploymentTableFor(year);
+  const base: UnemploymentEstimate = {
+    eligible: false,
+    reason: "",
+    requestNumber,
+    workedMonths,
+    requiredMonths,
+    installments: 0,
+    installmentValue: null,
+    tableYear: table.year,
+    requestWindow: null,
+  };
+  if (input.terminationType !== "dismissal_without_cause") {
+    const label =
+      input.terminationType === "mutual_agreement"
+        ? "acordo entre as partes (art. 484-A) não dá direito ao seguro-desemprego"
+        : input.terminationType === "resignation"
+          ? "pedido de demissão não dá direito ao seguro-desemprego"
+          : input.terminationType === "dismissal_with_cause"
+            ? "dispensa com justa causa não dá direito ao seguro-desemprego"
+            : "este tipo de desligamento não dá direito ao seguro-desemprego";
+    return { ...base, reason: label };
+  }
+  if (!input.admissionDate) {
+    return {
+      ...base,
+      reason: "sem data de admissão não dá para estimar a carência",
+    };
+  }
+  if (workedMonths < requiredMonths) {
+    return {
+      ...base,
+      reason:
+        `carência não cumprida: ${workedMonths} mês(es) trabalhados, ` +
+        `a ${requestNumber}ª solicitação exige ${requiredMonths}`,
+    };
+  }
+  const installments = workedMonths >= 24 ? 5 : workedMonths >= 12 ? 4 : 3;
+  const last = parseISODate(input.lastWorkDate);
+  return {
+    ...base,
+    eligible: true,
+    reason:
+      `direito estimado: ${installments} parcela(s) ` +
+      `(${workedMonths} meses trabalhados, ${requestNumber}ª solicitação)`,
+    installments,
+    installmentValue:
+      input.averageSalary && input.averageSalary > 0
+        ? unemploymentInstallment(input.averageSalary, year)
+        : null,
+    requestWindow: {
+      start: toISODate(addDays(last, 7)),
+      end: toISODate(addDays(last, 120)),
+    },
+  };
+}

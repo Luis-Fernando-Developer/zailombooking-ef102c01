@@ -91,6 +91,7 @@ import {
   thirteenthAmount,
   thirteenthAvosForTermination,
   thirteenthMonths,
+  unemploymentEstimate,
   workedNoticeDays,
   toISODate,
   vacationAlertInfo,
@@ -174,6 +175,7 @@ interface Termination {
   notice_reduction_applied: string | null;
   notice_start_date: string | null;
   notice_reduction_absence_id: string | null;
+  unemployment_previous_requests: number | null;
 }
 
 const RUN_STATUS_LABEL: Record<string, string> = {
@@ -216,7 +218,7 @@ export default function HrPayrollRuns() {
   const [termDraft, setTermDraft] = useState({
     employee_id: "", termination_type: "dismissal_without_cause", last_work_date: "",
     notice_type: "worked", notice_days: "", fgts_balance: "", reason: "",
-    notice_reduction_choice: "auto",
+    notice_reduction_choice: "auto", unemployment_previous_requests: "0",
   });
   const [holidayDraft, setHolidayDraft] = useState({ holiday_date: "", name: "" });
   const [irrfYear, setIrrfYear] = useState<string | null>(null);
@@ -826,6 +828,35 @@ export default function HrPayrollRuns() {
           } else {
             alerts.push("Saldo de FGTS não informado: multa não calculada");
           }
+          // Seguro-desemprego informativo: estimativa pelos dados do
+          // cadastro, valor zero, fora de qualquer total. Quem libera
+          // é o governo. Média salarial: bruto atual como aproximação
+          // dos 3 últimos salários quando não há folha anterior aqui.
+          const unemployment = unemploymentEstimate({
+            terminationType: term.termination_type,
+            admissionDate: admission.date,
+            lastWorkDate: term.last_work_date,
+            previousRequests: term.unemployment_previous_requests ?? 0,
+            averageSalary: fullGross,
+          });
+          calcItems.push({
+            kind: "info", code: "unemployment_insurance",
+            name: unemployment.eligible
+              ? `Seguro-desemprego estimado: ${unemployment.installments} parcela(s)` +
+                (unemployment.installmentValue
+                  ? ` de ${formatBRL(unemployment.installmentValue)}`
+                  : "")
+              : "Seguro-desemprego: sem direito estimado",
+            reference:
+              `${unemployment.reason}` +
+              (unemployment.requestWindow
+                ? ` · pedir de ${formatDateBR(unemployment.requestWindow.start)} a ` +
+                  `${formatDateBR(unemployment.requestWindow.end)} (7º ao 120º dia)`
+                : "") +
+              ` · tabela ${unemployment.tableYear}, média pelo salário atual` +
+              " · estimativa: quem libera é o governo",
+            amount: 0,
+          });
           // Base do FGTS separada da base de INSS/IRRF: o aviso
           // indenizado entra no FGTS (8%), mas não no INSS/IRRF.
           const fgtsBase = roundMoney(taxable + noticePay);
@@ -1300,6 +1331,7 @@ export default function HrPayrollRuns() {
       notice_reduction_applied: reductionApplied,
       notice_start_date: noticeType === "worked" ? period.start : null,
       notice_reduction_absence_id: absenceId,
+      unemployment_previous_requests: Math.max(0, Math.floor(Number(termDraft.unemployment_previous_requests) || 0)),
       fgts_balance: termDraft.fgts_balance ? Number(termDraft.fgts_balance) : employee.fgts_balance_reported,
       payment_deadline: deadline, reason: termDraft.reason || null,
       created_by: currentUser?.id ?? null,
@@ -2045,6 +2077,12 @@ export default function HrPayrollRuns() {
                     <Input type="number" min="0" step="0.01" className="w-40" value={termDraft.fgts_balance}
                       onChange={(e) => setTermDraft((p) => ({ ...p, fgts_balance: e.target.value }))} />
                   </div>
+                  <div className="space-y-1">
+                    <Label>Pedidos de seguro-desemprego anteriores</Label>
+                    <Input type="number" min="0" max="50" className="w-32"
+                      value={termDraft.unemployment_previous_requests}
+                      onChange={(e) => setTermDraft((p) => ({ ...p, unemployment_previous_requests: e.target.value }))} />
+                  </div>
                   <Button disabled={!canManage || busy !== null} onClick={() => void createTermination()}>
                     {busy === "termination" ? "Registrando..." : "Registrar desligamento"}
                   </Button>
@@ -2112,6 +2150,33 @@ export default function HrPayrollRuns() {
                         {window && <> de {formatDateBR(window.start)} a {formatDateBR(window.end)}</>},
                         sem desconto no salário.</>
                       )}
+                    </p>
+                  );
+                })()}
+                {termDraft.employee_id && termDraft.last_work_date && (() => {
+                  const employee = employeeById.get(termDraft.employee_id);
+                  if (!employee) return null;
+                  const estimate = unemploymentEstimate({
+                    terminationType: termDraft.termination_type,
+                    admissionDate: effectiveAdmission(employee).date,
+                    lastWorkDate: termDraft.last_work_date,
+                    previousRequests: Number(termDraft.unemployment_previous_requests) || 0,
+                    averageSalary: breakdownOf(employee).gross,
+                  });
+                  return (
+                    <p className="text-sm text-muted-foreground">
+                      Seguro-desemprego (estimativa, quem libera é o governo):{" "}
+                      {estimate.eligible
+                        ? `${estimate.installments} parcela(s)` +
+                          (estimate.installmentValue
+                            ? ` de ${formatBRL(estimate.installmentValue)} pela tabela ${estimate.tableYear}, média pelo salário atual`
+                            : "") +
+                          (estimate.requestWindow
+                            ? `; pedir de ${formatDateBR(estimate.requestWindow.start)} a ${formatDateBR(estimate.requestWindow.end)}`
+                            : "")
+                        : estimate.reason}
+                      . Carência da {estimate.requestNumber}ª solicitação:{" "}
+                      {estimate.requiredMonths} meses; trabalhados: {estimate.workedMonths}.
                     </p>
                   );
                 })()}

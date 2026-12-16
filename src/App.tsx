@@ -61,6 +61,7 @@ import HumanResources from "./pages/business/HumanResources";
 import HrPayrollSettings from "./pages/business/HrPayrollSettings";
 import HrTimeClock from "./pages/business/HrTimeClock";
 import HrPayrollRuns from "./pages/business/HrPayrollRuns";
+import HrEsocial from "./pages/business/HrEsocial";
 import MyPayslips from "./pages/business/MyPayslips";
 import TimeClockKiosk from "./pages/business/TimeClockKiosk";
 import HrDocuments from "./pages/business/HrDocuments";
@@ -146,6 +147,7 @@ const App = () => (
               }
             />
             <Route path="/:slug/admin/recursos-humanos/holerites" element={<RequireBusinessAuth><HrPayrollRuns /></RequireBusinessAuth>} />
+            <Route path="/:slug/admin/recursos-humanos/esocial" element={<RequireBusinessAuth><HrEsocial /></RequireBusinessAuth>} />
             <Route path="/:slug/admin/meus-holerites" element={<RequireBusinessAuth><MyPayslips /></RequireBusinessAuth>} />
             <Route path="/:slug/ponto" element={<TimeClockKiosk />} />
             <Route path="/:slug/admin/recursos-humanos/avaliacoes" element={<RequireBusinessAuth><HrEvaluations /></RequireBusinessAuth>} />
