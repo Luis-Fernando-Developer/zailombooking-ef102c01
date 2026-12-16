@@ -178,7 +178,7 @@ export default function ApiAiIntegration() {
           <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {BUSINESS_VARIABLES.map(([name, description]) => <div key={name} className="rounded-md bg-muted/35 p-3"><code className="text-xs text-primary">{`{{${name}}}`}</code><p className="mt-1 text-xs leading-5 text-muted-foreground">{description}</p></div>)}
           </div>
-          <p className="mt-4 text-xs leading-5 text-muted-foreground">Campos como <code>booking_status</code>, <code>payment_status</code>, <code>payment_method</code>, <code>status</code>, <code>price</code>, <code>expires_at</code>, <code>payment_mode</code>, <code>methods</code>, <code>provider</code> e <code>payout_flow</code> são campos de entrada/saída ou estados, não variáveis universais. <code>id</code> não deve ser confundido automaticamente com <code>booking_id</code>, <code>hold_id</code> ou <code>payment_id</code>.</p>
+          <p className="mt-4 text-xs leading-5 text-muted-foreground">Campos como <code>booking_status</code>, <code>payment_status</code>, <code>payment_method</code>, <code>status</code>, <code>price</code>, <code>expires_at</code>, <code>payment_mode</code>, <code>methods</code>, <code>provider</code> são campos de entrada/saída ou estados, não variáveis universais. <code>id</code> não deve ser confundido automaticamente com <code>booking_id</code>, <code>hold_id</code> ou <code>payment_id</code>.</p>
         </section>
         <section className="rounded-xl border border-border bg-card p-5 sm:p-6">
           <h2 className="text-xl font-semibold">Fluxo online: reserva temporária e pagamento</h2>

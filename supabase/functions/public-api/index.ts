@@ -1004,7 +1004,7 @@ const completeBookingHold: Handler = async (ctx, req, { id }) => {
   if (holdError) return err(holdError.message, 500);
   if (!hold) return err("Booking hold not found", 404);
 
-  // O ID público retornado pelo gateway pode não ser UUID. Resolver primeiro
+  // O ID público retornado pelo Zailom Pay pode não ser UUID. Resolver primeiro
   // pelos identificadores externos; nunca comparar um ID alfanumérico com a coluna UUID.
   const paymentFields = "id, asaas_id, provider_payment_id, booking_id, company_id, status";
   let { data: payment, error: paymentError } = await ctx.sb
@@ -1086,7 +1086,7 @@ const completeBookingHold: Handler = async (ctx, req, { id }) => {
 const listPaymentMethods: Handler = async (ctx) => {
   const { data, error } = await ctx.sb
     .from("company_payment_settings")
-    .select("payment_mode, accepted_methods, own_gateway_provider, payout_flow")
+    .select("payment_mode, accepted_methods")
     .eq("company_id", ctx.companyId)
     .maybeSingle();
 
@@ -1103,11 +1103,16 @@ const listPaymentMethods: Handler = async (ctx) => {
     .filter(([, enabled]) => enabled === true)
     .map(([method]) => method);
 
+  // Pagamento de cliente é só pelo Zailom Pay: payment_mode 'none' (ou
+  // sem configuração) é checkout online desativado; ligado, o provider
+  // é sempre zailom_pay. payout_flow não existe mais (sem motor de
+  // repasse no Booking); a chave fica nula para não quebrar o contrato.
+  const onlinePaymentEnabled = Boolean(data?.payment_mode) && data.payment_mode !== "none";
   return json({
     payment_mode: data?.payment_mode ?? "none",
-    provider: data?.own_gateway_provider ?? null,
-    methods,
-    payout_flow: data?.payout_flow ?? "via_company",
+    provider: onlinePaymentEnabled ? "zailom_pay" : null,
+    methods: onlinePaymentEnabled ? methods : [],
+    payout_flow: null,
   });
 };
 
@@ -1157,7 +1162,7 @@ const createPayment: Handler = async (ctx, req) => {
 
 const getPaymentStatus: Handler = async (ctx, _req, { id }) => {
   const paymentFields = "id, booking_id, company_id, status, method, amount, asaas_id, provider_payment_id, provider, created_at, paid_at";
-  // IDs de gateway (ex.: pay_...) são texto, não UUID. Consultas separadas
+  // IDs da cobrança no Zailom Pay são texto, não UUID. Consultas separadas
   // evitam que o Postgres tente converter um identificador externo para UUID.
   let { data, error } = await ctx.sb
     .from("booking_payments")
@@ -1168,8 +1173,8 @@ const getPaymentStatus: Handler = async (ctx, _req, { id }) => {
 
   const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id);
 
-  // asaas_id pode ser UUID em instalações legadas. Nunca comparar um ID
-  // alfanumérico de gateway com essa coluna.
+  // asaas_id pode ser UUID em instalações legadas (leitura histórica).
+  // Nunca comparar um ID alfanumérico externo com essa coluna.
   if (!data && !error && isUuid) {
     const result = await ctx.sb.from("booking_payments")
       .select(paymentFields)
@@ -1220,7 +1225,7 @@ const getPaymentStatus: Handler = async (ctx, _req, { id }) => {
 };
 
 const confirmPayment: Handler = async (ctx, _req, { id }) => {
-  // O parâmetro da rota pode ser o ID externo do gateway (ex.: pay_...),
+  // O parâmetro da rota pode ser o ID externo da cobrança no Zailom Pay,
   // enquanto booking_payments.id é UUID. Resolver primeiro pelo ID textual.
   const paymentFields = "id, company_id, provider, provider_payment_id, asaas_id, status, booking_id, paid_at";
   let { data: payment, error: lookupError } = await ctx.sb
@@ -1256,7 +1261,9 @@ const confirmPayment: Handler = async (ctx, _req, { id }) => {
   if (!payment) return err("Payment not found", 404);
 
   // Não confiar apenas na mensagem do cliente: confirmar somente após
-  // consultar o status diretamente no gateway e persistir o resultado.
+  // consultar o status no Zailom Pay (via booking-payment-status, que
+  // persiste o resultado; pagamento antigo de outro provider só vale
+  // pelo estado local já confirmado).
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
   const { data: gateway, error: gatewayError } = await ctx.sb.functions.invoke("booking-payment-status", {
     body: {

@@ -43,7 +43,7 @@ const EVENTS: { key: string; label: string; description: string; defaultTpl: str
   },
   {
     key: "payment_confirmed", label: "Pagamento confirmado",
-    description: "Enviado quando o gateway (Asaas) confirma o pagamento do agendamento.",
+    description: "Enviado quando o Zailom Pay confirma o pagamento do agendamento.",
     defaultTpl: "💳 Olá {{client_name}}! Recebemos o pagamento do seu agendamento em *{{company_name}}*.\n📋 {{service_name}} — {{employee_name}}\n📅 {{date}} às {{time}}",
   },
   {

@@ -32,7 +32,7 @@ interface Employee {
   id: string; name: string; first_name?: string | null; second_name?: string | null; last_name?: string | null; nickname?: string | null;
   email: string; phone?: string; role: string; employee_type: string; is_active: boolean; avatar_url?: string;
   system_profile_id?: string | null; base_occupation_id?: string | null; internal_job_title?: string | null;
-  payout_flow_override?: string | null; termination_effective_date?: string | null; termination_reason?: string | null;
+  termination_effective_date?: string | null; termination_reason?: string | null;
   org_group_id?: string | null;
   org_position_id?: string | null;
   org_function_id?: string | null;
@@ -63,7 +63,7 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
   const [selectedPreset, setSelectedPreset] = useState("");
   const { toast } = useToast();
   const [hrChain, setHrChain] = useState<HrChainValue>(EMPTY_HR_CHAIN);
-  const [formData, setFormData] = useState({ first_name: "", second_name: "", last_name: "", nickname: "", email: "", phone: "", role: "employee" as string, employee_type: "fixo" as string, is_active: true, services: [] as string[], system_profile_id: "", base_occupation_id: "", internal_job_title: "", payout_flow_override: "" as "" | "via_company" | "direct_to_autonomous", termination_effective_date: "", termination_reason: "", admission_date: "", dependents_count: "0", uses_transport_voucher: true, fgts_balance_reported: "" });
+  const [formData, setFormData] = useState({ first_name: "", second_name: "", last_name: "", nickname: "", email: "", phone: "", role: "employee" as string, employee_type: "fixo" as string, is_active: true, services: [] as string[], system_profile_id: "", base_occupation_id: "", internal_job_title: "", termination_effective_date: "", termination_reason: "", admission_date: "", dependents_count: "0", uses_transport_voucher: true, fgts_balance_reported: "" });
 
   useEffect(() => {
     if (open && employee) {
@@ -77,7 +77,7 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
         baseSalaryOverride: moneyInput(employee.base_salary_override),
         overtimeHourValueOverride: moneyInput(employee.overtime_hour_value_override),
       });
-      setFormData({ first_name: employee.first_name ?? fallback.first_name, second_name: employee.second_name ?? fallback.second_name, last_name: employee.last_name ?? fallback.last_name, nickname: employee.nickname ?? "", email: employee.email, phone: employee.phone || "", role: employee.role as any, employee_type: employee.employee_type as any, is_active: employee.is_active, services: [], system_profile_id: employee.system_profile_id || "", base_occupation_id: employee.base_occupation_id || "", internal_job_title: employee.internal_job_title || "", payout_flow_override: (employee.payout_flow_override as any) || "", termination_effective_date: employee.termination_effective_date || "", termination_reason: employee.termination_reason || "", admission_date: employee.admission_date || "", dependents_count: String(employee.dependents_count ?? 0), uses_transport_voucher: employee.uses_transport_voucher ?? true, fgts_balance_reported: employee.fgts_balance_reported != null ? String(employee.fgts_balance_reported) : "" });
+      setFormData({ first_name: employee.first_name ?? fallback.first_name, second_name: employee.second_name ?? fallback.second_name, last_name: employee.last_name ?? fallback.last_name, nickname: employee.nickname ?? "", email: employee.email, phone: employee.phone || "", role: employee.role as any, employee_type: employee.employee_type as any, is_active: employee.is_active, services: [], system_profile_id: employee.system_profile_id || "", base_occupation_id: employee.base_occupation_id || "", internal_job_title: employee.internal_job_title || "", termination_effective_date: employee.termination_effective_date || "", termination_reason: employee.termination_reason || "", admission_date: employee.admission_date || "", dependents_count: String(employee.dependents_count ?? 0), uses_transport_voucher: employee.uses_transport_voucher ?? true, fgts_balance_reported: employee.fgts_balance_reported != null ? String(employee.fgts_balance_reported) : "" });
       fetchServices(); fetchEmployeeServices(); fetchSystemProfiles(); fetchOccupations(); fetchPermissions(); fetchEmployeePermissions();
     }
   }, [open, employee, companyId]);
@@ -109,8 +109,6 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
     const fullName = composeFullName(formData); if (!fullName) { toast({ title: "Nome obrigatório", description: "Informe ao menos o primeiro nome.", variant: "destructive" }); return; }
     setLoading(true);
     // Overrides de salário/hora extra: só valem para fixo; autônomo usa repasse.
-    const payoutOverride =
-      formData.employee_type === "autonomo" ? formData.payout_flow_override || null : null;
     const baseOverride =
       formData.employee_type === "fixo" ? parseMoneyInput(hrChain.baseSalaryOverride) : null;
     const overtimeOverride =
@@ -132,7 +130,6 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
           system_profile_id: formData.system_profile_id || null,
           base_occupation_id: formData.base_occupation_id || null,
           internal_job_title: formData.internal_job_title || null,
-          payout_flow_override: payoutOverride,
           termination_effective_date: formData.termination_effective_date || null,
           // Admissão vazia de funcionário fixo grava a data do cadastro
           // (hoje); preenchida manualmente, vale a data informada.
@@ -305,32 +302,6 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
                   </Select>
                 </div>
               </div>
-              {formData.employee_type === "autonomo" && (
-                <div className="space-y-2">
-                  <Label htmlFor="payout_flow_override">Fluxo de pagamento</Label>
-                  <Select
-                    value={formData.payout_flow_override || "__default__"}
-                    onValueChange={(v) =>
-                      setFormData((prev) => ({
-                        ...prev,
-                        payout_flow_override: v === "__default__" ? "" : (v as any),
-                      }))
-                    }
-                  >
-                    <SelectTrigger id="payout_flow_override">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__default__">Usar padrão da empresa</SelectItem>
-                      <SelectItem value="via_company">Empresa recebe e repassa</SelectItem>
-                      <SelectItem value="direct_to_autonomous">Autônomo recebe e repassa</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <p className="text-xs text-muted-foreground">
-                    Define para qual conta vai o pagamento do cliente neste profissional.
-                  </p>
-                </div>
-              )}
               <div className="space-y-2">
                 <Label htmlFor="system_profile">Perfil do Sistema</Label>
                 <Select

@@ -1,13 +1,12 @@
 import { useMemo, useState } from "react";
 import {
   AlertTriangle, ArrowDownToLine, ArrowUpFromLine, Clock3, Handshake,
-  Landmark, Lock, Receipt, RefreshCw, Send, Wallet,
+  Landmark, Lock, Receipt, RefreshCw, Wallet,
 } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { format, startOfMonth, endOfMonth, subDays } from "date-fns";
 import { BusinessLayout } from "@/components/business/BusinessLayout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -15,10 +14,9 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { EmptyChart } from "@/components/business/dashboard/MetricGroup";
-import { useToast } from "@/hooks/use-toast";
 import {
   groupPayoutParticipants,
-  type ParticipantDue, type WalletCategory, type WalletData, type WalletMode, type WalletRange,
+  type WalletCategory, type WalletData, type WalletMode, type WalletRange,
 } from "@/hooks/useWalletData";
 
 const BRL = (v: number) =>
@@ -32,12 +30,6 @@ const CATEGORY_LABEL: Record<WalletCategory, string> = {
   reserved: "Reservado",
   blocked: "Bloqueado",
   in_transit: "Em transferência",
-};
-
-const PAYOUT_RULE_LABEL: Record<string, string> = {
-  per_service: "por serviço concluído",
-  end_of_day: "no fim do dia",
-  interval_days: "a cada N dias",
 };
 
 const todayISO = () => new Date().toISOString().slice(0, 10);
@@ -83,9 +75,7 @@ interface WalletViewProps {
 }
 
 export function WalletView({ mode, slug, data, range, onRangeChange }: WalletViewProps) {
-  const { toast } = useToast();
   const [period, setPeriod] = useState<PeriodKey>("thisMonth");
-  const [repaying, setRepaying] = useState<string | null>(null);
   // Filtro dos repasses a realizar: começa no dia atual (fixo) e pode mudar.
   const [dueFrom, setDueFrom] = useState(todayISO());
   const [dueTo, setDueTo] = useState(todayISO());
@@ -93,8 +83,8 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
   const isCompany = mode === "company";
   const title = isCompany ? "Carteira da empresa" : "Minha carteira";
   const subtitle = isCompany
-    ? "Recebimentos, repasses, taxas e valor líquido da empresa — tudo derivado dos pagamentos confirmados."
-    : "Seus recebimentos, repasses e valor líquido como autônomo — tudo derivado dos pagamentos confirmados.";
+    ? "Recebimentos pelo Zailom Pay, repasses aos autônomos, taxas e valor líquido da empresa — tudo derivado dos pagamentos confirmados."
+    : "Sua parte dos atendimentos, repassada pelo Zailom Pay para a sua chave PIX, e seu valor líquido como autônomo.";
 
   const handlePeriodChange = (key: PeriodKey) => {
     setPeriod(key);
@@ -119,41 +109,6 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
     return groupPayoutParticipants(rows);
   }, [data.payoutsToReceive, dueFrom, dueTo]);
 
-  // Status dos repasses no filtro (para o botão por participante).
-  const sendStatusByEmployee = useMemo(() => {
-    const map = new Map<string, Set<string>>();
-    for (const p of data.payoutsToSend) {
-      const d = dueDateOf(p);
-      if (d < dueFrom || d > dueTo) continue;
-      if (!map.has(p.employee_id)) map.set(p.employee_id, new Set());
-      map.get(p.employee_id)!.add(p.status);
-    }
-    return map;
-  }, [data.payoutsToSend, dueFrom, dueTo]);
-
-  async function handleRepayParticipant(p: ParticipantDue) {
-    if (!data.canManage) return;
-    setRepaying(p.employee_id);
-    let ok = 0;
-    let fail = 0;
-    let lastError = "";
-    for (const bookingId of p.bookingIds) {
-      const r = await data.repay(bookingId);
-      if (r.ok) ok += 1;
-      else {
-        fail += 1;
-        lastError = r.error || "";
-      }
-    }
-    setRepaying(null);
-    if (fail === 0) {
-      toast({ title: "Repasse executado", description: `${ok} repasse(s) para ${p.employee_name} processado(s).` });
-    } else if (ok > 0) {
-      toast({ title: "Repasse parcial", description: `${ok} ok, ${fail} com falha. ${lastError}`, variant: "destructive" });
-    } else {
-      toast({ title: "Não foi possível repassar", description: lastError || "Verifique a configuração do gateway do remetente.", variant: "destructive" });
-    }
-  }
 
   if (data.loading || !data.company) {
     return (
@@ -186,9 +141,8 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
           <p className="text-muted-foreground">{subtitle}</p>
           <p className="text-xs text-muted-foreground mt-1">
             Acordo vigente: autônomo recebe {data.sharePct}% do serviço
-            {isCompany ? " (editável em Configurações → Pagamento)" : ""} · Fluxo:{" "}
-            {data.payoutFlow === "via_company" ? "empresa recebe e repassa" : "autônomo recebe e repassa"} ·{" "}
-            Repasse {PAYOUT_RULE_LABEL[String(data.settings?.payout_rule || "per_service")] || "por serviço concluído"}
+            {isCompany ? " (editável em Configurações → Pagamento)" : ""} · O Zailom Pay recebe do
+            cliente, divide o valor e repassa cada parte para a chave PIX cadastrada.
           </p>
         </div>
 
@@ -219,24 +173,6 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
           </Card>
         )}
 
-        {data.manualAlert.count > 0 && (
-          <Card className="border-yellow-500/40 bg-yellow-500/5">
-            <CardContent className="pt-6 text-sm space-y-1">
-              <p className="font-medium flex items-center gap-2"><AlertTriangle className="w-4 h-4 text-yellow-500" /> Repasses exigindo ação manual</p>
-              <p className="text-muted-foreground">
-                {data.manualAlert.pendingWithoutGateway > 0 && (
-                  <>{data.manualAlert.pendingWithoutGateway} repasse(s) parado(s) porque o remetente não tem gateway configurado. </>
-                )}
-                {data.manualAlert.failed > 0 && (
-                  <>{data.manualAlert.failed} repasse(s) falharam e precisam de análise manual antes de tentar de novo. </>
-                )}
-                Configure a chave do gateway em Configurações (empresa) ou no Perfil (autônomo), ou use o botão
-                “Repassar” abaixo depois de resolver. O modo manual com fallback automático fica para a
-                configuração dos acordos comerciais.
-              </p>
-            </CardContent>
-          </Card>
-        )}
 
         {/* Filtro de período */}
         <Card className="border-primary/20">
@@ -275,7 +211,7 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
           <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">A receber (pendente)</span><Clock3 className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.pending)}</p><p className="text-xs text-muted-foreground mt-1">Pagamentos ainda não confirmados</p></CardContent></Card>
           <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Reservado</span><Lock className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.reserved)}</p><p className="text-xs text-muted-foreground mt-1">Reservas futuras (ex.: salários — sem folha neste passo)</p></CardContent></Card>
           <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Bloqueado</span><Lock className="w-5 h-5 text-destructive" /></div><p className="text-2xl font-bold mt-2">{BRL(b.blocked)}</p><p className="text-xs text-muted-foreground mt-1">Contestações e valores retidos</p></CardContent></Card>
-          <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Em transferência</span><RefreshCw className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.in_transit)}</p><p className="text-xs text-muted-foreground mt-1">Repasses em processamento</p></CardContent></Card>
+          <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Em transferência</span><RefreshCw className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.in_transit)}</p><p className="text-xs text-muted-foreground mt-1">Repasses em processamento pelo Zailom Pay</p></CardContent></Card>
         </div>
 
         {/* Valor líquido */}
@@ -335,15 +271,15 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
             <div className="flex justify-between border-t pt-2 font-bold"><span>Total a receber</span><span>{BRL(data.toReceive.total)}</span></div>
             <p className="text-xs text-muted-foreground">
               {isCompany
-                ? "Repasses a receber são os valores que autônomos devem repassar à empresa no fluxo direto (direct_to_autonomous)."
-                : "Repasses a receber são os valores que a empresa deve repassar a você no fluxo via empresa (via_company)."}
+                ? "A parte do autônomo não passa pela empresa: o Zailom Pay repassa direto para a chave PIX dele e ela aparece abaixo em repasses a realizar."
+                : "Repasses pendentes a receber são a sua parte dos atendimentos, que o Zailom Pay repassa para a sua chave PIX cadastrada."}
             </p>
           </CardContent>
         </Card>
 
         {/* Repasses a realizar */}
         <Card>
-          <CardHeader><CardTitle className="flex items-center gap-2"><Handshake className="w-5 h-5" /> Repasses a realizar</CardTitle></CardHeader>
+          <CardHeader><CardTitle className="flex items-center gap-2"><Handshake className="w-5 h-5" /> {isCompany ? "Repasses a realizar pelo Zailom Pay" : "Repasses a receber via Zailom Pay"}</CardTitle></CardHeader>
           <CardContent className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div><Label>Data inicial</Label><Input type="date" value={dueFrom} onChange={(e) => setDueFrom(e.target.value)} /></div>
@@ -351,55 +287,41 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
             </div>
             <p className="text-xs text-muted-foreground">
               O filtro começa no dia atual. A data usada é a de vencimento do repasse (<code>scheduled_for</code>)
-              ou, quando não há agendamento, a data de criação.
+              ou, quando não há agendamento, a data de criação. O repasse é executado pelo Zailom Pay
+              para a chave PIX cadastrada — ninguém precisa repassar na mão.
             </p>
-            {sendFiltered.length === 0 ? (
+            {isCompany && sendFiltered.length === 0 && (
               <p className="text-sm text-muted-foreground py-4 text-center">Nenhum repasse a realizar neste filtro.</p>
-            ) : (
+            )}
+            {isCompany && sendFiltered.length > 0 && (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
-                  <thead><tr className="border-b text-left"><th className="py-3 pr-4">{isCompany ? "Participante a receber" : "Destinatário"}</th><th className="py-3 pr-4">Repasses</th><th className="py-3 pr-4">Próximo vencimento</th><th className="py-3 pr-4 text-right">Total a repassar</th><th className="py-3 text-right">Ação</th></tr></thead>
+                  <thead><tr className="border-b text-left"><th className="py-3 pr-4">Participante a receber</th><th className="py-3 pr-4">Repasses</th><th className="py-3 pr-4">Próximo vencimento</th><th className="py-3 text-right">Total a repassar</th></tr></thead>
                   <tbody>
-                    {sendFiltered.map((p) => {
-                      const statuses = sendStatusByEmployee.get(p.employee_id) || new Set<string>();
-                      const hasPending = statuses.has("pending");
-                      const hasFailed = statuses.has("failed");
-                      return (
-                        <tr key={p.employee_id} className="border-b last:border-0">
-                          <td className="py-3 pr-4 font-medium">{isCompany ? p.employee_name : "Empresa"}</td>
-                          <td className="py-3 pr-4">{p.count}</td>
-                          <td className="py-3 pr-4">{fmtDate(p.nextDue)}</td>
-                          <td className="py-3 pr-4 text-right">{BRL(p.total)}</td>
-                          <td className="py-3 text-right">
-                            {hasFailed && !hasPending ? (
-                              <Badge variant="destructive">Falhou — análise manual</Badge>
-                            ) : (
-                              <Button size="sm" disabled={!data.canManage || repaying === p.employee_id || !hasPending} onClick={() => handleRepayParticipant(p)}>
-                                {repaying === p.employee_id && <RefreshCw className="w-3.5 h-3.5 mr-1 animate-spin" />}
-                                <Send className="w-3.5 h-3.5 mr-1" /> Repassar
-                              </Button>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
+                    {sendFiltered.map((p) => (
+                      <tr key={p.employee_id} className="border-b last:border-0">
+                        <td className="py-3 pr-4 font-medium">{p.employee_name}</td>
+                        <td className="py-3 pr-4">{p.count}</td>
+                        <td className="py-3 pr-4">{fmtDate(p.nextDue)}</td>
+                        <td className="py-3 text-right">{BRL(p.total)}</td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
             )}
-            {!data.canManage && isCompany && (
-              <p className="text-xs text-muted-foreground">Você pode ver os repasses, mas só quem tem finance.manage pode executar o repasse.</p>
+            {!isCompany && receiveFiltered.length === 0 && (
+              <p className="text-sm text-muted-foreground py-4 text-center">Nenhum repasse a receber neste filtro.</p>
             )}
             {receiveFiltered.length > 0 && (
               <div>
-                <p className="text-sm font-medium mb-2">A receber neste filtro</p>
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
-                    <thead><tr className="border-b text-left"><th className="py-3 pr-4">{isCompany ? "Autônomo que deve repassar" : "Empresa"}</th><th className="py-3 pr-4">Repasses</th><th className="py-3 pr-4 text-right">Total a receber</th></tr></thead>
+                    <thead><tr className="border-b text-left"><th className="py-3 pr-4">Origem</th><th className="py-3 pr-4">Repasses</th><th className="py-3 pr-4 text-right">Total a receber</th></tr></thead>
                     <tbody>
                       {receiveFiltered.map((p) => (
                         <tr key={p.employee_id} className="border-b last:border-0">
-                          <td className="py-3 pr-4 font-medium">{isCompany ? p.employee_name : "Empresa"}</td>
+                          <td className="py-3 pr-4 font-medium">Zailom Pay</td>
                           <td className="py-3 pr-4">{p.count}</td>
                           <td className="py-3 pr-4 text-right">{BRL(p.total)}</td>
                         </tr>
@@ -416,8 +338,6 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
         <Card>
           <CardHeader><CardTitle className="flex items-center gap-2"><Receipt className="w-5 h-5" /> Taxas no período</CardTitle></CardHeader>
           <CardContent className="space-y-2 text-sm">
-            <div className="flex justify-between"><span>Taxa do gateway</span><span>{BRL(data.fees.gateway)}</span></div>
-            <p className="text-xs text-muted-foreground">O gateway não informa a taxa cobrada em booking_payments; sem dado, o valor é R$ 0.</p>
             <div className="flex justify-between"><span>Taxa por serviço</span><span>{BRL(data.fees.perService)}</span></div>
             <p className="text-xs text-muted-foreground">Taxa por serviço ainda não existe — fica para a configuração dos acordos comerciais.</p>
             <div className="flex justify-between"><span>Taxa da Zailom no período</span><span>{BRL(data.fees.zailomPeriod)}</span></div>

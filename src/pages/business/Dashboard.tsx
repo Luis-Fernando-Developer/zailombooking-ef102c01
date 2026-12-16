@@ -404,9 +404,8 @@ export default function BusinessDashboard() {
         <section>
           <SectionTitle icon={Handshake}>Repasses de Autônomos</SectionTitle>
           {loading ? <SkeletonCards n={3} /> : (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-              <StatCard title="A repassar para Autônomos" value={BRL(d.toRepayAutonomous)} description="comissão devida no período" icon={DollarSign} iconColor="text-orange-400" />
-              <StatCard title="A receber dos Autônomos" value={BRL(d.toReceiveFromAutonomous)} description="comissão que autônomos devem" icon={DollarSign} iconColor="text-green-400" />
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <StatCard title="A repassar para Autônomos" value={BRL(d.toRepayAutonomous)} description="parte dos autônomos no período, repassada pelo Zailom Pay" icon={DollarSign} iconColor="text-orange-400" />
               <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20">
                 <CardHeader className="pb-2">
                   <CardTitle className="text-sm font-medium">Saldo Líquido Estimado</CardTitle>

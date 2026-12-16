@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
@@ -6,7 +6,6 @@ import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
-import { SavedCardsWallet } from "@/components/client/SavedCardsWallet";
 import { Loader2, QrCode, CreditCard, Receipt, CheckCircle2, Copy } from "lucide-react";
 
 // interface BookingData {
@@ -93,8 +92,6 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
   const [holdId, setHoldId] = useState<string | null>(null);
   const [holdExpiresAt, setHoldExpiresAt] = useState<string | null>(null);
   const [holdSecondsLeft, setHoldSecondsLeft] = useState<number | null>(null);
-  const [selectedSavedCardId, setSelectedSavedCardId] = useState<string | null>(null);
-  const handleSelectSavedCard = useCallback((id: string | null) => setSelectedSavedCardId(id), []);
 
   // Mantém activeBookingId em sync com prop
   useEffect(() => {
@@ -104,7 +101,6 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
   useEffect(() => {
     if (!open) return;
     setActiveBookingId(bookingId);
-    setSelectedSavedCardId(null);
     (async () => {
       const { data } = await supabase
         .from("company_payment_settings")
@@ -119,69 +115,6 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
     })();
   }, [open, companyId]);
 
-  // useEffect(() => {
-  //   // if (!activeBookingId || isPaid || !open) return;
-  //   if (!payment?.id || isPaid || !open) return;
-
-  //   let isSubscribed = true;
-  //   let tick = 0;
-
-  //   const confirm = () => {
-  //     isSubscribed = false;
-  //     clearInterval(t);
-  //     setIsPaid(true);
-  //     onPaid();
-  //     toast({ title: "Pagamento confirmado!", description: "Seu agendamento foi validado." });
-  //     setTimeout(() => onClose(), 3000);
-  //   };
-
-  //   const t = setInterval(async () => {
-  //     if (!isSubscribed) return;
-  //     tick += 1;
-
-  //     try {
-  //       // const { data, error } = await supabase.rpc("check_booking_payment_status", {
-  //       //   _booking_id: activeBookingId,
-  //       // });
-  //       const { data: remote } = await supabase.functions.invoke("booking-payment-status", {
-  //         body: {
-  //           payment_id: payment?.id,
-  //         },
-  //       });
-
-  //       if (!error && (data as any)?.is_paid) {
-  //         console.log("[PAYMENT_DIALOG] PAYMENT CONFIRMED (db)");
-  //         await supabase.rpc("update_booking_payment_confirmed", { _booking_id: activeBookingId }).catch((e) => {
-  //           console.error("[PAYMENT_DIALOG] Failed to update booking status:", e);
-  //         });
-  //         confirm();
-  //         return;
-  //       }
-  //       if (error) console.error("[PAYMENT_DIALOG] RPC Error:", error);
-
-  //       if (tick % 3 === 0) {
-  //         const { data: remote } = await supabase.functions.invoke("booking-payment-status", {
-  //           body: { booking_id: activeBookingId },
-  //         });
-  //         if ((remote as any)?.is_paid) {
-  //           console.log("[PAYMENT_DIALOG] PAYMENT CONFIRMED (gateway)");
-  //           await supabase.rpc("update_booking_payment_confirmed", { _booking_id: activeBookingId }).catch((e) => {
-  //             console.error("[PAYMENT_DIALOG] Failed to update booking status:", e);
-  //           });
-  //           confirm();
-  //         }
-  //       }
-  //     } catch (err) {
-  //       console.error("[PAYMENT_DIALOG] Poll exception:", err);
-  //     }
-  //   }, 2000);
-
-  //   return () => {
-  //     isSubscribed = false;
-  //     clearInterval(t);
-  //   };
-  // // }, [activeBookingId, isPaid, open]);
-  // }, [payment?.id, isPaid, open]);
 
   useEffect(() => {
     if (!holdExpiresAt || !open) return;
@@ -372,7 +305,6 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
           hold_id: currentHoldId || null,
           coupon_code: couponCode || null,
           bookingData: bookingData,
-          saved_card_id: selected === "CREDIT_CARD" ? selectedSavedCardId : null,
         },
       });
       if (error) {
@@ -456,18 +388,6 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
                   </RadioGroup>
                 </div>
 
-                {selected === "CREDIT_CARD" && (
-                  <div className="space-y-2 rounded-lg border p-3">
-                    <p className="text-sm font-medium">Usar cartão salvo</p>
-                    <p className="text-xs text-muted-foreground">Ao selecionar um cartão salvo no Asaas, a cobrança será processada diretamente. Sem seleção, você poderá pagar pelo checkout do gateway.</p>
-                    <SavedCardsWallet
-                      companyId={companyId}
-                      mode="select"
-                      selectedCardId={selectedSavedCardId}
-                      onSelectCard={handleSelectSavedCard}
-                    />
-                  </div>
-                )}
 
                 <div className="space-y-2">
                   <Label>CPF/CNPJ do pagador</Label>
@@ -503,7 +423,7 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
             {payment && payment.method === "PIX" && !payment.pix_qr_code && payment.invoice_url && (
               <div className="space-y-3 text-center">
                 <QrCode className="w-12 h-12 mx-auto text-primary" />
-                <p className="text-sm">Você será redirecionado para gerar o QR PIX no checkout do gateway.</p>
+                <p className="text-sm">Você será redirecionado para gerar o QR PIX no checkout do Zailom Pay.</p>
                 <Button asChild><a href={payment.invoice_url} target="_blank" rel="noreferrer">Abrir pagamento PIX</a></Button>
                 <p className="text-xs text-muted-foreground flex items-center justify-center gap-1">
                   <Loader2 className="w-3 h-3 animate-spin" /> Aguardando confirmação...
@@ -526,7 +446,7 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
                 {payment.invoice_url ? (
                   <Button asChild><a href={payment.invoice_url} target="_blank" rel="noreferrer">Pagar com cartão</a></Button>
                 ) : (
-                  <p className="text-sm text-muted-foreground">Pagamento enviado pelo cartão salvo. Estamos aguardando a confirmação do gateway.</p>
+                  <p className="text-sm text-muted-foreground">Estamos aguardando a confirmação do pagamento pelo Zailom Pay.</p>
                 )}
                 <p className="text-xs text-muted-foreground flex items-center justify-center gap-1">
                   <Loader2 className="w-3 h-3 animate-spin" /> Aguardando confirmação...

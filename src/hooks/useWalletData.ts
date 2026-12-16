@@ -16,12 +16,14 @@ import { supabase } from "@/lib/supabaseClient";
 // Regras de cálculo (iguais nos dois caminhos):
 //   - Fonte de verdade do recebido: booking_payments confirmados
 //     (status confirmed/paid/free). NUNCA services.price.
-//   - Quem recebe o pagamento: fluxo resolvido como no motor de repasse
-//     (override do funcionário > fluxo da empresa): direct_to_autonomous
-//     + employee_type='autonomo' => carteira do autônomo; senão, empresa.
+//   - Quem recebe o pagamento: caminho único — o Zailom Pay recebe do
+//     cliente, divide entre empresa e autônomo e repassa para as chaves
+//     PIX cadastradas. O pagamento do cliente é da carteira da empresa;
+//     a parte do autônomo chega como repasse (autonomous_payouts), cujo
+//     valor é sempre amount_to_employee.
 //   - Percentual do acordo: company_payment_settings.autonomous_share_pct
-//     (padrão 95%), o mesmo do motor de repasse e do Dashboard. Não há
-//     50%/30% fixos em lugar nenhum aqui.
+//     (padrão 95%), o mesmo que o Zailom Pay usa na divisão e o Dashboard
+//     mostra. Não há 50%/30% fixos em lugar nenhum aqui.
 //   - Repasse pendente é OBRIGAÇÃO, não movimento de dinheiro: não debita
 //     o disponível; aparece em "repasses a realizar" e é deduzido do
 //     valor líquido.
@@ -30,8 +32,8 @@ import { supabase } from "@/lib/supabaseClient";
 //   - Taxa da Zailom: só existe se houver regra ativa em
 //     wallet_zailom_fee_rules; sem regra => R$ 0.
 //   - Taxa por serviço: não existe (fica para os acordos comerciais).
-//   - Taxa do gateway: booking_payments não traz a taxa cobrada pelo
-//     gateway, então é R$ 0 com aviso.
+//   - Taxa de processamento do Zailom Pay: booking_payments não traz a
+//     taxa cobrada, então não entra aqui (só a regra da Zailom acima).
 // ---------------------------------------------------------------------------
 
 export type WalletMode = "company" | "autonomous";
@@ -67,14 +69,12 @@ export interface PayoutRow {
   employee_name: string;
   amount_total: number;
   amount_to_employee: number;
-  amount_to_company: number;
   status: string;
   mode: string;
   scheduled_for: string | null;
   paid_at: string | null;
   created_at: string;
-  payout_flow: string;
-  /** Valor que esta carteira envia (toSend) ou recebe (toReceive). */
+  /** Parte do autônomo (amount_to_employee): obrigação da empresa e recebimento do autônomo. */
   amount: number;
 }
 
@@ -98,23 +98,20 @@ export interface WalletData {
   canManage: boolean;
   settings: any;
   sharePct: number;
-  payoutFlow: string;
   balances: WalletBalances;
   gross: number;
   grossByDay: { date: string; label: string; bruto: number }[];
-  fees: { gateway: number; perService: number; zailom: number; zailomPeriod: number; total: number; zailomRule: any | null };
+  fees: { perService: number; zailom: number; zailomPeriod: number; total: number; zailomRule: any | null };
   toReceive: { pendingPayments: number; pendingPayouts: number; total: number };
   payoutsToSend: PayoutRow[];
   payoutsToReceive: PayoutRow[];
   participantsToSend: ParticipantDue[];
   participantsToReceive: ParticipantDue[];
-  manualAlert: { count: number; pendingWithoutGateway: number; failed: number };
   obligations: number;
   net: number;
   withdrawable: number;
   statement: LedgerRow[];
   refresh: () => Promise<void>;
-  repay: (bookingId: string) => Promise<{ ok: boolean; message?: string; error?: string }>;
 }
 
 const CONFIRMED = ["confirmed", "paid", "free"];
@@ -162,7 +159,6 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
   const [reloadKey, setReloadKey] = useState(0);
 
   const sharePct = num(settings?.autonomous_share_pct ?? 95);
-  const payoutFlow = String(settings?.payout_flow || "via_company");
 
   const refresh = useCallback(async () => {
     setReloadKey((k) => k + 1);
@@ -190,7 +186,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
         // Funcionário logado (para a carteira do autônomo e para permissão).
         const { data: emp } = await supabase
           .from("employees")
-          .select("id,name,employee_type,role,payout_flow_override,user_id")
+          .select("id,name,employee_type,role,user_id")
           .eq("company_id", c.id)
           .eq("user_id", auth.user.id)
           .maybeSingle();
@@ -207,11 +203,9 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
             return;
           }
           setAllowed(true);
-          // O autônomo pode executar os repasses que ELE deve à empresa
-          // (fluxo direct_to_autonomous): são os próprios repasses dele,
-          // e o motor é idempotente por booking_id. Não vê nem toca na
-          // carteira da empresa.
-          setCanManage(true);
+          // O repasse é executado pelo Zailom Pay — ninguém repassa na
+          // mão pela carteira, então não há ação de gestão aqui.
+          setCanManage(false);
         } else {
           // Carteira da empresa: owner/admin ou finance.view (mesma regra do Financeiro).
           if (isOwner) {
@@ -235,12 +229,12 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
         const [settingsRes, employeesRes, paymentsRes, payoutsRes] = await Promise.all([
           (supabase as any)
             .from("company_payment_settings")
-            .select("autonomous_share_pct,payout_flow,payout_rule,payout_interval_days")
+            .select("autonomous_share_pct")
             .eq("company_id", c.id)
             .maybeSingle(),
           supabase
             .from("employees")
-            .select("id,name,employee_type,payout_flow_override")
+            .select("id,name,employee_type")
             .eq("company_id", c.id),
           supabase
             .from("booking_payments")
@@ -250,7 +244,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
             .limit(2000),
           (supabase as any)
             .from("autonomous_payouts")
-            .select("id,booking_id,employee_id,amount_total,amount_to_employee,amount_to_company,status,mode,scheduled_for,paid_at,created_at,payout_flow")
+            .select("id,booking_id,employee_id,amount_total,amount_to_employee,status,mode,scheduled_for,paid_at,created_at")
             .eq("company_id", c.id)
             .order("created_at", { ascending: false }),
         ]);
@@ -290,22 +284,10 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
           );
         }
 
-        // Quem recebe cada pagamento (mesma resolução do motor de repasse:
-        // override do funcionário > fluxo da empresa; só autônomo em
-        // direct_to_autonomous recebe na própria carteira).
-        const settingsData = settingsRes.data || {};
-        const flow0 = String(settingsData.payout_flow || "via_company");
-        const receiverOf = (p: any): string | null => {
-          const b = bookingsById.get(p.booking_id);
-          const e = b?.employee_id ? empById.get(b.employee_id) : null;
-          const resolved = e?.payout_flow_override || flow0;
-          if (e?.employee_type === "autonomo" && resolved === "direct_to_autonomous") return e.id as string;
-          return null; // empresa
-        };
-        const mine = (p: any) => {
-          const r = receiverOf(p);
-          return mode === "company" ? r === null : r === myEmpId;
-        };
+        // Caminho único: o pagamento do cliente é recebido pelo Zailom
+        // Pay para a empresa; a parte do autônomo chega como repasse.
+        // Logo, booking_payments só alimenta a carteira da empresa.
+        const mine = (_p: any) => mode === "company";
 
         // Bruto acumulado (sem filtro de período): base da taxa Zailom a pagar.
         setAllTimeGross(
@@ -317,7 +299,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
         const payoutRows: PayoutRow[] = ((payoutsRes.data || []) as any[]).map((p) => ({
           ...p,
           employee_name: empById.get(p.employee_id)?.name || "Autônomo",
-          amount: p.payout_flow === "via_company" ? num(p.amount_to_employee) : num(p.amount_to_company),
+          amount: num(p.amount_to_employee),
         }));
         setPayouts(payoutRows);
 
@@ -414,19 +396,15 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
           let sentPaid = 0;
           let sentProcessing = 0;
           for (const p of payoutRows) {
-            const sends = mode === "company"
-              ? p.payout_flow === "via_company"
-              : p.payout_flow === "direct_to_autonomous" && p.employee_id === myEmpId;
-            if (!sends) continue;
+            // Repasse sai da obrigação da empresa (executado pelo Zailom Pay).
+            if (mode !== "company") continue;
             if (p.status === "paid") sentPaid += p.amount;
             else if (p.status === "processing") sentProcessing += p.amount;
           }
           // Repasses pagos que ENTRARAM nesta carteira.
           let receivedPayouts = 0;
           for (const p of payoutRows) {
-            const receives = mode === "company"
-              ? p.payout_flow === "direct_to_autonomous"
-              : p.payout_flow === "via_company" && p.employee_id === myEmpId;
+            const receives = mode === "autonomous" && p.employee_id === myEmpId;
             if (receives && p.status === "paid") receivedPayouts += p.amount;
           }
           setBalances({
@@ -454,17 +432,13 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
           for (const p of payoutRows) {
             const d = dateOnly(p.paid_at || p.created_at);
             if (d < range.from || d > range.to) continue;
-            const sends = mode === "company"
-              ? p.payout_flow === "via_company"
-              : p.payout_flow === "direct_to_autonomous" && p.employee_id === myEmpId;
-            const receives = mode === "company"
-              ? p.payout_flow === "direct_to_autonomous"
-              : p.payout_flow === "via_company" && p.employee_id === myEmpId;
+            const sends = mode === "company";
+            const receives = mode === "autonomous" && p.employee_id === myEmpId;
             if (p.status === "paid" && sends) {
-              derived.push({ id: `out-${p.id}`, date: d, description: `Repasse enviado — ${p.employee_name}`, category: "available", direction: "out", amount: p.amount, source_type: "autonomous_payout" });
+              derived.push({ id: `out-${p.id}`, date: d, description: `Repasse ao autônomo (Zailom Pay) — ${p.employee_name}`, category: "available", direction: "out", amount: p.amount, source_type: "autonomous_payout" });
             }
             if (p.status === "paid" && receives) {
-              derived.push({ id: `in-${p.id}`, date: d, description: `Repasse recebido — ${p.employee_name}`, category: "available", direction: "in", amount: p.amount, source_type: "autonomous_payout" });
+              derived.push({ id: `in-${p.id}`, date: d, description: `Repasse recebido via Zailom Pay — ${p.employee_name}`, category: "available", direction: "in", amount: p.amount, source_type: "autonomous_payout" });
             }
             if (p.status === "processing" && sends) {
               derived.push({ id: `tr-${p.id}`, date: d, description: `Repasse em transferência — ${p.employee_name}`, category: "in_transit", direction: "in", amount: p.amount, source_type: "autonomous_payout" });
@@ -517,15 +491,10 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
       }
     }
 
-    // Repasses: a enviar (esta carteira é a remetente) e a receber.
-    const isSender = (p: PayoutRow) =>
-      mode === "company"
-        ? p.payout_flow === "via_company"
-        : p.payout_flow === "direct_to_autonomous";
-    const isReceiver = (p: PayoutRow) =>
-      mode === "company"
-        ? p.payout_flow === "direct_to_autonomous"
-        : p.payout_flow === "via_company";
+    // Repasses: na carteira da empresa são obrigação a realizar pelo
+    // Zailom Pay; na do autônomo, valores a receber do Zailom Pay.
+    const isSender = (_p: PayoutRow) => mode === "company";
+    const isReceiver = (_p: PayoutRow) => mode === "autonomous";
     const actionable = (p: PayoutRow) => ["pending", "processing", "failed"].includes(p.status);
     // Na carteira do autônomo, só os repasses do próprio profissional.
     const ownPayout = (p: PayoutRow) => (mode === "autonomous" ? p.employee_id === employee?.id : true);
@@ -533,13 +502,6 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
     const toReceiveList = payouts.filter((p) => isReceiver(p) && actionable(p) && ownPayout(p));
     const toSendPending = toSend.filter((p) => p.status === "pending" || p.status === "failed");
     const toReceivePending = toReceiveList.filter((p) => p.status === "pending" || p.status === "failed");
-
-    // Alerta de configuração manual: repasse pendente sem gateway do
-    // remetente (mode='pending' no motor) ou repasse que falhou. Não há
-    // valor 'manual' em payout_rule hoje; o alerta é guiado pelo estado
-    // real dos repasses, não por um campo inexistente.
-    const pendingWithoutGateway = toSend.filter((p) => p.status === "pending" && p.mode === "pending").length;
-    const failed = toSend.filter((p) => p.status === "failed").length;
 
     // Saldos a receber: pagamentos pendentes desta carteira + repasses
     // pendentes a receber.
@@ -573,7 +535,6 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
       gross,
       grossByDay,
       fees: {
-        gateway: 0,
         perService: 0,
         zailom: zailomTotal,
         zailomPeriod,
@@ -589,34 +550,12 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
       payoutsToReceive: toReceiveList,
       participantsToSend: groupPayoutParticipants(toSendPending),
       participantsToReceive: groupPayoutParticipants(toReceivePending),
-      manualAlert: {
-        count: pendingWithoutGateway + failed,
-        pendingWithoutGateway,
-        failed,
-      },
       obligations,
       net,
       withdrawable,
     };
   }, [statement, payouts, mode, employee?.id, range.from, range.to, balances, feeRule, allTimeGross, sharePct, ledgerAvailable, reservesTotal]);
 
-  const repay = useCallback(
-    async (bookingId: string) => {
-      try {
-        const { data, error } = await supabase.functions.invoke("process-autonomous-payout", {
-          body: { booking_id: bookingId },
-        });
-        if (error) throw error;
-        const d: any = data || {};
-        if (d.error) return { ok: false, error: String(d.error) };
-        await refresh();
-        return { ok: true, message: String(d.message || "Repasse processado.") };
-      } catch (e: any) {
-        return { ok: false, error: e?.message || "Falha ao repassar." };
-      }
-    },
-    [refresh]
-  );
 
   return {
     loading,
@@ -629,7 +568,6 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
     canManage,
     settings,
     sharePct,
-    payoutFlow,
     balances: {
       ...balances,
       // Reservas lidas de wallet_reserves somam no 'reserved' mesmo
@@ -644,12 +582,10 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
     payoutsToReceive: computed.payoutsToReceive,
     participantsToSend: computed.participantsToSend,
     participantsToReceive: computed.participantsToReceive,
-    manualAlert: computed.manualAlert,
     obligations: computed.obligations,
     net: computed.net,
     withdrawable: computed.withdrawable,
     statement,
     refresh,
-    repay,
   };
 }

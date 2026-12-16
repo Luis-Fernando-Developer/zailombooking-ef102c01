@@ -12,11 +12,10 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { ClientSidebar } from "@/components/client/ClientSidebar";
 import { ClientNotificationsBell } from "@/components/client/ClientNotificationsBell";
-import { SavedCardsWallet } from "@/components/client/SavedCardsWallet";
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 import { formatCPF, cleanCPF, validateCPF } from "@/lib/cpfValidation";
-import { User, Mail, Phone, MapPin, CreditCard, Shield, Trash2, Save, Camera, RefreshCw } from "lucide-react";
+import { User, Mail, Phone, MapPin, Shield, Trash2, Save, Camera, RefreshCw } from "lucide-react";
 
 interface Company {
   id: string;
@@ -463,18 +462,6 @@ export default function ClientProfile() {
                         <Input id="zip_code" name="zip_code" value={formData.zip_code} onChange={handleInputChange} className="bg-background/30 border-primary/10 h-12" />
                       </div>
                     </div>
-                  </CardContent>
-                </Card>
-
-                {/* Payment Methods */}
-                <Card className="bg-card/40 backdrop-blur-sm border-primary/10 overflow-hidden">
-                  <CardHeader className="bg-primary/5 border-b border-primary/10">
-                    <CardTitle className="text-lg flex items-center gap-2">
-                      <CreditCard className="w-5 h-5 text-primary" /> Meus Cartões
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent className="p-6 space-y-4">
-                    <SavedCardsWallet companyId={company.id} mode="manage" />
                   </CardContent>
                 </Card>
 

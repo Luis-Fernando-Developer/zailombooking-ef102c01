@@ -1,15 +1,11 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
-
-async function gatewayAccountFingerprint(provider: string, key: string) {
-  const bytes = new TextEncoder().encode(`${provider}:${key.trim()}`);
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-function paymentClientIp(req: Request) {
-  return (req.headers.get('cf-connecting-ip') || req.headers.get('x-real-ip') || req.headers.get('x-forwarded-for')?.split(',')[0] || '').trim();
-}
+import {
+  computeZailomPaySplit,
+  createZailomPayCharge,
+  zailomPayConfigFromEnv,
+  ZailomPayError,
+} from "../_shared/zailom-pay.ts"
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -224,7 +220,7 @@ serve(async (req) => {
       : paymentMethod === 'BOLETO' ? 'BOLETO'
       : paymentMethod
 
-    // A cobrança precisa de um cliente identificável no gateway. Se o Agent
+    // A cobrança precisa de um cliente identificável no Zailom Pay. Se o Agent
     // não enviou payer, não falha com TypeError: usa o cliente do booking.
     if (!resolvedPayer.name && !resolvedPayer.email && !resolvedPayer.phone && !resolvedPayer.cpf_cnpj) {
       throw new Error('Dados do cliente não encontrados para gerar o pagamento.')
@@ -239,42 +235,20 @@ serve(async (req) => {
 
     if (sErr || !settings) throw new Error('Configurações de pagamento não encontradas')
 
-    // 4. Decide quem RECEBE o pagamento (fluxo de repasse)
-    let receiverProvider: string = settings.own_gateway_provider || 'asaas'
-    let receiverKey: string = (settings.own_gateway_api_key_encrypted || '').trim()
-    let receiverLabel: 'company' | 'autonomous' = 'company'
+    // 4. Pagamento online é sempre pelo Zailom Pay (decisão de Luis,
+    // 2026-12-16): não há gateway direto da empresa nem do autônomo, e a
+    // assinatura da empresa continua no Asaas sem passar por aqui.
+    // payment_mode 'none' (ou ausente) = checkout online desativado;
+    // qualquer outro valor ('zailom_pay') liga a cobrança pelo Pay.
+    if (!settings.payment_mode || settings.payment_mode === 'none') {
+      throw new Error('O pagamento online está desativado para esta empresa. Nenhum pagamento foi gerado; combine o pagamento diretamente com a empresa.')
+    }
+    if (saved_card_id) {
+      throw new Error('Cartão salvo não está disponível no pagamento pelo Zailom Pay. Escolha PIX, cartão ou boleto sem cartão salvo.')
+    }
     const targetEmployeeId = booking?.employee_id ?? (resolvedBookingData?.employee_id ? String(resolvedBookingData.employee_id) : null)
 
-    try {
-      if (!targetEmployeeId) throw new Error('Profissional do agendamento não informado')
-
-      const { data: empRow } = await supabaseClient
-        .from('employees')
-        .select('payout_flow_override, employee_type')
-        .eq('id', targetEmployeeId)
-        .maybeSingle()
-
-      const flow = empRow?.payout_flow_override || settings.payout_flow || 'via_company'
-
-      if (flow === 'direct_to_autonomous' && empRow?.employee_type === 'autonomo') {
-        const { data: eps } = await supabaseClient
-          .from('employee_payment_settings')
-          .select('provider, api_key_encrypted, is_active')
-          .eq('employee_id', targetEmployeeId)
-          .maybeSingle()
-        if (eps?.is_active && eps?.api_key_encrypted) {
-          receiverProvider = eps.provider
-          receiverKey = (eps.api_key_encrypted || '').trim()
-          receiverLabel = 'autonomous'
-        } else {
-          console.warn('[BOOKING_PAYMENT] direct_to_autonomous mas autônomo sem gateway — fallback p/ empresa')
-        }
-      }
-    } catch (e) {
-      console.warn('[BOOKING_PAYMENT] flow resolve fail, usando empresa:', (e as any).message)
-    }
-
-    // Identificador interno estável para reconciliar o pagamento entre gateways.
+    // Identificador interno estável para reconciliar o pagamento com o Zailom Pay.
     const paymentReference = `booking-${crypto.randomUUID()}`
     const configuredOrigin = Deno.env.get('PUBLIC_APP_URL') || 'https://booking.zailom.com'
     const origin = configuredOrigin
@@ -304,10 +278,9 @@ serve(async (req) => {
       throw new Error(`O valor do agendamento (${amount}) é inválido para processar o pagamento.`)
     }
 
-    const methodByProvider: Record<string, string> = {
-      PIX: 'PIX', CREDIT_CARD: 'CREDIT_CARD', DEBIT_CARD: 'DEBIT_CARD', BOLETO: 'BOLETO',
-    }
-    const selectedMethod = methodByProvider[normalizedMethod] || 'PIX'
+    const selectedMethod = ['PIX', 'CREDIT_CARD', 'DEBIT_CARD', 'BOLETO'].includes(normalizedMethod)
+      ? normalizedMethod
+      : 'PIX'
     const paymentMeta = {
       booking_id: booking?.id ?? null,
       company_id: companyId,
@@ -328,156 +301,86 @@ serve(async (req) => {
     let pixInfo: Record<string, unknown> = {}
     let invoiceUrl: string | null = null
     let bankSlipUrl: string | null = null
-    const requestJson = async (url: string, init: RequestInit, providerLabel: string) => {
-      const response = await fetch(url, init)
-      const raw = await response.text()
-      let payload: any = {}
-      try { payload = raw ? JSON.parse(raw) : {} } catch { payload = { message: raw } }
-      if (!response.ok) {
-        console.error(`[BOOKING_PAYMENT][${providerLabel}] ${response.status}:`, raw)
-        const message = payload?.errors?.[0]?.description || payload?.message || payload?.error?.message || `Falha no gateway ${providerLabel} (${response.status}).`
-        throw new Error(String(message))
-      }
-      return payload
-    }
-
+    // Divisão combinada quando quem recebe é o Zailom Pay (2287). Fica
+    // gravada no metadata do pagamento para o webhook registrar o repasse
+    // exatamente como foi combinado na cobrança, sem recalcular depois.
+    let zailomPaySplit: Record<string, unknown> | null = null
     try {
-      if (receiverProvider === 'asaas') {
-        const isSandbox = receiverKey.includes('hmlg') || !receiverKey.startsWith('$aact_')
-        const baseUrl = isSandbox ? 'https://sandbox.asaas.com/api/v3' : 'https://www.asaas.com/api/v3'
-        const headers = { access_token: receiverKey, 'Content-Type': 'application/json', 'User-Agent': 'SupabaseEdgeFunction/1.0' }
-        const customerParams = new URLSearchParams()
-        if (resolvedPayer.cpf_cnpj) customerParams.append('cpfCnpj', resolvedPayer.cpf_cnpj)
-        else if (resolvedPayer.email) customerParams.append('email', resolvedPayer.email)
-        const customers = await requestJson(`${baseUrl}/customers?${customerParams}`, { headers }, 'Asaas')
-        let customerId = customers.data?.[0]?.id
-        if (!customerId) {
-          const customer = await requestJson(`${baseUrl}/customers`, {
-            method: 'POST', headers,
-            body: JSON.stringify({
-              name: resolvedPayer.name || 'Cliente', email: resolvedPayer.email,
-              phone: resolvedPayer.phone, cpfCnpj: resolvedPayer.cpf_cnpj,
-            }),
-          }, 'Asaas')
-          customerId = customer.id
-        }
-        const billingType = selectedMethod
-        let savedCard: any = null
-        if (saved_card_id) {
-          if (selectedMethod !== 'CREDIT_CARD') throw new Error('Cartão salvo só pode ser usado em pagamento por crédito.')
-          const authenticatedUserId = authData?.user?.id
-          const clientId = booking?.client_id ?? resolvedBookingData?.client_id ?? null
-          if (!authenticatedUserId || !clientId) throw new Error('Entre na sua conta de cliente para usar um cartão salvo.')
-          const { data: ownedClient } = await supabaseClient
-            .from('clients').select('id')
-            .eq('id', clientId).eq('company_id', companyId).eq('user_id', authenticatedUserId).maybeSingle()
-          if (!ownedClient) throw new Error('Você não tem permissão para usar este cartão.')
-          const accountFingerprint = await gatewayAccountFingerprint(receiverProvider, receiverKey)
-          const { data: card, error: cardError } = await supabaseClient
-            .from('client_saved_payment_methods')
-            .select('id,client_id,company_id,provider,gateway_account_fingerprint,gateway_customer_id,provider_token')
-            .eq('id', String(saved_card_id))
-            .eq('client_id', clientId)
-            .eq('company_id', companyId)
-            .eq('provider', receiverProvider)
-            .eq('gateway_account_fingerprint', accountFingerprint)
-            .maybeSingle()
-          if (cardError || !card) throw new Error('Este cartão não está disponível para a conta de recebimento deste agendamento. Cadastre-o novamente nesta empresa.')
-          savedCard = card
-        }
+      // Pagamentos dos clientes pelo Zailom Pay (decisão de Luis,
+      // 2026-12-16). A assinatura da empresa continua no Asaas e não
+      // passa por aqui. Contrato: docs/zailom-pay-contrato.md.
+      const payConfig = zailomPayConfigFromEnv((name) => Deno.env.get(name))
+      if (!payConfig) throw new ZailomPayError('O recebimento pelo Zailom Pay ainda não está configurado no servidor. Nenhum pagamento foi confirmado.', 503, 'zailom_pay_not_configured')
+      const companyAccountId = String(settings.zailom_pay_account_id || '').trim() || null
+      const companyPixKey = String(settings.zailom_pay_pix_key || '').trim() || null
+      if (!companyAccountId && !companyPixKey) throw new Error('Esta empresa recebe pelo Zailom Pay, mas ainda não cadastrou a chave PIX de recebimento nas configurações. É só inserir a chave PIX, sem conta em gateway.')
 
-        const paymentBody: Record<string, unknown> = {
-          customer: savedCard?.gateway_customer_id || customerId,
-          billingType, value: amount,
-          dueDate: new Date(Date.now() + 86400000).toISOString().split('T')[0],
-          description: `Agendamento online ${paymentReference}`,
-          externalReference: paymentReference,
-          postalCode: '12345678', address: 'Rua Principal', addressNumber: '123', province: 'Centro',
-          metadata: paymentMeta,
+      // Parte do autônomo só existe para profissional autônomo; funcionário
+      // fixo não tem repasse, a divisão é empresa x taxa da Zailom.
+      let autonomousSharePct: number | null = null
+      let autonomousAccountId: string | null = null
+      let autonomousPixKey: string | null = null
+      if (targetEmployeeId) {
+        const { data: empRow } = await supabaseClient
+          .from('employees')
+          .select('employee_type')
+          .eq('id', targetEmployeeId)
+          .maybeSingle()
+        if (empRow?.employee_type === 'autonomo') {
+          autonomousSharePct = Number(settings.autonomous_share_pct ?? 95)
+          const { data: eps } = await supabaseClient
+            .from('employee_payment_settings')
+            .select('zailom_pay_account_id, pix_key')
+            .eq('employee_id', targetEmployeeId)
+            .maybeSingle()
+          autonomousAccountId = String(eps?.zailom_pay_account_id || '').trim() || null
+          autonomousPixKey = String(eps?.pix_key || '').trim() || null
+          if (autonomousSharePct > 0 && !autonomousAccountId && !autonomousPixKey) {
+            throw new Error('O profissional autônomo ainda não cadastrou a chave PIX de recebimento dele, então a parte dele não tem para onde ir. Peça para ele cadastrar a chave PIX antes de cobrar pelo Zailom Pay.')
+          }
         }
-        if (savedCard) {
-          const remoteIp = paymentClientIp(req)
-          if (!remoteIp) throw new Error('Não foi possível identificar o IP do dispositivo para processar o cartão salvo.')
-          paymentBody.creditCardToken = savedCard.provider_token
-          paymentBody.remoteIp = remoteIp
-        }
-        paymentResult = await requestJson(`${baseUrl}/payments`, {
-          method: 'POST', headers,
-          body: JSON.stringify(paymentBody),
-        }, 'Asaas')
-        invoiceUrl = paymentResult.invoiceUrl || null
-        bankSlipUrl = paymentResult.bankSlipUrl || null
-        if (billingType === 'PIX') {
-          try {
-            const pix = await requestJson(`${baseUrl}/payments/${paymentResult.id}/pixQrCode`, { headers }, 'Asaas PIX')
-            pixInfo = { pix_qr_code: pix.encodedImage ? `data:image/png;base64,${pix.encodedImage}` : null, pix_payload: pix.payload || null }
-          } catch (error) { console.warn('[BOOKING_PAYMENT] Asaas PIX QR indisponível:', (error as Error).message) }
-        }
-      } else if (receiverProvider === 'mercadopago') {
-        const preference = await requestJson('https://api.mercadopago.com/checkout/preferences', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${receiverKey}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            items: [{ id: paymentReference, title: 'Agendamento online', quantity: 1, currency_id: 'BRL', unit_price: amount }],
-            payer: { name: resolvedPayer.name || 'Cliente', email: resolvedPayer.email || undefined, phone: resolvedPayer.phone ? { number: resolvedPayer.phone } : undefined, identification: resolvedPayer.cpf_cnpj ? { type: resolvedPayer.cpf_cnpj.length > 11 ? 'CNPJ' : 'CPF', number: resolvedPayer.cpf_cnpj } : undefined },
-            external_reference: paymentReference,
-            metadata: { payment_reference: paymentReference, company_id: companyId, booking_id: booking?.id ?? '', coupon_code: couponCode || '', original_amount: String(originalAmount), coupon_discount_amount: String(couponDiscountAmount), booking_data: JSON.stringify(paymentMeta.booking_data || {}) },
-            payment_methods: { excluded_payment_methods: [], excluded_payment_types: (({ PIX: ['credit_card','debit_card','ticket'], CREDIT_CARD: ['bank_transfer','debit_card','ticket'], DEBIT_CARD: ['bank_transfer','credit_card','ticket'], BOLETO: ['bank_transfer','credit_card','debit_card'] } as Record<string,string[]>)[selectedMethod] || []).map((id) => ({ id })), installments: 1 },
-            back_urls: { success: origin, failure: origin, pending: origin },
-            auto_return: 'approved',
-          }),
-        }, 'Mercado Pago')
-        paymentResult = { ...preference, id: preference.id, invoiceUrl: preference.init_point, method: selectedMethod, external_reference: paymentReference }
-        invoiceUrl = /TEST-|TEST_/i.test(receiverKey) ? (preference.sandbox_init_point || preference.init_point || null) : (preference.init_point || preference.sandbox_init_point || null)
-      } else if (receiverProvider === 'stripe') {
-        const params = new URLSearchParams()
-        params.set('mode', 'payment')
-        params.set('success_url', origin)
-        params.set('cancel_url', origin)
-        params.set('client_reference_id', paymentReference)
-        if (resolvedPayer.email) params.set('customer_email', resolvedPayer.email)
-        const stripeMethod = selectedMethod === 'BOLETO' ? 'boleto' : selectedMethod === 'PIX' ? 'pix' : 'card'
-        params.append('payment_method_types[0]', stripeMethod)
-        params.set('line_items[0][price_data][currency]', 'brl')
-        params.set('line_items[0][price_data][unit_amount]', String(Math.round(amount * 100)))
-        params.set('line_items[0][price_data][product_data][name]', 'Agendamento online')
-        params.set('line_items[0][quantity]', '1')
-        for (const [key, value] of Object.entries({
-          company_id: String(companyId), payment_reference: paymentReference,
-          booking_id: String(booking?.id ?? ''), coupon_code: couponCode || '',
-          original_amount: String(originalAmount), coupon_discount_amount: String(couponDiscountAmount),
-        })) params.set(`metadata[${key}]`, value)
-        paymentResult = await requestJson('https://api.stripe.com/v1/checkout/sessions', {
-          method: 'POST',
-          headers: { Authorization: `Basic ${btoa(`${receiverKey}:`)}`, 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: params.toString(),
-        }, 'Stripe')
-        invoiceUrl = paymentResult.url || null
-      } else if (receiverProvider === 'pagarme') {
-        if (selectedMethod === 'DEBIT_CARD') throw new Error('O checkout do Pagar.me configurado neste fluxo aceita PIX, crédito ou boleto, mas não débito direto. Escolha outro método.');
-        const acceptedMethod = selectedMethod === 'PIX' ? 'pix' : selectedMethod === 'BOLETO' ? 'boleto' : 'credit_card'
-        const cents = Math.round(amount * 100)
-        const paymentSettings: Record<string, unknown> = { accepted_payment_methods: [acceptedMethod] }
-        if (acceptedMethod === 'credit_card') paymentSettings.credit_card_settings = { operation_type: 'auth_and_capture', installments: [{ number: 1, total: cents }] }
-        if (acceptedMethod === 'boleto') paymentSettings.boleto_settings = {}
-        if (acceptedMethod === 'pix') paymentSettings.pix_settings = { expires_in: 3600 }
-        const pagarmeBaseUrl = /^sk_test_/i.test(receiverKey) ? 'https://sdx-api.pagar.me/core/v5' : 'https://api.pagar.me/core/v5'
-        paymentResult = await requestJson(`${pagarmeBaseUrl}/paymentlinks`, {
-          method: 'POST',
-          headers: { Authorization: `Basic ${btoa(`${receiverKey}:`)}`, 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({
-            name: `Agendamento ${paymentReference}`, type: 'order', order_code: paymentReference,
-            max_sessions: 1, max_paid_sessions: 1,
-            payment_settings: paymentSettings,
-            cart_settings: { items: [{ amount: cents, name: 'Agendamento online', default_quantity: 1 }] },
-          }),
-        }, 'Pagar.me')
-        invoiceUrl = paymentResult.url || null
-      } else {
-        throw new Error(`Gateway "${receiverProvider}" não é suportado pelo checkout online.`)
       }
-      if (!paymentResult?.id) throw new Error(`O gateway ${receiverProvider} não retornou um identificador de pagamento.`)
-      if (receiverProvider !== 'asaas' && !invoiceUrl) throw new Error(`O gateway ${receiverProvider} não retornou o link de checkout.`)
+
+      const { data: feeRule } = await supabaseClient
+        .from('wallet_zailom_fee_rules')
+        .select('fee_pct, fee_fixed, base, active')
+        .eq('company_id', companyId)
+        .maybeSingle()
+      const split = computeZailomPaySplit({
+        total: amount,
+        autonomousSharePct,
+        feeRule: feeRule ?? null,
+      })
+      zailomPaySplit = { ...split, company_account_id: companyAccountId, autonomous_account_id: autonomousAccountId, company_pix_key: companyPixKey, autonomous_pix_key: autonomousPixKey }
+
+      const charge = await createZailomPayCharge(payConfig, {
+        externalReference: paymentReference,
+        amount,
+        method: selectedMethod,
+        description: `Agendamento online ${paymentReference}`,
+        payer: {
+          name: resolvedPayer.name || 'Cliente',
+          email: resolvedPayer.email,
+          phone: resolvedPayer.phone,
+          cpf_cnpj: resolvedPayer.cpf_cnpj,
+        },
+        companyAccountId,
+        autonomousAccountId,
+        companyPixKey,
+        autonomousPixKey,
+        split,
+        returnUrl: origin,
+        metadata: paymentMeta,
+      })
+      paymentResult = { id: charge.id, status: charge.status }
+      invoiceUrl = charge.checkout_url
+      bankSlipUrl = charge.bank_slip_url
+      if (charge.pix_qr_code || charge.pix_payload) {
+        pixInfo = { pix_qr_code: charge.pix_qr_code, pix_payload: charge.pix_payload }
+      }
+      if (selectedMethod !== 'PIX' && !invoiceUrl) {
+        throw new ZailomPayError('O Zailom Pay não retornou o link de checkout.', 503, 'zailom_pay_bad_response')
+      }
     } catch (paymentError) {
       if (couponReservationToken) {
         await supabaseClient.from('company_service_coupon_redemptions').update({ status: 'cancelled' }).eq('checkout_token', couponReservationToken).eq('status', 'reserved')
@@ -486,11 +389,11 @@ serve(async (req) => {
     }
 
     const billingType = selectedMethod
-    console.log(`[BOOKING_PAYMENT] Provider=${receiverProvider} method=${billingType} amount=${amount} coupon=${couponCode ?? 'none'}`)
+    console.log(`[BOOKING_PAYMENT] Provider=zailom_pay method=${billingType} amount=${amount} coupon=${couponCode ?? 'none'}`)
     const responseData = {
       payment: {
         id: paymentResult.id,
-        provider: receiverProvider,
+        provider: 'zailom_pay',
         method: billingType,
         amount,
         original_amount: couponCode ? originalAmount : amount,
@@ -517,9 +420,8 @@ serve(async (req) => {
     const { error: dbErr } = await supabaseClient.from('booking_payments').insert({
       booking_id: booking?.id ?? null,
       company_id: companyId,
-      asaas_id: receiverProvider === 'asaas' ? String(paymentResult.id) : null,
       provider_payment_id: String(paymentResult.id),
-      provider: receiverProvider,
+      provider: 'zailom_pay',
       amount,
       status: 'pending',
       method: billingType,
@@ -531,6 +433,10 @@ serve(async (req) => {
         employee_id: booking?.employee_id ?? resolvedBookingData?.employee_id ?? null,
         combo_id: resolvedBookingData?.combo_id ?? null,
         hold_id: hold_id ?? null,
+        external_reference: paymentReference,
+        // Só no Zailom Pay: divisão combinada na cobrança (empresa /
+        // autônomo / taxa), para o webhook registrar o repasse igual.
+        zailom_pay_split: zailomPaySplit,
         coupon_code: couponCode,
         original_amount: couponCode ? originalAmount : null,
         coupon_discount_amount: couponCode ? couponDiscountAmount : null,
@@ -539,7 +445,7 @@ serve(async (req) => {
 
     if (dbErr) {
       console.error('[BOOKING_PAYMENT] DB Insert Error:', dbErr.message)
-      // Não falha a requisição se o pagamento no Asaas foi criado, mas tenta logar o erro
+      // Não falha a requisição se a cobrança no Zailom Pay foi criada, mas tenta logar o erro
     } else if (booking?.id) {
       fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/notify-booking-event`, {
         method: 'POST',
@@ -560,7 +466,9 @@ serve(async (req) => {
   } catch (error: any) {
     console.error('[BOOKING_PAYMENT] Error:', error.message)
     
-    const status = /unauthorized|invalid api key|access denied|autorização falhou/i.test(error.message) ? 401 : 400
+    const status = typeof error.status === 'number'
+      ? error.status
+      : /unauthorized|invalid api key|access denied|autorização falhou/i.test(error.message) ? 401 : 400
     const message = error.message
 
     return new Response(JSON.stringify({ error: message }), {

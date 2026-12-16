@@ -25,10 +25,6 @@ verify_jwt = false
 [functions.signup-with-payment]
 verify_jwt = false
 
-
-[functions.validate-own-gateway-key]
-verify_jwt = false
-
 [functions.booking-create-payment]
 verify_jwt = false
 
@@ -59,11 +55,8 @@ verify_jwt = false
 [functions.manage-company-domain]
 verify_jwt = true
 
-[functions.process-autonomous-payout]
-verify_jwt = true
-
-[functions.process-scheduled-payouts]
+[functions.time-clock-kiosk]
 verify_jwt = false
 
-[functions.time-clock-kiosk]
+[functions.zailom-pay-webhook]
 verify_jwt = false

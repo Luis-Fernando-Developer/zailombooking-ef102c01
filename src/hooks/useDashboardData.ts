@@ -23,7 +23,6 @@ export interface DashboardData {
   receivedCash: number;
   // Group 4
   toRepayAutonomous: number;
-  toReceiveFromAutonomous: number;
   // Group 5
   statusCounts: Record<string, number>;
   // Group 6
@@ -57,7 +56,6 @@ const empty: DashboardData = {
   receivedCard: 0,
   receivedCash: 0,
   toRepayAutonomous: 0,
-  toReceiveFromAutonomous: 0,
   statusCounts: {},
   topEmployeeByRevenue: null,
   topEmployeeByCount: null,
@@ -108,7 +106,7 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
           supabase
             .from("bookings")
             .select(
-              "id, booking_status, start_time, end_time, booking_date, payment_method, service:services(name, price), employee:employees(id, name, employee_type, payout_flow_override)"
+              "id, booking_status, start_time, end_time, booking_date, payment_method, service:services(name, price), employee:employees(id, name, employee_type)"
             )
             .eq("company_id", companyId)
             .gte("booking_date", from)
@@ -138,13 +136,12 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
             .gte("created_at", from)
             .lte("created_at", to + "T23:59:59"),
 
-          // Acordo de repasse da empresa: percentual do autônomo e fluxo
-          // padrão. É a mesma fonte que o motor de repasse
-          // (process-autonomous-payout) usa — antes o Dashboard usava
-          // 50%/30% fixos, divergindo do que o motor pagaria (95%).
+          // Acordo de repasse da empresa: percentual do autônomo. É a
+          // mesma fonte que o Zailom Pay usa na divisão — antes o
+          // Dashboard usava 50%/30% fixos, divergindo do acordo (95%).
           supabase
             .from("company_payment_settings")
-            .select("autonomous_share_pct, payout_flow")
+            .select("autonomous_share_pct")
             .eq("company_id", companyId)
             .maybeSingle(),
         ]);
@@ -255,25 +252,16 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
         // Estimativa a partir do preço dos serviços de agendamentos
         // confirmados/concluídos (não dos valores de booking_payments) —
         // usa o percentual real do acordo da empresa
-        // (company_payment_settings.autonomous_share_pct, padrão 95%) e a
-        // mesma resolução de fluxo do motor de repasse: override do
-        // funcionário > fluxo padrão da empresa > via_company.
+        // (company_payment_settings.autonomous_share_pct, padrão 95%).
+        // Caminho único: o Zailom Pay recebe do cliente e repassa a
+        // parte do autônomo; a empresa não recebe repasse de autônomo.
         const sharePct = Number((payoutSettingsRes as any)?.data?.autonomous_share_pct ?? 95);
-        const companyFlow = (payoutSettingsRes as any)?.data?.payout_flow ?? "via_company";
-        let toRepay = 0,
-          toReceive = 0;
+        let toRepay = 0;
         for (const b of activeBookings) {
           const emp = b.employee as any;
           if (!emp || emp.employee_type !== "autonomo") continue;
           const price = Number(b.service?.price ?? 0);
-          const flow = emp.payout_flow_override ?? companyFlow;
-          if (flow === "via_company") {
-            // Company collects, owes the autonomous share to autonomous
-            toRepay += (price * sharePct) / 100;
-          } else if (flow === "direct_to_autonomous") {
-            // Autonomous collects, owes the company share to company
-            toReceive += (price * (100 - sharePct)) / 100;
-          }
+          toRepay += (price * sharePct) / 100;
         }
 
         // -- Group 5: status counts --
@@ -380,7 +368,6 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
           receivedCard: cardAmt,
           receivedCash: cashAmt,
           toRepayAutonomous: toRepay,
-          toReceiveFromAutonomous: toReceive,
           statusCounts,
           topEmployeeByRevenue: topByRevenue,
           topEmployeeByCount: topByCount,

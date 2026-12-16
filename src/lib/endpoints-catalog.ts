@@ -367,7 +367,7 @@ export const ENDPOINTS: Endpoint[] = [
       { name: "method", type: "enum", location: "body", required: true, description: "pix | credit_card" },
     ],
     bodyExample: { hold_id: "uuid", method: "pix" },
-    responseExample: { id: "pay_xxx", method: "PIX", invoice_url: "https://sandbox.asaas.com/i/xxx", pix_qr_code: "data:image/png;base64,...", pix_payload: "00020126...", status: "pending" },
+    responseExample: { id: "pay_xxx", method: "PIX", invoice_url: "https://example.com/i/xxx", pix_qr_code: "data:image/png;base64,...", pix_payload: "00020126...", status: "pending" },
   },
   {
     id: "get-payment",
@@ -375,9 +375,9 @@ export const ENDPOINTS: Endpoint[] = [
     method: "GET",
     path: "/payments/:payment_id",
     title: "Consultar pagamento",
-    description: "Consulta o pagamento local e atualiza seu status com o gateway quando necessário. payment_id pode ser o ID interno do pagamento ou o ID da cobrança no gateway.",
+    description: "Consulta o pagamento local e atualiza seu status com o Zailom Pay quando necessário. payment_id pode ser o ID interno do pagamento ou o ID da cobrança no Zailom Pay.",
     params: [
-      { name: "payment_id", type: "string", location: "path", required: true, description: "ID do pagamento ou identificador da cobrança no gateway" },
+      { name: "payment_id", type: "string", location: "path", required: true, description: "ID do pagamento ou identificador da cobrança no Zailom Pay" },
     ],
     responseExample: { id: "pay_xxx", status: "pending", gateway_status: "PENDING", method: "PIX" },
   },

@@ -2,11 +2,10 @@ import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { PasswordInput } from "@/components/ui/password-input";
 import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
-import { Loader2, CreditCard, QrCode, Receipt, Banknote, CheckCircle2, Copy, ExternalLink } from "lucide-react";
+import { Loader2, CreditCard, QrCode, Receipt, Banknote } from "lucide-react";
 
 interface Props {
   companyId: string;
@@ -15,11 +14,9 @@ interface Props {
   ownerPhone?: string | null;
   canManage?: boolean;
   showOnlinePayment?: boolean;
-  showPayoutFlow?: boolean;
+  showAutonomousShare?: boolean;
   showPaymentMethods?: boolean;
 }
-
-type Provider = "asaas" | "mercadopago" | "stripe" | "pagarme";
 
 const METHOD_META: Record<string, { label: string; icon: any; help?: string }> = {
   pix: { label: "PIX", icon: QrCode, help: "Confirmação instantânea, taxa baixa." },
@@ -28,38 +25,24 @@ const METHOD_META: Record<string, { label: string; icon: any; help?: string }> =
   boleto: { label: "Boleto bancário", icon: Receipt, help: "Confirmação em 1-3 dias úteis." },
 };
 
-const PROVIDER_INFO: Record<Provider, {
-  label: string; methods: string[]; keyPlaceholder: string; keyHelp: string;
-  webhookSlug: string; panelUrl: string; webhookHelp: string;
-}> = {
-  asaas: { label: "Asaas", methods: ["pix","credit_card","debit_card","boleto"], keyPlaceholder: "$aact_...", keyHelp: "Painel Asaas → Integrações → Chave de API.", webhookSlug: "asaas-webhook", panelUrl: "https://www.asaas.com/customerWebhook/list", webhookHelp: "Cadastre como Webhook genérico, evento 'PAYMENT_RECEIVED'." },
-  mercadopago: { label: "Mercado Pago", methods: ["pix","credit_card","debit_card","boleto"], keyPlaceholder: "APP_USR-...", keyHelp: "Painel MP → Suas integrações → Credenciais → Access Token de produção.", webhookSlug: "mercadopago-webhook", panelUrl: "https://www.mercadopago.com.br/developers/panel/app", webhookHelp: "Cadastre como Notificação Webhooks, eventos 'payment'." },
-  stripe: { label: "Stripe", methods: ["credit_card","boleto"], keyPlaceholder: "sk_live_... ou sk_test_...", keyHelp: "Stripe Dashboard → Developers → API keys → Secret key.", webhookSlug: "stripe-webhook", panelUrl: "https://dashboard.stripe.com/webhooks", webhookHelp: "Eventos: checkout.session.completed, checkout.session.async_payment_succeeded." },
-  pagarme: { label: "Pagar.me", methods: ["pix","credit_card","boleto"], keyPlaceholder: "sk_...", keyHelp: "Painel Pagar.me → Configurações → Chaves de API → Secret Key.", webhookSlug: "pagarme-webhook", panelUrl: "https://dash.pagar.me/", webhookHelp: "Eventos: order.paid, charge.paid." },
-};
-
-const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
+const DEFAULT_METHODS = { pix: true, credit_card: true, debit_card: true, boleto: false };
 
 export function PaymentSettings({
   companyId,
   canManage = false,
   showOnlinePayment = true,
-  showPayoutFlow = true,
+  showAutonomousShare = true,
   showPaymentMethods = true,
 }: Props) {
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [validating, setValidating] = useState(false);
-  const [validatedAccount, setValidatedAccount] = useState<string | null>(null);
-  const [apiKeyInput, setApiKeyInput] = useState("");
-  const [hasStoredKey, setHasStoredKey] = useState(false);
   const [settings, setSettings] = useState<any>({
-    payment_mode: "none",
-    accepted_methods: { pix: true, credit_card: true, debit_card: true, boleto: false },
-    own_gateway_provider: "asaas" as Provider,
-    payout_flow: "via_company" as "via_company" | "direct_to_autonomous",
+    payment_mode: "none" as "zailom_pay" | "none",
+    accepted_methods: { ...DEFAULT_METHODS },
     autonomous_share_pct: 95,
+    zailom_pay_account_id: "",
+    zailom_pay_pix_key: "",
   });
 
   useEffect(() => { load(); }, [companyId]);
@@ -68,73 +51,45 @@ export function PaymentSettings({
     setLoading(true);
     const { data } = await (supabase as any)
       .from("company_payment_settings")
-      .select("*")
+      .select("payment_mode, accepted_methods, autonomous_share_pct, zailom_pay_account_id, zailom_pay_pix_key")
       .eq("company_id", companyId)
       .maybeSingle();
     if (data) {
       setSettings({
-        payment_mode: data.payment_mode || "none",
-        accepted_methods: data.accepted_methods || { pix: true, credit_card: true, debit_card: true, boleto: false },
-        own_gateway_provider: (data.own_gateway_provider as Provider) || "asaas",
-        payout_flow: data.payout_flow || "via_company",
+        // Caminho único: qualquer valor diferente de 'none' conta como
+        // pagamento online ligado (via Zailom Pay).
+        payment_mode: data.payment_mode && data.payment_mode !== "none" ? "zailom_pay" : "none",
+        accepted_methods: data.accepted_methods || { ...DEFAULT_METHODS },
         autonomous_share_pct: data.autonomous_share_pct ?? 95,
+        zailom_pay_account_id: data.zailom_pay_account_id || "",
+        zailom_pay_pix_key: data.zailom_pay_pix_key || "",
       });
-      setHasStoredKey(!!data.own_gateway_api_key_encrypted);
     }
     setLoading(false);
   }
 
   async function save() {
-    if (!canManage) return;
+    if (!canManage || saving) return;
     setSaving(true);
     try {
-      // Percentual do autônomo: 0–100, com 2 casas. É o mesmo campo que o
-      // motor de repasse (process-autonomous-payout) e o Dashboard usam —
-      // antes ele ficava travado nos 95% padrão sem nenhuma tela para editar.
+      // Percentual do autônomo: 0–100, com 2 casas. É o percentual que o
+      // Zailom Pay usa para dividir o pagamento entre empresa e autônomo.
       const sharePct = Math.min(100, Math.max(0, Number(settings.autonomous_share_pct ?? 95) || 0));
       const payload: any = {
         company_id: companyId,
-        payment_mode: settings.payment_mode,
+        payment_mode: settings.payment_mode === "none" ? "none" : "zailom_pay",
         accepted_methods: settings.accepted_methods,
-        own_gateway_provider: settings.own_gateway_provider,
-        payout_flow: settings.payout_flow,
         autonomous_share_pct: Math.round(sharePct * 100) / 100,
+        zailom_pay_account_id: String(settings.zailom_pay_account_id || "").trim() || null,
+        zailom_pay_pix_key: String(settings.zailom_pay_pix_key || "").trim() || null,
       };
-      if (apiKeyInput.trim()) payload.own_gateway_api_key_encrypted = apiKeyInput.trim().replace(/[\r\n\t]/g, "");
       const { error } = await (supabase as any).from("company_payment_settings").upsert(payload, { onConflict: "company_id" });
       if (error) throw error;
       toast({ title: "Configurações salvas" });
-      setApiKeyInput("");
       await load();
     } catch (e: any) {
       toast({ title: "Erro ao salvar", description: e.message, variant: "destructive" });
     } finally { setSaving(false); }
-  }
-
-  async function validateKey() {
-    if (!canManage || !apiKeyInput.trim()) return;
-    setValidating(true);
-    setValidatedAccount(null);
-    try {
-      const { data, error } = await supabase.functions.invoke("validate-own-gateway-key", {
-        body: { api_key: apiKeyInput.trim(), provider: settings.own_gateway_provider },
-      });
-      if (error) throw error;
-      if ((data as any)?.error) throw new Error((data as any).error);
-      setValidatedAccount((data as any).account_name || "Conta validada");
-      toast({ title: "Chave válida", description: (data as any).account_name });
-    } catch (e: any) {
-      toast({ title: "Falha ao validar", description: e.message, variant: "destructive" });
-    } finally { setValidating(false); }
-  }
-
-  function changeProvider(p: Provider) {
-    if (!canManage) return;
-    const supported = PROVIDER_INFO[p].methods;
-    const accepted_methods: any = {};
-    Object.keys(METHOD_META).forEach((k) => { accepted_methods[k] = supported.includes(k) ? !!settings.accepted_methods?.[k] : false; });
-    setSettings({ ...settings, own_gateway_provider: p, accepted_methods });
-    setValidatedAccount(null);
   }
 
   function toggleMethod(key: string, value: boolean) {
@@ -144,10 +99,8 @@ export function PaymentSettings({
 
   if (loading) return <div className="flex justify-center py-8"><Loader2 className="w-6 h-6 animate-spin" /></div>;
 
-  const enabled = settings.payment_mode === "own_gateway";
-  const provider = settings.own_gateway_provider as Provider;
-  const info = PROVIDER_INFO[provider];
-  const webhookUrl = `${SUPABASE_URL}/functions/v1/${info.webhookSlug}`;
+  const enabled = settings.payment_mode !== "none";
+  const readyToReceive = !!(String(settings.zailom_pay_pix_key || "").trim() || String(settings.zailom_pay_account_id || "").trim());
 
   return (
     <div className="space-y-6">
@@ -158,48 +111,50 @@ export function PaymentSettings({
               <Banknote className={`w-5 h-5 mt-1 ${enabled ? "text-primary" : "text-muted-foreground"}`} />
               <div>
                 <div className="font-medium flex items-center gap-2">Aceitar pagamento online {enabled && <Badge variant="secondary" className="text-[10px]">Ativo</Badge>}</div>
-                <p className="text-sm text-muted-foreground">{enabled ? "Cliente pode pagar online no momento do agendamento usando seu gateway conectado." : "Cliente apenas agenda e paga presencialmente no estabelecimento."}</p>
+                <p className="text-sm text-muted-foreground">{enabled ? "Cliente pode pagar online no momento do agendamento. Quem recebe é o Zailom Pay, que divide o valor entre empresa, autônomo e a taxa da Zailom e repassa para as chaves PIX cadastradas." : "Cliente apenas agenda e paga presencialmente no estabelecimento."}</p>
               </div>
             </div>
-            <Switch checked={enabled} disabled={!canManage} onCheckedChange={(v) => canManage && setSettings({ ...settings, payment_mode: v ? "own_gateway" : "none" })} />
+            <Switch checked={enabled} disabled={!canManage} onCheckedChange={(v) => canManage && setSettings({ ...settings, payment_mode: v ? "zailom_pay" : "none" })} />
           </div>
 
-          {enabled && (
-            <div className="space-y-4">
-              <div>
-                <div className="font-medium">Gateway de pagamento</div>
-                <p className="text-sm text-muted-foreground">Escolha o provedor e conecte sua conta.</p>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {(Object.keys(PROVIDER_INFO) as Provider[]).map((p) => (
-                  <button key={p} type="button" onClick={() => changeProvider(p)} disabled={!canManage} className={`p-3 border rounded-lg text-sm font-medium text-left ${provider === p ? "border-primary bg-primary/5 text-primary" : "hover:bg-muted/50"} ${!canManage ? "opacity-60 cursor-not-allowed" : ""}`}>
-                    {PROVIDER_INFO[p].label}
-                  </button>
-                ))}
-              </div>
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-sm font-medium">API Key {hasStoredKey && <Badge variant="secondary" className="ml-2">Salva</Badge>}</label>
-                  {validatedAccount && <span className="text-xs text-green-600 flex items-center gap-1"><CheckCircle2 className="w-3 h-3" />{validatedAccount}</span>}
-                </div>
-                <PasswordInput showLeftIcon={false} value={apiKeyInput} onChange={(e) => { setApiKeyInput(e.target.value); setValidatedAccount(null); }} placeholder={hasStoredKey ? "•••••••••• (cole uma nova chave para substituir)" : info.keyPlaceholder} disabled={!canManage} />
-                <p className="text-xs text-muted-foreground mt-1">{info.keyHelp}</p>
-                <Button type="button" variant="outline" size="sm" className="mt-2" onClick={validateKey} disabled={!canManage || validating || !apiKeyInput.trim()}>
-                  {validating && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}Testar conexão
-                </Button>
-              </div>
-              <div className="rounded-lg border bg-muted/40 p-4 space-y-2">
-                <div className="font-medium text-sm">Webhook (recomendado)</div>
-                <p className="text-xs text-muted-foreground">Cadastre esta URL no painel do {info.label} para que confirmações de pagamento atualizem o status do agendamento automaticamente. {info.webhookHelp}</p>
-                <div className="flex items-center gap-2"><Input readOnly value={webhookUrl} className="font-mono text-xs" /><Button type="button" variant="outline" size="icon" onClick={() => navigator.clipboard.writeText(webhookUrl)}><Copy className="w-4 h-4" /></Button></div>
-                <a href={info.panelUrl} target="_blank" rel="noreferrer" className="text-xs text-primary inline-flex items-center gap-1 hover:underline">Abrir painel {info.label}<ExternalLink className="w-3 h-3" /></a>
-              </div>
+          <div className="rounded-lg border bg-muted/40 p-4 space-y-3">
+            <div className="flex items-center gap-2 text-sm font-medium">
+              Recebimento pelo Zailom Pay
+              {readyToReceive
+                ? <Badge variant="secondary" className="text-[10px]">Pronto para receber</Badge>
+                : <Badge variant="destructive" className="text-[10px]">Falta a chave PIX</Badge>}
             </div>
-          )}
+            <div>
+              <label className="text-sm font-medium">Chave PIX de recebimento da empresa</label>
+              <Input
+                value={settings.zailom_pay_pix_key || ""}
+                onChange={(e) => setSettings({ ...settings, zailom_pay_pix_key: e.target.value })}
+                placeholder="CPF, CNPJ, e-mail, telefone ou chave aleatória"
+                disabled={!canManage}
+                className="mt-1"
+              />
+              <p className="text-xs text-muted-foreground mt-1">
+                É só isso: o Zailom Pay recebe do cliente e manda a parte da empresa direto para essa chave PIX, sem você precisar de conta em gateway nenhum. O profissional autônomo cadastra a chave PIX dele nas configurações dele; sem a chave dele, a cobrança dos atendimentos dele fica bloqueada para a parte dele não ficar retida.
+              </p>
+            </div>
+            <div>
+              <label className="text-sm font-medium">Conta da empresa no Zailom Pay (opcional)</label>
+              <Input
+                value={settings.zailom_pay_account_id || ""}
+                onChange={(e) => setSettings({ ...settings, zailom_pay_account_id: e.target.value })}
+                placeholder="Identificador da conta no Zailom Pay, se tiver"
+                disabled={!canManage}
+                className="mt-1"
+              />
+            </div>
+            <p className="text-xs text-muted-foreground">
+              A assinatura da sua empresa continua no Asaas — isso não muda. O Zailom Pay cuida só dos pagamentos dos clientes nos agendamentos, e você não precisa de conta em gateway nenhum para receber deles.
+            </p>
+          </div>
         </>
       )}
 
-      {showPayoutFlow && (
+      {showAutonomousShare && (
         <div className="space-y-3">
           <div>
             <label className="text-sm font-medium">Percentual do autônomo (%)</label>
@@ -217,18 +172,10 @@ export function PaymentSettings({
               <p className="text-xs text-muted-foreground">
                 Do valor do serviço, {Number(settings.autonomous_share_pct ?? 95) || 0}% vai para o
                 autônomo e {100 - (Number(settings.autonomous_share_pct ?? 95) || 0)}% fica com a
-                empresa. É o percentual usado pelo motor de repasse e pelo Dashboard.
+                empresa. O Zailom Pay faz essa divisão e repassa cada parte para a chave PIX cadastrada.
               </p>
             </div>
           </div>
-          {[
-            { v: "via_company", title: "Empresa recebe e repassa", desc: "Cliente paga na conta da empresa. A empresa transfere o % combinado para o autônomo." },
-            { v: "direct_to_autonomous", title: "Autônomo recebe e repassa", desc: "Cliente paga direto na conta do autônomo. O autônomo transfere o % combinado para a empresa." },
-          ].map((o) => (
-            <button key={o.v} type="button" disabled={!canManage} onClick={() => canManage && setSettings({ ...settings, payout_flow: o.v })} className={`w-full p-4 border rounded-lg text-left transition-colors ${settings.payout_flow === o.v ? "border-primary bg-primary/5" : "hover:bg-muted/50"} ${!canManage ? "opacity-60 cursor-not-allowed" : ""}`}>
-              <div className="font-medium text-sm">{o.title}</div><p className="text-xs text-muted-foreground mt-1">{o.desc}</p>
-            </button>
-          ))}
         </div>
       )}
 
@@ -236,20 +183,19 @@ export function PaymentSettings({
         <div className="space-y-3">
           {Object.entries(METHOD_META).map(([key, meta]) => {
             const Icon = meta.icon;
-            const supported = info.methods.includes(key);
             return (
-              <div key={key} className={`flex items-center justify-between p-3 border rounded-lg ${!supported ? "opacity-50" : ""}`}>
-                <div className="flex items-center gap-3"><Icon className="w-5 h-5 text-muted-foreground" /><div><div className="font-medium">{meta.label}</div><p className="text-xs text-muted-foreground">{supported ? meta.help : `Não disponível em ${info.label}`}</p></div></div>
-                <Switch checked={!!settings.accepted_methods?.[key]} onCheckedChange={(v) => toggleMethod(key, v)} disabled={!canManage || !supported} />
+              <div key={key} className="flex items-center justify-between p-3 border rounded-lg">
+                <div className="flex items-center gap-3"><Icon className="w-5 h-5 text-muted-foreground" /><div><div className="font-medium">{meta.label}</div><p className="text-xs text-muted-foreground">{meta.help}</p></div></div>
+                <Switch checked={!!settings.accepted_methods?.[key]} onCheckedChange={(v) => toggleMethod(key, v)} disabled={!canManage} />
               </div>
             );
           })}
         </div>
       )}
 
-      {(showOnlinePayment || showPayoutFlow || showPaymentMethods) && canManage && (
+      {(showOnlinePayment || showAutonomousShare || showPaymentMethods) && canManage && (
         <div className="flex justify-end">
-          <Button onClick={save} disabled={saving}>{saving && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}Salvar configurações</Button>
+          <Button onClick={save} disabled={saving}>{saving && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}{saving ? "Salvando..." : "Salvar configurações"}</Button>
         </div>
       )}
     </div>

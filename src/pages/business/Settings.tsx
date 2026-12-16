@@ -269,7 +269,7 @@ export default function BusinessSettings() {
   const canViewBooking = hasPermission('settings.view_booking');
   const canViewLandingPage = hasPermission('settings.view_landing_page');
   const canViewPayments = hasPermission('settings.view_payments');
-  const canViewPayoutFlow = hasPermission('settings.view_payout_flow');
+  const canViewAutonomousShare = hasPermission('settings.view_payout_flow');
   const canViewPaymentMethods = hasPermission('settings.view_payment_methods');
   const canViewPlan = hasPermission('settings.view_plan');
   const canManagePlan =
@@ -378,22 +378,22 @@ export default function BusinessSettings() {
           <Card className="flex w-full flex-col">
             <CardHeader><CardTitle className="flex items-center gap-2"><Wallet className="w-5 h-5" />Pagamentos online</CardTitle><CardDescription>Configure como receber pagamentos dos clientes finais</CardDescription></CardHeader>
             <CardContent>
-              <PaymentSettings companyId={company.id} companyName={company.name} ownerEmail={company.owner_email} ownerPhone={company.owner_phone} canManage={canManageSettings} showOnlinePayment showPayoutFlow={false} showPaymentMethods={false} />
+              <PaymentSettings companyId={company.id} companyName={company.name} ownerEmail={company.owner_email} ownerPhone={company.owner_phone} canManage={canManageSettings} showOnlinePayment showAutonomousShare={false} showPaymentMethods={false} />
             </CardContent>
           </Card>
         )}
 
-        {canViewPayoutFlow && (
+        {canViewAutonomousShare && (
           <Card className="flex w-full flex-col">
-            <CardHeader><CardTitle>Fluxo de repasse para autônomos</CardTitle><CardDescription>Define o caminho padrão do dinheiro quando um cliente paga um agendamento de um profissional autônomo. Você pode sobrescrever caso a caso na ficha de cada autônomo (Equipe → Editar).</CardDescription></CardHeader>
-            <CardContent><PaymentSettings companyId={company.id} companyName={company.name} canManage={canManageSettings} showOnlinePayment={false} showPayoutFlow showPaymentMethods={false} /></CardContent>
+            <CardHeader><CardTitle>Percentual do autônomo</CardTitle><CardDescription>Quando um cliente paga um agendamento, o Zailom Pay recebe e divide o valor entre a empresa e o profissional autônomo por este percentual, repassando cada parte para a chave PIX cadastrada.</CardDescription></CardHeader>
+            <CardContent><PaymentSettings companyId={company.id} companyName={company.name} canManage={canManageSettings} showOnlinePayment={false} showAutonomousShare showPaymentMethods={false} /></CardContent>
           </Card>
         )}
 
         {canViewPaymentMethods && (
           <Card className="flex w-full flex-col">
             <CardHeader><CardTitle>Métodos aceitos</CardTitle><CardDescription>Habilite as formas de pagamento aceitas pelos clientes.</CardDescription></CardHeader>
-            <CardContent><PaymentSettings companyId={company.id} companyName={company.name} canManage={canManageSettings} showOnlinePayment={false} showPayoutFlow={false} showPaymentMethods /></CardContent>
+            <CardContent><PaymentSettings companyId={company.id} companyName={company.name} canManage={canManageSettings} showOnlinePayment={false} showAutonomousShare={false} showPaymentMethods /></CardContent>
           </Card>
         )}
 

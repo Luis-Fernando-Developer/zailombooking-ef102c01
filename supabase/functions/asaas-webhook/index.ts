@@ -1,6 +1,5 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
-import { triggerAutonomousPayout } from "../_shared/trigger-payout.ts"
 
 async function getGatewayConfig(
   adminClient: any,
@@ -22,18 +21,6 @@ async function getGatewayConfig(
     return undefined;
   }
   return data?.value?.trim() || undefined;
-}
-
-async function getGatewayConfigFirst(
-  adminClient: any,
-  provider: string,
-  keys: string[],
-): Promise<string | undefined> {
-  for (const key of keys) {
-    const value = await getGatewayConfig(adminClient, provider, key);
-    if (value) return value;
-  }
-  return undefined;
 }
 
 const corsHeaders = {
@@ -274,182 +261,12 @@ serve(async (req) => {
       return jsonResponse({ success: true, kind: 'subscription' }, 200);
     }
 
-    let bookingId = externalRef || null;
-    if (bookingId && bookingId.includes(':')) bookingId = null;
-    
-    // Fallback 1: Metadata
-    if (!bookingId && payment?.metadata?.booking_id) {
-      bookingId = payment.metadata.booking_id;
-    }
-    
-    // Fallback 2: Lookup by asaas_id in booking_payments
-    if (!bookingId && asaasPaymentId) {
-      console.info(`[ASAAS_WEBHOOK][${requestId}] Tentando localizar booking_id via asaas_id=${asaasPaymentId}`);
-      try {
-        const { data: payRow, error: payErr } = await supabaseClient
-          .from('booking_payments')
-          .select('booking_id')
-          .eq('asaas_id', asaasPaymentId)
-          .maybeSingle();
-        
-        if (payRow?.booking_id) {
-          bookingId = payRow.booking_id;
-          console.info(`[ASAAS_WEBHOOK][${requestId}] Localizado via asaas_id: ${bookingId}`);
-        } else if (payErr) {
-          console.error(`[ASAAS_WEBHOOK][${requestId}] Erro ao buscar via asaas_id (schema issue?):`, payErr.message);
-        }
-      } catch (e) {
-        console.error(`[ASAAS_WEBHOOK][${requestId}] Exceção ao buscar via asaas_id:`, (e as any).message);
-      }
-    }
-
-    // Fallback 3: Description regex
-    if (!bookingId && (payment?.description || body.description || "")?.includes('#')) {
-      const desc = payment?.description || body.description || "";
-      const match = desc.match(/#([0-9a-f-]{36})/i);
-      if (match) bookingId = match[1];
-    }
-    
-    // Fallback 4: Raw UUID anywhere in body
-    if (!bookingId) {
-      const uuidRegex = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
-      const uuidMatch = rawBody.match(uuidRegex);
-      if (uuidMatch) bookingId = uuidMatch[0];
-    }
-
-    console.info(`[ASAAS_WEBHOOK][${requestId}] Agendamento Resolvido: ${bookingId} | Confirmado: ${isConfirmed}`)
-
-
-    if (asaasPaymentId && isConfirmed) {
-      // O pagamento online pode existir antes do booking. Nesse caso,
-      // atualizamos somente booking_payments; o Booking.tsx fará o vínculo
-      // ao criar o agendamento após a confirmação.
-      const { data: pendingPayment, error: pendingPaymentError } = await supabaseClient
-        .from('booking_payments')
-        .select('id, booking_id')
-        .eq('asaas_id', asaasPaymentId)
-        .maybeSingle();
-
-      if (pendingPaymentError) {
-        console.error(`[ASAAS_WEBHOOK][${requestId}] Erro ao localizar booking_payments:`, pendingPaymentError.message);
-      } else if (pendingPayment && !pendingPayment.booking_id) {
-        const { error: pendingUpdateError } = await supabaseClient
-          .from('booking_payments')
-          .update({ status: 'confirmed', updated_at: new Date().toISOString() })
-          .eq('id', pendingPayment.id);
-
-        if (pendingUpdateError) {
-          console.error(`[ASAAS_WEBHOOK][${requestId}] Erro ao marcar pagamento pendente como pago:`, pendingUpdateError.message);
-        } else {
-          console.info(`[ASAAS_WEBHOOK][${requestId}] Pagamento ${asaasPaymentId} confirmado antes do booking.`);
-        }
-      }
-    }
-
-    if (bookingId && isConfirmed) {
-      const now = new Date().toISOString();
-      const { data: beforeBooking } = await supabaseClient
-        .from('bookings')
-        .select('payment_status, booking_status')
-        .eq('id', bookingId)
-        .maybeSingle();
-      const paymentWasAlreadyConfirmed =
-        ['confirmed', 'paid', 'received', 'settled'].includes(
-          String(beforeBooking?.payment_status ?? '').toLowerCase()
-        );
-      const bookingWasAlreadyConfirmed =
-        String(beforeBooking?.booking_status ?? '').toLowerCase() === 'confirmed';
-
-      console.info(`[ASAAS_WEBHOOK][${requestId}] Marcando booking ${bookingId} como PAGO. Event: ${event}, Status: ${currentStatus}`);
-
-      // Update payment record FIRST with asaas_id for polling stability
-      const { data: pData, error: pErr } = await supabaseClient
-        .from('booking_payments')
-        .update({ 
-          status: 'confirmed',
-          updated_at: now,
-          asaas_id: asaasPaymentId
-        })
-        .eq('booking_id', bookingId)
-        .select();
-
-      // Update booking
-      const { data: bData, error: bErr } = await supabaseClient
-        .from('bookings')
-        .update({
-          payment_status: 'confirmed',
-          booking_status: 'confirmed',
-          updated_at: now
-        })
-        .eq('id', bookingId)
-        .select();
-
-      if (bErr) console.error(`[ASAAS_WEBHOOK][${requestId}] Bookings update error:`, bErr);
-      else console.info(`[ASAAS_WEBHOOK][${requestId}] Bookings update success:`, bData);
-      
-      if (pErr) console.error(`[ASAAS_WEBHOOK][${requestId}] Booking_payments update error:`, pErr);
-      else console.info(`[ASAAS_WEBHOOK][${requestId}] Booking_payments update success:`, pData);
-
-      if (!bErr && !pErr) {
-        const notifyHeaders = {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${supabaseServiceKey}`,
-        };
-
-        // O webhook é a fonte de verdade para confirmações feitas diretamente
-        // no Asaas. Por isso ele também dispara payment_confirmed.
-        if (!paymentWasAlreadyConfirmed) {
-          try {
-            const paymentNotify = await fetch(`${supabaseUrl}/functions/v1/notify-booking-event`, {
-              method: 'POST',
-              headers: notifyHeaders,
-              body: JSON.stringify({ booking_id: bookingId, event_key: 'payment_confirmed' }),
-            });
-            if (!paymentNotify.ok) {
-              console.error(
-                `[ASAAS_WEBHOOK][${requestId}] payment_confirmed notify HTTP ${paymentNotify.status}:`,
-                await paymentNotify.text()
-              );
-            }
-          } catch (e) {
-            console.error(`[ASAAS_WEBHOOK][${requestId}] payment_confirmed notify error:`, (e as any)?.message);
-          }
-        }
-
-        // Só envia booking_confirmed na transição real para confirmado.
-        if (!bookingWasAlreadyConfirmed) {
-          try {
-            const bookingNotify = await fetch(`${supabaseUrl}/functions/v1/notify-booking-event`, {
-              method: 'POST',
-              headers: notifyHeaders,
-              body: JSON.stringify({ booking_id: bookingId, event_key: 'booking_confirmed' }),
-            });
-            if (!bookingNotify.ok) {
-              console.error(
-                `[ASAAS_WEBHOOK][${requestId}] booking_confirmed notify HTTP ${bookingNotify.status}:`,
-                await bookingNotify.text()
-              );
-            }
-          } catch (e) {
-            console.error(`[ASAAS_WEBHOOK][${requestId}] booking_confirmed notify error:`, (e as any)?.message);
-          }
-        }
-
-        // Confirmação de pagamento persistida nesta chamada: dispara o motor
-        // de repasse. Best-effort e idempotente (trava por booking_id em
-        // process-autonomous-payout): falha no disparo não desfaz a
-        // confirmação. Só na transição real para confirmado — webhooks
-        // repetidos do Asaas para um pagamento já confirmado não recriam
-        // repasse, e agendamentos confirmados antes deste recurso não ganham
-        // repasse automático (backfill de legados precisa de decisão
-        // consciente).
-        if (!paymentWasAlreadyConfirmed) {
-          await triggerAutonomousPayout(supabaseUrl, supabaseServiceKey, bookingId, `ASAAS_WEBHOOK][${requestId}`);
-        }
-      }
-    }
-
-    return jsonResponse({ success: true, kind: 'booking' }, 200)
+    // Não é assinatura: pagamento de cliente final é recebido pelo
+    // Zailom Pay, não pelo Asaas. Evento de agendamento/cliente aqui é
+    // ignorado (200 para o Asaas não desativar o webhook), sem tocar em
+    // booking_payments nem disparar repasse.
+    console.info(`[ASAAS_WEBHOOK][${requestId}] Evento ignorado (não é assinatura): ${event} | Pagamento: ${asaasPaymentId}`)
+    return jsonResponse({ success: true, kind: 'ignored', ignored: true }, 200)
   } catch (error) {
     console.error(`[ASAAS_WEBHOOK][${requestId}] Fatal error:`, (error as Error).message, (error as Error).stack)
     // Retornamos 200 OK mesmo em erro fatal para evitar que o Asaas desative o webhook por falhas consecutivas
