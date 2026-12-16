@@ -49,23 +49,11 @@ SET notice_start_date = last_work_date - (GREATEST(notice_days, 1) - 1),
 WHERE notice_start_date IS NULL;
 
 -- 2) Ausência justificada dos últimos 7 dias ---------------------------
-DO $$
-DECLARE
-  v_constraint TEXT;
-BEGIN
-  SELECT conname INTO v_constraint
-  FROM pg_constraint
-  WHERE conrelid = 'public.employee_absences'::regclass
-    AND contype = 'c'
-    AND pg_get_constraintdef(oid) LIKE '%absence_type%';
-  IF v_constraint IS NOT NULL THEN
-    EXECUTE format('ALTER TABLE public.employee_absences DROP CONSTRAINT %I', v_constraint);
-  END IF;
-END $$;
-ALTER TABLE public.employee_absences
-  ADD CONSTRAINT employee_absences_absence_type_check
-  CHECK (absence_type IN
-    ('vacation','sick_leave','absence','leave','dayoff','notice_reduction'));
+-- No banco vivo absence_type é ENUM (vacation/day_off/sick_leave/
+-- suspension/other), conferido em 15/12/2026: adiciona o valor novo.
+-- Rodar este ALTER TYPE numa execução separada, antes do restante,
+-- porque valor novo de enum não pode ser usado na mesma transação.
+ALTER TYPE public.absence_type ADD VALUE IF NOT EXISTS 'notice_reduction';
 
 -- 3) Jornada esperada do ponto enxerga a redução -----------------------
 -- Mesma função da 2270, com dois acréscimos:
