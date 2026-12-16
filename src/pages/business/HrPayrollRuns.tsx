@@ -106,8 +106,20 @@ interface Employee {
   org_group_id: string | null; org_position_id: string | null; org_function_id: string | null;
   base_salary_override: number | null; overtime_hour_value_override: number | null;
   registration_number: number | null;
-  admission_date: string | null; dependents_count: number;
+  admission_date: string | null; created_at: string | null;
+  dependents_count: number;
   uses_transport_voucher: boolean; fgts_balance_reported: number | null;
+}
+
+// Admissão efetiva: a cadastrada pelo RH ou, se vazia, a data em que
+// o funcionário foi cadastrado no sistema (created_at). Quem já
+// existia antes do campo de admissão não fica bloqueado em férias,
+// folha, 13º e rescisão; o RH pode corrigir a data no cadastro.
+function effectiveAdmission(e: Pick<Employee, "admission_date" | "created_at">):
+  { date: string | null; fromRegistration: boolean } {
+  if (e.admission_date) return { date: e.admission_date, fromRegistration: false };
+  if (e.created_at) return { date: e.created_at.slice(0, 10), fromRegistration: true };
+  return { date: null, fromRegistration: false };
 }
 interface Run {
   id: string; kind: PayrollRunKind; competence_year: number; competence_month: number;
@@ -201,7 +213,7 @@ export default function HrPayrollRuns() {
   const loadAll = useCallback(async (companyId: string) => {
     const [empRes, runRes, vacRes, termRes] = await Promise.all([
       supabase.from("employees")
-        .select("id,name,employee_type,is_active,termination_effective_date,org_group_id,org_position_id,org_function_id,base_salary_override,overtime_hour_value_override,registration_number,admission_date,dependents_count,uses_transport_voucher,fgts_balance_reported")
+        .select("id,name,employee_type,is_active,termination_effective_date,org_group_id,org_position_id,org_function_id,base_salary_override,overtime_hour_value_override,registration_number,admission_date,created_at,dependents_count,uses_transport_voucher,fgts_balance_reported")
         .eq("company_id", companyId).eq("employee_type", "fixo").order("name"),
       supabase.from("payroll_runs").select("*").eq("company_id", companyId)
         .order("competence_year", { ascending: false }).order("competence_month", { ascending: false }).order("created_at", { ascending: false }),
@@ -393,18 +405,22 @@ export default function HrPayrollRuns() {
         if (run.kind === "vacation" || run.kind === "termination") return true;
         const days = workedDaysInCompetence({
           competenceYear: year, competenceMonth: month,
-          admissionDate: e.admission_date,
+          admissionDate: effectiveAdmission(e).date,
           terminationDate: e.termination_effective_date,
         });
         const activeInMonth = e.is_active !== false || days > 0;
-        return activeInMonth && (days > 0 || !e.admission_date);
+        return activeInMonth && (days > 0 || !effectiveAdmission(e).date);
       });
 
       const slips: CalcSlip[] = [];
       for (const e of eligible) {
         const breakdown = breakdownOf(e);
         const alerts: string[] = [];
-        if (!e.admission_date) alerts.push("Sem data de admissão cadastrada");
+        const admission = effectiveAdmission(e);
+        if (!admission.date) alerts.push("Sem data de admissão cadastrada");
+        else if (admission.fromRegistration) alerts.push(
+          `Admissão usando a data do cadastro (${formatDateBR(admission.date)}); corrija no cadastro do colaborador se for outra`,
+        );
         if (breakdown.gross === null || breakdown.base === null) {
           alerts.push("Sem salário base configurado");
           continue;
@@ -456,7 +472,7 @@ export default function HrPayrollRuns() {
         if (run.kind === "monthly") {
           const days = workedDaysInCompetence({
             competenceYear: year, competenceMonth: month,
-            admissionDate: e.admission_date,
+            admissionDate: admission.date,
             terminationDate: e.termination_effective_date,
           });
           // Dias de férias na competência saem da folha mensal (pagos
@@ -580,7 +596,7 @@ export default function HrPayrollRuns() {
         } else if (run.kind === "advance") {
           const days = workedDaysInCompetence({
             competenceYear: year, competenceMonth: month,
-            admissionDate: e.admission_date, terminationDate: e.termination_effective_date,
+            admissionDate: admission.date, terminationDate: e.termination_effective_date,
           });
           const reference = settings.advance_base === "base" ? fullBase : fullGross;
           const amount = roundMoney(proportional(reference, days) * (settings.advance_pct / 100));
@@ -602,7 +618,7 @@ export default function HrPayrollRuns() {
           }
           taxable = roundMoney(amounts.vacationPay + amounts.third);
           if (vac.advance_thirteenth) {
-            const months = thirteenthMonths({ year, admissionDate: e.admission_date, terminationDate: null });
+            const months = thirteenthMonths({ year, admissionDate: admission.date, terminationDate: null });
             const advance13 = roundMoney(thirteenthAmount(fullGross, months) / 2);
             calcItems.push({ kind: "earning", code: "thirteenth_advance", name: "Adiantamento de 50% do 13º", amount: advance13 });
           }
@@ -612,7 +628,7 @@ export default function HrPayrollRuns() {
           slips.push(finishSlip(e, calcItems, taxable, fgts, irrfBase, alerts));
         } else if (run.kind === "thirteenth_first" || run.kind === "thirteenth_second") {
           const months = thirteenthMonths({
-            year, admissionDate: e.admission_date,
+            year, admissionDate: admission.date,
             terminationDate: e.termination_effective_date,
           });
           const total = thirteenthAmount(fullGross, months);
@@ -640,7 +656,7 @@ export default function HrPayrollRuns() {
           const last = parseISODate(term.last_work_date);
           const daysInMonth = workedDaysInCompetence({
             competenceYear: last.getFullYear(), competenceMonth: last.getMonth() + 1,
-            admissionDate: e.admission_date, terminationDate: term.last_work_date,
+            admissionDate: admission.date, terminationDate: term.last_work_date,
           });
           const salaryBalance = proportional(fullGross, daysInMonth);
           calcItems.push({
@@ -722,9 +738,9 @@ export default function HrPayrollRuns() {
           const takenDays = vacations
             .filter((v) => v.employee_id === e.id && v.status !== "cancelled")
             .reduce((sum, v) => sum + v.days + v.sold_days, 0);
-          const entitlement = e.admission_date
+          const entitlement = admission.date
             ? vacationEntitlement({
-                admissionDate: e.admission_date,
+                admissionDate: admission.date,
                 referenceDate: parseISODate(projectedDate),
               })
             : null;
@@ -736,9 +752,9 @@ export default function HrPayrollRuns() {
             calcItems.push({ kind: "earning", code: "vacation_overdue", name: `Férias vencidas (${overdueDays} dias)`, amount: amounts.vacationPay });
             calcItems.push({ kind: "earning", code: "vacation_overdue_third", name: "1/3 das férias vencidas", amount: amounts.third });
           }
-          if (term.termination_type !== "dismissal_with_cause" && e.admission_date) {
+          if (term.termination_type !== "dismissal_with_cause" && admission.date) {
             const vacationMonths = proportionalVacationMonths(
-              e.admission_date, projectedDate,
+              admission.date, projectedDate,
             );
             if (vacationMonths > 0) {
               const propVac = roundMoney((fullGross / 12) * vacationMonths);
@@ -751,7 +767,7 @@ export default function HrPayrollRuns() {
               calcItems.push({ kind: "earning", code: "vacation_proportional_third", name: "1/3 das férias proporcionais", amount: roundMoney(propVac / 3) });
             }
             const avos13 = thirteenthAvosForTermination({
-              admissionDate: e.admission_date,
+              admissionDate: admission.date,
               lastWorkDate: term.last_work_date,
               projectedDate,
             });
@@ -955,7 +971,8 @@ export default function HrPayrollRuns() {
       toast({ title: "Escolha o funcionário e a data de início", variant: "destructive" });
       return;
     }
-    if (!employee.admission_date) {
+    const admission = effectiveAdmission(employee);
+    if (!admission.date) {
       toast({ title: "Funcionário sem data de admissão", description: "Cadastre a admissão antes das férias.", variant: "destructive" });
       return;
     }
@@ -964,7 +981,7 @@ export default function HrPayrollRuns() {
     const start = parseISODate(vacDraft.start_date);
     const end = addDays(start, days - 1);
     const entitlement = vacationEntitlement({
-      admissionDate: employee.admission_date, referenceDate: start,
+      admissionDate: admission.date, referenceDate: start,
     });
     setBusy("vacation");
     const { data: absence, error: absenceError } = await supabase.from("employee_absences")
@@ -1017,7 +1034,7 @@ export default function HrPayrollRuns() {
       terminationType: termDraft.termination_type,
       noticeType: termDraft.notice_type,
       manualDays,
-      admissionDate: employee.admission_date,
+      admissionDate: effectiveAdmission(employee).date,
       lastWorkDate: termDraft.last_work_date,
     });
     const noticeDays = normalized.noticeDays;
@@ -1375,7 +1392,8 @@ export default function HrPayrollRuns() {
                       {employees.some((e) => !e.admission_date) && (
                         <p className="flex gap-2 text-sm text-amber-600">
                           <AlertTriangle className="h-4 w-4 shrink-0" />
-                          Há funcionário sem data de admissão: proporcional, férias e 13º ficam imprecisos. Cadastre em Colaboradores.
+                          Há funcionário sem data de admissão cadastrada: está sendo usada a data do
+                          cadastro no sistema. Se a admissão real for outra, corrija em Colaboradores.
                         </p>
                       )}
 
@@ -1531,17 +1549,18 @@ export default function HrPayrollRuns() {
                     {busy === "vacation" ? "Registrando..." : "Registrar férias"}
                   </Button>
                 </div>
-                {vacDraft.employee_id && employeeById.get(vacDraft.employee_id)?.admission_date && (
+                {vacDraft.employee_id && employeeById.get(vacDraft.employee_id) && effectiveAdmission(employeeById.get(vacDraft.employee_id)!).date && (
                   <p className="text-sm text-muted-foreground">
                     {(() => {
                       const e = employeeById.get(vacDraft.employee_id)!;
+                      const admission = effectiveAdmission(e);
                       const ent = vacationEntitlement({
-                        admissionDate: e.admission_date!,
+                        admissionDate: admission.date!,
                         referenceDate: vacDraft.start_date ? parseISODate(vacDraft.start_date) : new Date(),
                       });
                       const taken = vacations.filter((v) => v.employee_id === e.id && v.status !== "cancelled")
                         .reduce((s, v) => s + v.days + v.sold_days, 0);
-                      return `Admissão ${formatDateBR(e.admission_date)} · períodos aquisitivos completos: ${ent.completedPeriods} · direito de ${ent.entitledDays} dias/período · já registrados: ${taken} dias.`;
+                      return `Admissão ${formatDateBR(admission.date)}${admission.fromRegistration ? " (data do cadastro no sistema; corrija no cadastro do colaborador se for outra)" : ""} · períodos aquisitivos completos: ${ent.completedPeriods} · direito de ${ent.entitledDays} dias/período · já registrados: ${taken} dias.`;
                     })()}
                   </p>
                 )}
@@ -1660,7 +1679,7 @@ export default function HrPayrollRuns() {
                   {termDraft.last_work_date && (() => {
                     const employee = employeeById.get(termDraft.employee_id);
                     const defaultDays = noticeDaysFor(
-                      employee?.admission_date ?? null,
+                      employee ? effectiveAdmission(employee).date : null,
                       termDraft.last_work_date,
                       termDraft.termination_type,
                     );
@@ -1680,7 +1699,7 @@ export default function HrPayrollRuns() {
                   const days = termDraft.notice_days.trim()
                     ? Number(termDraft.notice_days)
                     : noticeDaysFor(
-                        employee?.admission_date ?? null,
+                        employee ? effectiveAdmission(employee).date : null,
                         termDraft.last_work_date,
                         termDraft.termination_type,
                       );

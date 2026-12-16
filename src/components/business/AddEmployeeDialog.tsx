@@ -318,7 +318,11 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
           org_function_id: hrChain.functionId || null,
           base_salary_override: baseOverride,
           overtime_hour_value_override: overtimeOverride,
-          admission_date: formData.employee_type === "fixo" ? formData.admission_date || null : null,
+          // Admissão vazia de funcionário fixo grava a data do cadastro
+          // (hoje); preenchida manualmente, vale a data informada.
+          admission_date: formData.employee_type === "fixo"
+            ? formData.admission_date || new Date().toLocaleDateString("en-CA")
+            : null,
           dependents_count: Number(formData.dependents_count) || 0,
           uses_transport_voucher: formData.uses_transport_voucher,
           fgts_balance_reported: formData.fgts_balance_reported ? Number(formData.fgts_balance_reported) : null,
@@ -583,7 +587,7 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
                 <Label>Data de admissão</Label>
                 <Input type="date" value={formData.admission_date}
                   onChange={(e) => setFormData((prev) => ({ ...prev, admission_date: e.target.value }))} />
-                <p className="text-xs text-muted-foreground">Obrigatória para folha, férias e 13º.</p>
+                <p className="text-xs text-muted-foreground">Usada em folha, férias e 13º. Se deixar vazia, vale a data do cadastro.</p>
               </div>
               <div className="space-y-1">
                 <Label>Dependentes (Imposto de Renda)</Label>
