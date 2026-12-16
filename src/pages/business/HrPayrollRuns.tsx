@@ -74,18 +74,24 @@ import {
   currentIrrfBrackets,
   currentIrrfSettings,
   formatDateBR,
+  indemnifiedNotice,
   irrfProgressive,
   monthlyPaymentDate,
+  normalizeNotice,
   NOTICE_REDUCTION_LABEL,
   noticeDaysFor,
   noticePeriod,
   noticeReductionWindow,
   parseISODate,
-  resolveNoticeReduction,
+  projectedTerminationDate,
   proportional,
+  proportionalVacationMonths,
+  resolveNoticeReduction,
   terminationDeadline,
   thirteenthAmount,
+  thirteenthAvosForTermination,
   thirteenthMonths,
+  workedNoticeDays,
   toISODate,
   vacationAmounts,
   vacationEntitlement,
@@ -642,17 +648,46 @@ export default function HrPayrollRuns() {
             reference: `${daysInMonth}/30 dias`, amount: salaryBalance,
           });
           taxable += salaryBalance;
-          const indemnified = term.notice_type === "indemnified" &&
-            (term.termination_type === "dismissal_without_cause" || term.termination_type === "mutual_agreement");
+          // Aviso indenizado (integral, metade no acordo ou excedente
+          // do trabalhado acima de 30 dias na dispensa): não entra na
+          // base de INSS/IRRF, mas entra na base do FGTS e projeta o
+          // tempo de serviço para férias e 13º proporcionais.
+          const indemnified = indemnifiedNotice(
+            term.termination_type, term.notice_type, term.notice_days,
+          );
+          let noticePay = 0;
           if (indemnified) {
-            const factor = term.termination_type === "mutual_agreement" ? 0.5 : 1;
-            const noticePay = roundMoney((fullGross / 30) * term.notice_days * factor);
+            noticePay = roundMoney((fullGross / 30) * indemnified.paidDays);
             calcItems.push({
-              kind: "earning", code: "notice_pay", name: "Aviso prévio indenizado",
-              reference: `${term.notice_days} dias${factor === 0.5 ? " (50% no acordo)" : ""}`,
+              kind: "earning",
+              code: indemnified.excess ? "notice_excess_pay" : "notice_pay",
+              name: indemnified.excess
+                ? "Aviso prévio indenizado (excedente acima de 30 dias)"
+                : "Aviso prévio indenizado",
+              reference:
+                `${indemnified.days} dias` +
+                `${indemnified.factor === 0.5 ? " (50% no acordo)" : ""}` +
+                `${indemnified.excess ? " excedentes aos 30 exigíveis trabalhados" : ""}` +
+                " · sem INSS/IRRF, com FGTS de 8%",
               amount: noticePay,
             });
-            taxable += noticePay;
+          }
+          const projectedDate = projectedTerminationDate(
+            term.last_work_date, term.termination_type,
+            term.notice_type, term.notice_days,
+          );
+          if (indemnified && indemnified.projectionDays > 0) {
+            calcItems.push({
+              kind: "info", code: "notice_projection",
+              name: "Projeção do aviso indenizado",
+              reference:
+                `${indemnified.projectionDays} dia(s) de tempo de serviço até ` +
+                `${formatDateBR(projectedDate)} para férias e 13º proporcionais` +
+                (term.termination_type === "mutual_agreement"
+                  ? " · projeção pela metade paga (há divergência; confira com o contador)"
+                  : ""),
+              amount: 0,
+            });
           }
           if (term.termination_type === "resignation" && term.notice_type === "waived") {
             calcItems.push({
@@ -661,9 +696,15 @@ export default function HrPayrollRuns() {
               amount: roundMoney((fullGross / 30) * term.notice_days),
             });
           }
-          if (term.notice_type === "worked" && term.notice_reduction_applied) {
+          if (
+            term.termination_type === "dismissal_without_cause" &&
+            term.notice_type === "worked" && term.notice_reduction_applied
+          ) {
             const applied = term.notice_reduction_applied as keyof typeof NOTICE_REDUCTION_LABEL;
-            const window = noticeReductionWindow(applied, term.last_work_date, term.notice_days);
+            const window = noticeReductionWindow(
+              applied, term.last_work_date,
+              workedNoticeDays(term.termination_type, term.notice_type, term.notice_days),
+            );
             calcItems.push({
               kind: "info", code: "notice_reduction",
               name: `Redução do aviso trabalhado: ${NOTICE_REDUCTION_LABEL[applied]}`,
@@ -674,12 +715,18 @@ export default function HrPayrollRuns() {
               amount: 0,
             });
           }
-          // Férias vencidas + proporcionais (não na justa causa proporcionais).
+          // Férias vencidas + proporcionais (não na justa causa
+          // proporcionais), contadas até a data projetada pelo aviso
+          // indenizado: a projeção é tempo de serviço e pode completar
+          // período aquisitivo (vira vencida) ou gerar avo a mais.
           const takenDays = vacations
             .filter((v) => v.employee_id === e.id && v.status !== "cancelled")
             .reduce((sum, v) => sum + v.days + v.sold_days, 0);
           const entitlement = e.admission_date
-            ? vacationEntitlement({ admissionDate: e.admission_date, referenceDate: last })
+            ? vacationEntitlement({
+                admissionDate: e.admission_date,
+                referenceDate: parseISODate(projectedDate),
+              })
             : null;
           const overdueDays = entitlement
             ? Math.max(0, entitlement.completedPeriods * entitlement.entitledDays - takenDays)
@@ -690,32 +737,33 @@ export default function HrPayrollRuns() {
             calcItems.push({ kind: "earning", code: "vacation_overdue_third", name: "1/3 das férias vencidas", amount: amounts.third });
           }
           if (term.termination_type !== "dismissal_with_cause" && e.admission_date) {
-            const adm = parseISODate(e.admission_date);
-            const monthsSinceAnniversary = (() => {
-              let count = 0;
-              const cursor = new Date(last.getFullYear(), adm.getMonth(), adm.getDate());
-              if (cursor > last) cursor.setFullYear(cursor.getFullYear() - 1);
-              const probe = new Date(cursor);
-              while (probe <= last) { count += 1; probe.setMonth(probe.getMonth() + 1); }
-              return Math.min(11, Math.max(0, count - 1));
-            })();
-            if (monthsSinceAnniversary > 0) {
-              const propVac = roundMoney((fullGross / 12) * monthsSinceAnniversary);
+            const vacationMonths = proportionalVacationMonths(
+              e.admission_date, projectedDate,
+            );
+            if (vacationMonths > 0) {
+              const propVac = roundMoney((fullGross / 12) * vacationMonths);
               calcItems.push({
                 kind: "earning", code: "vacation_proportional", name: "Férias proporcionais",
-                reference: `${monthsSinceAnniversary}/12 avos`, amount: propVac,
+                reference: `${vacationMonths}/12 avos` +
+                  (projectedDate !== term.last_work_date ? " (com projeção do aviso)" : ""),
+                amount: propVac,
               });
               calcItems.push({ kind: "earning", code: "vacation_proportional_third", name: "1/3 das férias proporcionais", amount: roundMoney(propVac / 3) });
             }
-            const months13 = thirteenthMonths({
-              year: last.getFullYear(), admissionDate: e.admission_date,
-              terminationDate: term.last_work_date,
+            const avos13 = thirteenthAvosForTermination({
+              admissionDate: e.admission_date,
+              lastWorkDate: term.last_work_date,
+              projectedDate,
             });
-            if (months13 > 0) {
-              const amount13 = thirteenthAmount(fullGross, months13);
+            if (avos13.total > 0) {
+              const amount13 = thirteenthAmount(fullGross, avos13.total);
               calcItems.push({
                 kind: "earning", code: "thirteenth_proportional", name: "13º proporcional",
-                reference: `${months13}/12 avos`, amount: amount13,
+                reference: avos13.byYear
+                  .map((entry) => `${entry.months}/12 avos de ${entry.year}`)
+                  .join(" + ") +
+                  (projectedDate !== term.last_work_date ? " (com projeção do aviso)" : ""),
+                amount: amount13,
               });
               taxable += amount13;
             }
@@ -736,14 +784,27 @@ export default function HrPayrollRuns() {
           } else {
             alerts.push("Saldo de FGTS não informado: multa não calculada");
           }
-          const fgts = roundMoney(taxable * 0.08);
-          slips.push(finishSlip(e, calcItems, taxable, fgts, irrfBase, alerts));
+          // Base do FGTS separada da base de INSS/IRRF: o aviso
+          // indenizado entra no FGTS (8%), mas não no INSS/IRRF.
+          const fgtsBase = roundMoney(taxable + noticePay);
+          const fgts = roundMoney(fgtsBase * 0.08);
+          calcItems.push({
+            kind: "info", code: "fgts", name: "FGTS da rescisão (empresa)",
+            reference: noticePay > 0
+              ? "8% sobre saldo, 13º e aviso indenizado"
+              : "8%",
+            amount: fgts,
+          });
+          slips.push(finishSlip(e, calcItems, taxable, fgts, irrfBase, alerts, fgtsBase));
         }
       }
 
       function finishSlip(
         e: Employee, calcItems: CalcItem[], taxableAmount: number,
         fgts: number, irrfBase: number, alerts: string[],
+        // Só a rescisão separa: aviso indenizado entra no FGTS, mas
+        // não na base de INSS/IRRF. Nos demais tipos as bases coincidem.
+        fgtsBase: number = taxableAmount,
       ): CalcSlip {
         const gross = roundMoney(calcItems.filter((i) => i.kind === "earning" || i.kind === "benefit")
           .reduce((sum, i) => sum + i.amount, 0));
@@ -752,7 +813,7 @@ export default function HrPayrollRuns() {
         return {
           employee: e, items: calcItems, gross, deductions,
           net: roundMoney(gross - deductions),
-          inssBase: taxableAmount, fgtsBase: taxableAmount, fgts,
+          inssBase: taxableAmount, fgtsBase, fgts,
           irrfBase, alerts,
         };
       }
@@ -941,15 +1002,37 @@ export default function HrPayrollRuns() {
       toast({ title: "Escolha o funcionário e o último dia trabalhado", variant: "destructive" });
       return;
     }
-    const noticeDays = termDraft.notice_days
+    // Padrão legal por tipo de desligamento (proporcional só na
+    // dispensa sem justa causa e no acordo; pedido 30 fixos; justa
+    // causa e fim de contrato sem aviso). Dias preenchidos pelo RH
+    // são respeitados como ajuste manual (ex.: convenção coletiva).
+    const manualDays = termDraft.notice_days.trim()
       ? Number(termDraft.notice_days)
-      : noticeDaysFor(employee.admission_date, termDraft.last_work_date);
-    const deadline = terminationDeadline(termDraft.last_work_date, termDraft.notice_type, noticeDays);
-    // Redução do aviso trabalhado (CLT art. 488): manual do RH ou
-    // automática (2h/dia) quando nada foi definido manualmente.
-    const reductionChoice = termDraft.notice_type === "worked"
+      : null;
+    if (manualDays !== null && (!Number.isFinite(manualDays) || manualDays < 0)) {
+      toast({ title: "Dias de aviso inválidos", variant: "destructive" });
+      return;
+    }
+    const normalized = normalizeNotice({
+      terminationType: termDraft.termination_type,
+      noticeType: termDraft.notice_type,
+      manualDays,
+      admissionDate: employee.admission_date,
+      lastWorkDate: termDraft.last_work_date,
+    });
+    const noticeDays = normalized.noticeDays;
+    const noticeType = normalized.noticeType;
+    // Prazo: 10 dias corridos do último dia trabalhado, sem somar a
+    // projeção do aviso indenizado.
+    const deadline = terminationDeadline(termDraft.last_work_date);
+    // Redução do aviso trabalhado (CLT art. 488): só na dispensa sem
+    // justa causa; manual do RH ou automática (2h/dia) quando nada
+    // foi definido manualmente.
+    const reductionChoice = noticeType === "worked"
       ? termDraft.notice_reduction_choice : "auto";
-    const reductionApplied = resolveNoticeReduction(reductionChoice, termDraft.notice_type);
+    const reductionApplied = resolveNoticeReduction(
+      reductionChoice, noticeType, termDraft.termination_type,
+    );
     if (reductionApplied === "none" && !confirmedNoReduction) {
       setConfirm({
         title: "Registrar sem redução do aviso?",
@@ -961,9 +1044,14 @@ export default function HrPayrollRuns() {
       });
       return;
     }
-    const period = noticePeriod(termDraft.last_work_date, noticeDays);
+    // Período trabalhado do aviso: na dispensa, no máximo 30 dias; o
+    // excedente do proporcional é indenizado, não trabalhado.
+    const workedDays = workedNoticeDays(
+      termDraft.termination_type, noticeType, noticeDays,
+    );
+    const period = noticePeriod(termDraft.last_work_date, Math.max(1, workedDays));
     const reductionWindow = noticeReductionWindow(
-      reductionApplied, termDraft.last_work_date, noticeDays);
+      reductionApplied, termDraft.last_work_date, workedDays);
     setBusy("termination");
     // Últimos 7 dias: ausência justificada, como férias, para escala,
     // ponto e folha não marcarem falta nem descontarem.
@@ -988,10 +1076,10 @@ export default function HrPayrollRuns() {
       company_id: company.id, employee_id: employee.id,
       termination_type: termDraft.termination_type,
       last_work_date: termDraft.last_work_date,
-      notice_type: termDraft.notice_type, notice_days: noticeDays,
+      notice_type: noticeType, notice_days: noticeDays,
       notice_reduction_choice: reductionChoice,
       notice_reduction_applied: reductionApplied,
-      notice_start_date: termDraft.notice_type === "worked" ? period.start : null,
+      notice_start_date: noticeType === "worked" ? period.start : null,
       notice_reduction_absence_id: absenceId,
       fgts_balance: termDraft.fgts_balance ? Number(termDraft.fgts_balance) : employee.fgts_balance_reported,
       payment_deadline: deadline, reason: termDraft.reason || null,
@@ -1015,7 +1103,8 @@ export default function HrPayrollRuns() {
         ? `Aviso de ${formatDateBR(period.start)} a ${formatDateBR(period.end)} com redução ` +
           `${NOTICE_REDUCTION_LABEL[reductionApplied]} (${reductionChoice === "auto" ? "automática" : "manual"}), ` +
           `sem desconto no salário. Prazo da rescisão: ${formatDateBR(deadline)}.`
-        : `Prazo legal de pagamento da rescisão: ${formatDateBR(deadline)} (10 dias corridos).`,
+        : `Prazo legal de pagamento da rescisão: ${formatDateBR(deadline)} ` +
+          "(10 dias corridos do último dia trabalhado).",
     });
     await loadAll(company.id);
     const last = parseISODate(termDraft.last_work_date);
@@ -1476,7 +1565,8 @@ export default function HrPayrollRuns() {
                 <CardDescription>
                   Calcula saldo de salário, aviso prévio, férias vencidas/proporcionais + 1/3 e 13º
                   proporcional, com INSS/IRRF e multa do FGTS informativa. Prazo legal: até 10 dias
-                  corridos do término. A escala e o ponto param de esperar batida depois do desligamento.
+                  corridos do último dia trabalhado (a projeção do aviso indenizado não empurra o
+                  prazo). A escala e o ponto param de esperar batida depois do desligamento.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
@@ -1490,7 +1580,18 @@ export default function HrPayrollRuns() {
                   </div>
                   <div className="space-y-1">
                     <Label>Tipo</Label>
-                    <Select value={termDraft.termination_type} onValueChange={(v) => setTermDraft((p) => ({ ...p, termination_type: v }))}>
+                    <Select value={termDraft.termination_type} onValueChange={(v) => setTermDraft((p) => ({
+                      ...p,
+                      termination_type: v,
+                      // Trocar o tipo volta ao padrão legal dele: justa
+                      // causa e fim de contrato ficam sem aviso; os
+                      // demais voltam a aviso trabalhado. Dias manuais
+                      // de outro tipo não são reaproveitados.
+                      notice_days: "",
+                      notice_type: v === "dismissal_with_cause" || v === "contract_end"
+                        ? "none"
+                        : p.notice_type === "none" ? "worked" : p.notice_type,
+                    }))}>
                       <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
                       <SelectContent>
                         {Object.entries(TERMINATION_LABEL).map(([value, label]) => (
@@ -1521,7 +1622,8 @@ export default function HrPayrollRuns() {
                     <Input type="number" min="0" max="90" className="w-32" value={termDraft.notice_days}
                       onChange={(e) => setTermDraft((p) => ({ ...p, notice_days: e.target.value }))} />
                   </div>
-                  {termDraft.notice_type === "worked" && (
+                  {termDraft.termination_type === "dismissal_without_cause" &&
+                    termDraft.notice_type === "worked" && (
                     <div className="space-y-1">
                       <Label>Redução do aviso trabalhado</Label>
                       <Select value={termDraft.notice_reduction_choice}
@@ -1545,19 +1647,63 @@ export default function HrPayrollRuns() {
                     {busy === "termination" ? "Registrando..." : "Registrar desligamento"}
                   </Button>
                 </div>
-                {termDraft.notice_type === "worked" && termDraft.last_work_date && (() => {
+                <p className="text-sm text-muted-foreground">
+                  Aviso proporcional (30 + 3 dias por ano, até 90) só na dispensa sem justa causa e
+                  no acordo — no acordo, o indenizado é pago pela metade. Pedido de demissão: 30
+                  dias fixos. Justa causa e fim de contrato: sem aviso. Preencher os dias é ajuste
+                  manual (ex.: convenção coletiva) e prevalece sobre o padrão. Na dispensa, só 30
+                  dias podem ser trabalhados; o excedente do proporcional é indenizado. A redução
+                  de 2 horas por dia ou dos últimos 7 dias corridos só vale quando a empresa
+                  dispensa e o aviso é trabalhado — é escolha do funcionário, registrada aqui pelo
+                  RH. O aviso indenizado não tem INSS/IRRF, tem FGTS de 8% e projeta férias e 13º
+                  proporcionais.
+                  {termDraft.last_work_date && (() => {
+                    const employee = employeeById.get(termDraft.employee_id);
+                    const defaultDays = noticeDaysFor(
+                      employee?.admission_date ?? null,
+                      termDraft.last_work_date,
+                      termDraft.termination_type,
+                    );
+                    return (
+                      <> Padrão legal deste tipo: {defaultDays} dia(s) de aviso
+                      {termDraft.notice_days.trim()
+                        ? `; usando o ajuste manual de ${termDraft.notice_days} dia(s).`
+                        : "."}
+                      {" "}Prazo de pagamento:{" "}
+                      {formatDateBR(terminationDeadline(termDraft.last_work_date))}.</>
+                    );
+                  })()}
+                </p>
+                {termDraft.termination_type === "dismissal_without_cause" &&
+                  termDraft.notice_type === "worked" && termDraft.last_work_date && (() => {
                   const employee = employeeById.get(termDraft.employee_id);
-                  const days = termDraft.notice_days
+                  const days = termDraft.notice_days.trim()
                     ? Number(termDraft.notice_days)
-                    : noticeDaysFor(employee?.admission_date ?? null, termDraft.last_work_date);
-                  const period = noticePeriod(termDraft.last_work_date, days);
+                    : noticeDaysFor(
+                        employee?.admission_date ?? null,
+                        termDraft.last_work_date,
+                        termDraft.termination_type,
+                      );
+                  const workedDays = workedNoticeDays(
+                    termDraft.termination_type, "worked", days,
+                  );
+                  const period = noticePeriod(
+                    termDraft.last_work_date, Math.max(1, workedDays),
+                  );
                   const applied = resolveNoticeReduction(
-                    termDraft.notice_reduction_choice, "worked");
-                  const window = noticeReductionWindow(applied, termDraft.last_work_date, days);
+                    termDraft.notice_reduction_choice, "worked",
+                    termDraft.termination_type,
+                  );
+                  const window = noticeReductionWindow(
+                    applied, termDraft.last_work_date, workedDays,
+                  );
                   return (
                     <p className="text-sm text-muted-foreground">
-                      Automática: 2 horas por dia, se nada for definido. Período do aviso:{" "}
-                      {formatDateBR(period.start)} a {formatDateBR(period.end)} ({days} dias).
+                      Automática: 2 horas por dia, se nada for definido. Período trabalhado do
+                      aviso: {formatDateBR(period.start)} a {formatDateBR(period.end)} (
+                      {workedDays} dias)
+                      {days > workedDays &&
+                        `; os ${days - workedDays} dias excedentes serão indenizados`}.
                       {applied && (
                         <> Redução aplicada: {NOTICE_REDUCTION_LABEL[applied]}
                         {termDraft.notice_reduction_choice === "auto" ? " (automática)" : " (manual)"}
@@ -1572,7 +1718,8 @@ export default function HrPayrollRuns() {
                     <div key={t.id} className="flex flex-wrap justify-between gap-2 rounded-lg border p-3 text-sm">
                       <span>{employeeById.get(t.employee_id)?.name} · {TERMINATION_LABEL[t.termination_type]} ·
                         último dia {formatDateBR(t.last_work_date)} · aviso {t.notice_type} ({t.notice_days} dias)
-                        {t.notice_type === "worked" && t.notice_reduction_applied && (
+                        {t.termination_type === "dismissal_without_cause" &&
+                          t.notice_type === "worked" && t.notice_reduction_applied && (
                           <> · redução {NOTICE_REDUCTION_LABEL[t.notice_reduction_applied as keyof typeof NOTICE_REDUCTION_LABEL]}
                           {" "}({t.notice_reduction_choice === "auto" ? "automática" : "manual"})
                           {t.notice_start_date && <> · aviso de {formatDateBR(t.notice_start_date)} a {formatDateBR(t.last_work_date)}</>}</>

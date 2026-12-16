@@ -398,12 +398,32 @@ export function thirteenthMonths(input: {
 }
 
 export function thirteenthAmount(monthlyGross: number, months: number): number {
-  return roundMoney((monthlyGross / 12) * Math.min(12, Math.max(0, months)));
+  // Sem teto de 12: na rescisão a projeção do aviso indenizado pode
+  // cruzar o ano e gerar 12 avos do ano da saída + avos do ano seguinte.
+  return roundMoney((monthlyGross / 12) * Math.max(0, months));
 }
 
 // ---------------------------------------------------------------- rescisão
-/** Aviso prévio proporcional: 30 dias + 3 por ano completo, teto 90. */
-export function noticeDaysFor(admissionDate: string | null, lastWorkDate: string): number {
+export type TerminationType =
+  | "resignation"
+  | "dismissal_without_cause"
+  | "dismissal_with_cause"
+  | "mutual_agreement"
+  | "contract_end";
+
+export type NoticeType = "worked" | "indemnified" | "waived" | "none";
+
+/**
+ * Aviso prévio proporcional (Lei 12.506/2011): 30 dias + 3 por ano
+ * completo, teto de 90. É direito do empregado na dispensa sem justa
+ * causa e base do acordo do art. 484-A — não vale para pedido de
+ * demissão (30 dias fixos), justa causa nem fim de contrato (sem
+ * aviso por padrão).
+ */
+export function proportionalNoticeDays(
+  admissionDate: string | null,
+  lastWorkDate: string,
+): number {
   if (!admissionDate) return 30;
   const adm = parseISODate(admissionDate);
   const end = parseISODate(lastWorkDate);
@@ -413,23 +433,287 @@ export function noticeDaysFor(admissionDate: string | null, lastWorkDate: string
   return Math.min(90, 30 + Math.max(0, years) * 3);
 }
 
-/** Prazo legal da rescisão: até 10 dias corridos do término do contrato. */
-export function terminationDeadline(lastWorkDate: string, noticeType: string, noticeDays: number): string {
-  const end = parseISODate(lastWorkDate);
-  const contractEnd =
-    noticeType === "indemnified" ? addDays(end, noticeDays) : end;
-  return toISODate(addDays(contractEnd, 10));
+/** Dias de aviso pelo padrão legal de cada tipo de desligamento. */
+export function defaultNoticeDays(
+  admissionDate: string | null,
+  lastWorkDate: string,
+  terminationType?: string,
+): number {
+  switch (terminationType) {
+    case "resignation":
+      return 30; // pedido de demissão: 30 dias fixos, sem proporcional
+    case "dismissal_with_cause":
+    case "contract_end":
+      return 0; // justa causa e fim de contrato: sem aviso por padrão
+    case "dismissal_without_cause":
+    case "mutual_agreement":
+    default:
+      // Sem tipo informado mantém o comportamento antigo (proporcional).
+      return proportionalNoticeDays(admissionDate, lastWorkDate);
+  }
+}
+
+/**
+ * Compatibilidade: sem o tipo de desligamento devolve o proporcional;
+ * com o tipo, devolve o padrão legal daquele tipo.
+ */
+export function noticeDaysFor(
+  admissionDate: string | null,
+  lastWorkDate: string,
+  terminationType?: string,
+): number {
+  return defaultNoticeDays(admissionDate, lastWorkDate, terminationType);
+}
+
+export interface NormalizedNotice {
+  noticeType: NoticeType;
+  noticeDays: number;
+  /** Padrão legal do tipo de desligamento (para mostrar na tela). */
+  defaultDays: number;
+  /** true quando o RH informou os dias manualmente (ex.: convenção). */
+  manual: boolean;
+}
+
+/**
+ * Normaliza tipo/dias do aviso ao registrar o desligamento.
+ * Sem dias manuais vale o padrão legal do tipo (justa causa e fim de
+ * contrato viram "sem aviso", 0 dias). Dias informados manualmente
+ * são respeitados — convenção coletiva pode prever outra regra —,
+ * inclusive nesses tipos; 0 dias manuais também vira "sem aviso".
+ */
+export function normalizeNotice(input: {
+  terminationType: string;
+  noticeType: string;
+  manualDays?: number | null;
+  admissionDate: string | null;
+  lastWorkDate: string;
+}): NormalizedNotice {
+  const defaultDays = defaultNoticeDays(
+    input.admissionDate,
+    input.lastWorkDate,
+    input.terminationType,
+  );
+  const manual =
+    input.manualDays !== null &&
+    input.manualDays !== undefined &&
+    Number.isFinite(input.manualDays);
+  const noticeDays = manual
+    ? Math.max(0, Math.round(input.manualDays as number))
+    : defaultDays;
+  let noticeType = (["worked", "indemnified", "waived", "none"].includes(
+    input.noticeType,
+  )
+    ? input.noticeType
+    : "worked") as NoticeType;
+  if (noticeDays === 0) noticeType = "none";
+  else if (noticeType === "none") {
+    // Dias informados com "sem aviso" selecionado: o RH quis registrar
+    // um aviso (ex.: convenção); trata como indenizado para não sumir
+    // do cálculo. Sem dias manuais isso não acontece (padrão 0 acima).
+    noticeType = "indemnified";
+  }
+  return { noticeType, noticeDays, defaultDays, manual };
+}
+
+/**
+ * Dias de aviso que podem ser exigidos trabalhados. Na dispensa sem
+ * justa causa só 30: a proporcionalidade é direito do empregado e o
+ * excedente é indenizado (jurisprudência do TST), não trabalhado.
+ */
+export function workedNoticeDays(
+  terminationType: string,
+  noticeType: string,
+  noticeDays: number,
+): number {
+  if (noticeType !== "worked") return 0;
+  const days = Math.max(0, noticeDays || 0);
+  return terminationType === "dismissal_without_cause"
+    ? Math.min(days, 30)
+    : days;
+}
+
+export interface IndemnifiedNotice {
+  /** Dias de aviso a que se refere o pagamento. */
+  days: number;
+  /** 1 = integral; 0,5 = metade no acordo do art. 484-A. */
+  factor: number;
+  /** Dias efetivamente pagos (days × factor; pode ser fracionário). */
+  paidDays: number;
+  /**
+   * Dias projetados como tempo de serviço a partir do último dia
+   * trabalhado, para férias e 13º proporcionais (CLT art. 487, §1º).
+   */
+  projectionDays: number;
+  /** true quando é o excedente de aviso trabalhado acima de 30 dias. */
+  excess: boolean;
+}
+
+/**
+ * Parcela indenizada do aviso, quando existe:
+ * - aviso indenizado: integral na dispensa sem justa causa, metade no
+ *   acordo (art. 484-A, I, "a"); em outros tipos só aparece se o RH
+ *   registrou dias manualmente (convenção), e aí é integral;
+ * - aviso trabalhado na dispensa sem justa causa acima de 30 dias: o
+ *   excedente é indenizado integralmente.
+ * O aviso indenizado não entra na base de INSS nem de IRRF (natureza
+ * indenizatória), mas o FGTS de 8% incide sobre ele (Súmula 305/TST).
+ *
+ * Projeção no acordo: a lei manda pagar metade, mas não diz se projeta
+ * metade ou o período integral — há divergência. Adotamos projetar os
+ * dias correspondentes à metade paga (leitura comum/conservadora),
+ * arredondados para o dia inteiro mais próximo quando ímpares. Se a
+ * convenção ou o contador da empresa usar a projeção integral, os avos
+ * de férias/13º podem ganhar um avo a mais nesse caso.
+ */
+export function indemnifiedNotice(
+  terminationType: string,
+  noticeType: string,
+  noticeDays: number,
+): IndemnifiedNotice | null {
+  const days = Math.max(0, noticeDays || 0);
+  if (days === 0) return null;
+  if (noticeType === "indemnified") {
+    const factor = terminationType === "mutual_agreement" ? 0.5 : 1;
+    const paidDays = days * factor;
+    return {
+      days,
+      factor,
+      paidDays,
+      projectionDays: Math.round(paidDays),
+      excess: false,
+    };
+  }
+  if (noticeType === "worked" && terminationType === "dismissal_without_cause") {
+    const excessDays = days - 30;
+    if (excessDays <= 0) return null;
+    return {
+      days: excessDays,
+      factor: 1,
+      paidDays: excessDays,
+      // Só o excedente indenizado projeta, a partir do último dia
+      // efetivamente trabalhado (os 30 trabalhados já estão no saldo).
+      projectionDays: excessDays,
+      excess: true,
+    };
+  }
+  return null;
+}
+
+/** Data projetada de fim de contrato (tempo de serviço) pelo aviso. */
+export function projectedTerminationDate(
+  lastWorkDate: string,
+  terminationType: string,
+  noticeType: string,
+  noticeDays: number,
+): string {
+  const indemnified = indemnifiedNotice(terminationType, noticeType, noticeDays);
+  if (!indemnified || indemnified.projectionDays === 0) return lastWorkDate;
+  return toISODate(
+    addDays(parseISODate(lastWorkDate), indemnified.projectionDays),
+  );
+}
+
+/**
+ * Prazo de pagamento da rescisão: 10 dias corridos do último dia
+ * efetivamente trabalhado (CLT art. 477, §6º), sem somar a projeção
+ * do aviso indenizado. É a leitura segura para não atrasar (tese
+ * recente do TRT-12 nesse sentido); projetar o aviso para férias/13º
+ * não empurra o prazo de pagar. Os parâmetros de aviso ficam na
+ * assinatura só por compatibilidade com as chamadas existentes.
+ */
+export function terminationDeadline(
+  lastWorkDate: string,
+  _noticeType?: string,
+  _noticeDays?: number,
+): string {
+  return toISODate(addDays(parseISODate(lastWorkDate), 10));
+}
+
+/** Soma meses mantendo o dia âncora (31/01 + 1 mês = 28/02). */
+function addMonthsClamped(date: Date, months: number): Date {
+  const target = new Date(date.getFullYear(), date.getMonth() + months, 1);
+  const lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+  target.setDate(Math.min(date.getDate(), lastDay));
+  return target;
+}
+
+/**
+ * Avos de férias proporcionais no período aquisitivo em curso até a
+ * data de referência (já projetada pelo aviso indenizado, quando
+ * houver): mês completo conta 1 avo e fração de 15 dias ou mais
+ * também conta 1 avo. Se a referência cruza o aniversário do
+ * contrato, o período se completa (vira férias vencidas) e os avos
+ * passam a ser os do período novo.
+ */
+export function proportionalVacationMonths(
+  admissionDate: string,
+  referenceDate: string,
+): number {
+  const adm = parseISODate(admissionDate);
+  const ref = parseISODate(referenceDate);
+  if (ref < adm) return 0;
+  let years = ref.getFullYear() - adm.getFullYear();
+  if (addMonthsClamped(adm, years * 12) > ref) years -= 1;
+  const periodStart = addMonthsClamped(adm, Math.max(0, years) * 12);
+  let months = 0;
+  for (let k = 0; k < 12; k += 1) {
+    const monthStart = addMonthsClamped(periodStart, k);
+    if (monthStart > ref) break;
+    const elapsedDays =
+      Math.floor((ref.getTime() - monthStart.getTime()) / 86400000) + 1;
+    if (elapsedDays >= 15) months += 1;
+    else break;
+  }
+  return Math.min(12, months);
+}
+
+export interface ThirteenthAvos {
+  total: number;
+  /** Avos por ano, do ano do último dia até o ano da projeção. */
+  byYear: Array<{ year: number; months: number }>;
+}
+
+/**
+ * Avos de 13º proporcional até a data projetada pelo aviso
+ * indenizado. Se a projeção cruza o ano, entram os 12 avos do ano do
+ * desligamento mais os avos do ano seguinte (fração de 15+ dias).
+ */
+export function thirteenthAvosForTermination(input: {
+  admissionDate: string | null;
+  lastWorkDate: string;
+  projectedDate: string;
+}): ThirteenthAvos {
+  const startYear = parseISODate(input.lastWorkDate).getFullYear();
+  const endYear = Math.max(
+    startYear,
+    parseISODate(input.projectedDate).getFullYear(),
+  );
+  const byYear: Array<{ year: number; months: number }> = [];
+  for (let year = startYear; year <= endYear; year += 1) {
+    const months = thirteenthMonths({
+      year,
+      admissionDate: input.admissionDate,
+      terminationDate: input.projectedDate,
+    });
+    if (months > 0) byYear.push({ year, months });
+  }
+  return {
+    total: byYear.reduce((sum, entry) => sum + entry.months, 0),
+    byYear,
+  };
 }
 
 // ------------------------------------------------- redução do aviso (488)
 /**
- * Redução de jornada do aviso prévio trabalhado (CLT art. 488): o
- * empregado escolhe reduzir 2 horas por dia ou faltar os últimos 7 dias
- * corridos, sem prejuízo do salário. O RH registra a escolha manual;
- * quando nada é definido manualmente ("auto"), o sistema aplica o
- * padrão automático de 2 horas por dia (sair 2h mais cedo), que mantém
- * o funcionário na escala. "none" só existe como escolha manual
- * confirmada pelo RH.
+ * Redução de jornada do aviso prévio trabalhado (CLT art. 488): só
+ * vale quando a empresa dispensa sem justa causa e o aviso é
+ * trabalhado — não vale em pedido de demissão, acordo, justa causa
+ * nem fim de contrato. O empregado escolhe reduzir 2 horas por dia ou
+ * faltar os últimos 7 dias corridos, sem prejuízo do salário. O RH
+ * registra a escolha manual; quando nada é definido manualmente
+ * ("auto"), o sistema aplica o padrão automático de 2 horas por dia
+ * (sair 2h mais cedo), que mantém o funcionário na escala. "none" só
+ * existe como escolha manual confirmada pelo RH.
  */
 export type NoticeReductionChoice = "auto" | "two_hours" | "last_seven_days" | "none";
 export type NoticeReductionApplied = "two_hours" | "last_seven_days" | "none";
@@ -440,12 +724,20 @@ export const NOTICE_REDUCTION_LABEL: Record<NoticeReductionApplied, string> = {
   none: "sem redução",
 };
 
-/** Redução aplicada a partir da escolha; null fora do aviso trabalhado. */
+/**
+ * Redução aplicada a partir da escolha; null fora do aviso trabalhado
+ * da dispensa sem justa causa (quando o tipo de desligamento é
+ * informado).
+ */
 export function resolveNoticeReduction(
   choice: string | null | undefined,
   noticeType: string,
+  terminationType?: string,
 ): NoticeReductionApplied | null {
   if (noticeType !== "worked") return null;
+  if (terminationType && terminationType !== "dismissal_without_cause") {
+    return null;
+  }
   if (choice === "two_hours" || choice === "last_seven_days" || choice === "none") {
     return choice;
   }
