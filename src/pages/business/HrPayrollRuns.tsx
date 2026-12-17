@@ -104,6 +104,7 @@ import {
   vacationEntitlement,
   vacationPlanError,
   vacationPlanSummary,
+  vacationStartDateError,
   vacationReleaseDate,
   vacationEndDate,
   vacationReturnDate,
@@ -1137,6 +1138,14 @@ export default function HrPayrollRuns() {
       toast({ title: "Funcionário sem data de admissão", description: "Cadastre a admissão antes das férias.", variant: "destructive" });
       return;
     }
+    // Férias são programadas para frente: início no passado (nas
+    // completas ou em qualquer parte das fracionadas) não registra
+    // nem pré-programa, para não simular gozo que não aconteceu.
+    const startDateError = vacationStartDateError(parts.map((part) => part.start_date));
+    if (startDateError) {
+      toast({ title: "Férias não registradas", description: startDateError, variant: "destructive" });
+      return;
+    }
     const firstStart = parts.map((part) => part.start_date).sort()[0];
     const entitlement = vacationEntitlement({
       admissionDate: admission.date, referenceDate: parseISODate(firstStart),
@@ -1309,6 +1318,17 @@ export default function HrPayrollRuns() {
     const consumption = vacationPeriodConsumption(
       vacation.employee_id, vacation.acquisition_start, vacation.fraction_group_id,
     );
+    // Pré-programação cujo início já passou não aprova: efetivar
+    // agora criaria ausência retroativa de um gozo que não houve.
+    const startDateError = vacationStartDateError(group.map((v) => v.start_date));
+    if (startDateError) {
+      toast({
+        title: "Não dá para aprovar estas férias",
+        description: `${startDateError} Recuse esta pré-programação e peça uma nova com início de hoje para frente.`,
+        variant: "destructive",
+      });
+      return;
+    }
     const planError = vacationPlanError({
       type: vacation.vacation_type === "fractional" ? "fractional" : "complete",
       partDays: group.map((v) => v.days),
@@ -2217,6 +2237,9 @@ export default function HrPayrollRuns() {
                     existingPartDays: consumption.partDays,
                     existingSoldDays: consumption.soldDays,
                   });
+                  const startDateError = vacationStartDateError(
+                    planParts.map((part) => part.start_date),
+                  );
                   const summary = vacationPlanSummary({
                     partDays: planParts.map((part) => part.days), soldDays: sold,
                     existingPartDays: consumption.partDays,
@@ -2254,7 +2277,7 @@ export default function HrPayrollRuns() {
                         {vacDraft.type === "complete" && (
                           <div className="space-y-1">
                             <Label>Início</Label>
-                            <Input type="date" value={vacDraft.start_date}
+                            <Input type="date" min={toISODate(new Date())} value={vacDraft.start_date}
                               onChange={(e) => setVacDraft((p) => ({ ...p, start_date: e.target.value }))} />
                           </div>
                         )}
@@ -2317,7 +2340,7 @@ export default function HrPayrollRuns() {
                                 <div className="flex items-end gap-2">
                                   <div className="space-y-1">
                                     <Label className="text-xs">Início</Label>
-                                    <Input type="date" value={part.start_date}
+                                    <Input type="date" min={toISODate(new Date())} value={part.start_date}
                                       onChange={(e) => setVacDraft((p) => ({
                                         ...p,
                                         parts: p.parts.map((pp, i) =>
@@ -2396,6 +2419,9 @@ export default function HrPayrollRuns() {
                             a conta acima já soma esse saldo parcial.
                           </p>
                         )}
+                        {startDateError && (
+                          <p className="font-medium text-destructive">{startDateError}</p>
+                        )}
                         {planError && (
                           <p className="font-medium text-destructive">{planError}</p>
                         )}
@@ -2428,13 +2454,13 @@ export default function HrPayrollRuns() {
                         )}
                       </div>
                       <div className="flex flex-wrap gap-2">
-                        <Button disabled={!canManage || busy !== null || planError !== null}
-                          title={planError ?? undefined}
+                        <Button disabled={!canManage || busy !== null || planError !== null || startDateError !== null}
+                          title={startDateError ?? planError ?? undefined}
                           onClick={() => void createVacation("register")}>
                           {busy === "vacation" ? "Registrando..." : "Registrar férias"}
                         </Button>
-                        <Button variant="outline" disabled={!canManage || busy !== null || planError !== null}
-                          title={planError ?? undefined}
+                        <Button variant="outline" disabled={!canManage || busy !== null || planError !== null || startDateError !== null}
+                          title={startDateError ?? planError ?? undefined}
                           onClick={() => void createVacation("pre")}>
                           {busy === "vacation-pre" ? "Pré-programando..." : "Pré-programar (aguardar aprovação)"}
                         </Button>

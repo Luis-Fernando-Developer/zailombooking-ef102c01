@@ -14,6 +14,7 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import { supabase } from "@/lib/supabaseClient";
+import { toISODate, vacationStartDateError } from "@/lib/payroll";
 import { useToast } from "@/hooks/use-toast";
 import { usePermissions } from "@/hooks/use-permissions";
 
@@ -221,6 +222,16 @@ function AddAbsenceDialog({
       toast({ title: "Período inválido", description: "Data final deve ser ≥ data inicial.", variant: "destructive" });
       return;
     }
+    // Ausência do tipo Férias também é programada para frente:
+    // retroativa simularia gozo que não aconteceu. Os demais tipos
+    // (atestado, suspensão etc.) são registro de fato já ocorrido e
+    // continuam podendo ser lançados no passado.
+    const startDateError = type === "vacation"
+      ? vacationStartDateError([startDate]) : null;
+    if (startDateError) {
+      toast({ title: "Ausência não registrada", description: startDateError, variant: "destructive" });
+      return;
+    }
     setSaving(true);
     try {
       const { data: { user } } = await supabase.auth.getUser();
@@ -263,7 +274,8 @@ function AddAbsenceDialog({
           <div className="grid grid-cols-2 gap-3">
             <div>
               <Label>Início *</Label>
-              <Input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+              <Input type="date" min={type === "vacation" ? toISODate(new Date()) : undefined}
+                value={startDate} onChange={(e) => setStartDate(e.target.value)} />
             </div>
             <div>
               <Label>Fim *</Label>
@@ -285,10 +297,18 @@ function AddAbsenceDialog({
             <Label>Motivo (opcional)</Label>
             <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Ex: Férias programadas" />
           </div>
+          {type === "vacation" && vacationStartDateError([startDate]) && (
+            <p className="text-sm font-medium text-destructive">
+              {vacationStartDateError([startDate])}
+            </p>
+          )}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancelar</Button>
-          <Button variant="neon" disabled={saving} onClick={save}>
+          <Button variant="neon"
+            disabled={saving || (type === "vacation" && vacationStartDateError([startDate]) !== null)}
+            title={type === "vacation" ? vacationStartDateError([startDate]) ?? undefined : undefined}
+            onClick={save}>
             {saving ? "Salvando..." : "Salvar"}
           </Button>
         </DialogFooter>

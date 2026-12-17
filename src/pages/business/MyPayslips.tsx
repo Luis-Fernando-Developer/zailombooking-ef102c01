@@ -16,6 +16,7 @@ import { formatBRL, formatRegistration } from "@/lib/hrSalary";
 import {
   PAYROLL_KIND_LABEL, addDays, formatDateBR, parseISODate, toISODate,
   vacationConcessiveOverflow, vacationEntitlement, vacationPlanError,
+  vacationStartDateError,
   type PayrollRunKind,
 } from "@/lib/payroll";
 import { Input } from "@/components/ui/input";
@@ -141,6 +142,11 @@ export default function MyPayslips() {
       toast({ title: "Escolha a data de início das férias", variant: "destructive" });
       return;
     }
+    const startDateError = vacationStartDateError([vacDraft.start_date]);
+    if (startDateError) {
+      toast({ title: "Pedido não enviado", description: startDateError, variant: "destructive" });
+      return;
+    }
     const admission = myEmployee.admission_date ?? myEmployee.created_at?.slice(0, 10);
     if (!admission) {
       toast({ title: "Sem data de admissão no cadastro", description: "Peça ao RH para cadastrar antes de pedir férias.", variant: "destructive" });
@@ -263,7 +269,7 @@ export default function MyPayslips() {
               <div className="flex flex-wrap items-end gap-2">
                 <div className="space-y-1">
                   <Label>Início</Label>
-                  <Input type="date" value={vacDraft.start_date}
+                  <Input type="date" min={toISODate(new Date())} value={vacDraft.start_date}
                     onChange={(e) => setVacDraft((d) => ({ ...d, start_date: e.target.value }))} />
                 </div>
                 <div className="space-y-1">
@@ -285,10 +291,17 @@ export default function MyPayslips() {
                     onCheckedChange={(v) => setVacDraft((d) => ({ ...d, advance_thirteenth: v }))} />
                   Adiantamento de 50% do 13º
                 </label>
-                <Button disabled={busy !== null} onClick={() => void requestVacation()}>
+                <Button disabled={busy !== null || vacationStartDateError([vacDraft.start_date]) !== null}
+                  title={vacationStartDateError([vacDraft.start_date]) ?? undefined}
+                  onClick={() => void requestVacation()}>
                   {busy === "vacation-request" ? "Enviando..." : "Pedir férias"}
                 </Button>
               </div>
+              {vacationStartDateError([vacDraft.start_date]) && (
+                <p className="text-sm font-medium text-destructive">
+                  {vacationStartDateError([vacDraft.start_date])}
+                </p>
+              )}
               {(() => {
                 const admission = myEmployee.admission_date ?? myEmployee.created_at?.slice(0, 10);
                 if (!admission || !vacDraft.start_date || !(Number(vacDraft.days) > 0)) return null;

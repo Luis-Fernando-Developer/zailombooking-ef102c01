@@ -348,6 +348,28 @@ export function vacationPlanError(input: {
 }
 
 /**
+ * Férias são programadas para frente: nenhuma parte pode começar
+ * antes de hoje. Registrar início no passado simularia um gozo que
+ * não aconteceu (ex.: "dar" as férias retroativas quando o prazo do
+ * concessivo está vencendo). Vale para completas, para cada parte
+ * das fracionadas, pré-programação, aprovação e pedido do
+ * funcionário. Hoje e amanhã são aceitos. `today` é injetável para
+ * teste; no uso normal é a data local do aparelho.
+ */
+export function vacationStartDateError(
+  startDates: Array<string | null | undefined>,
+  today: string = toISODate(new Date()),
+): string | null {
+  const past = startDates
+    .map((d) => d?.slice(0, 10))
+    .filter((d): d is string => Boolean(d) && d! < today);
+  if (past.length === 0) return null;
+  const list = [...new Set(past)].map((d) => formatDateBR(d)).join(", ");
+  return `Data de início no passado (${list}): férias são programadas para frente, ` +
+    `não dá para registrar para trás. Escolha hoje (${formatDateBR(today)}) ou uma data depois de hoje.`;
+}
+
+/**
  * Fim do gozo e retorno pelo calendário real (dias corridos):
  * meses de 31 dias, fevereiro com 28 (29 em ano bissexto) e virada
  * de mês/ano entram na conta via Date. Ex.: início 20/01 com 14
