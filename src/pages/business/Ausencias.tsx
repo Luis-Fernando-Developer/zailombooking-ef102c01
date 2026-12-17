@@ -14,7 +14,11 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import { supabase } from "@/lib/supabaseClient";
-import { toISODate, vacationStartDateError } from "@/lib/payroll";
+import {
+  addDays, toISODate, vacationNoticeWarning, vacationStartDateError,
+  vacationStartRuleError,
+} from "@/lib/payroll";
+import { fetchEmployeeRestDates } from "@/lib/api/schedules";
 import { useToast } from "@/hooks/use-toast";
 import { usePermissions } from "@/hooks/use-permissions";
 
@@ -212,6 +216,33 @@ function AddAbsenceDialog({
   const [type, setType] = useState("vacation");
   const [reason, setReason] = useState("");
   const [saving, setSaving] = useState(false);
+  // Regra de início das férias (CLT art. 134 §3º) também aqui:
+  // feriados municipais cadastrados + descanso da escala.
+  const [municipalHolidays, setMunicipalHolidays] = useState<Set<string>>(new Set());
+  const [restDates, setRestDates] = useState<Set<string> | null>(null);
+  useEffect(() => {
+    void supabase.from("company_holidays").select("holiday_date")
+      .eq("company_id", companyId)
+      .then(({ data }) => setMunicipalHolidays(new Set(
+        (data || []).map((h: any) => String(h.holiday_date).slice(0, 10)),
+      )));
+  }, [companyId]);
+  useEffect(() => {
+    if (!employeeId) { setRestDates(null); return; }
+    let cancelled = false;
+    void fetchEmployeeRestDates(
+      employeeId,
+      toISODate(addDays(new Date(), -2)),
+      toISODate(addDays(new Date(), 400)),
+    ).then((dates) => { if (!cancelled) setRestDates(dates); });
+    return () => { cancelled = true; };
+  }, [employeeId]);
+  const vacationError = type === "vacation"
+    ? vacationStartDateError([startDate]) ??
+      vacationStartRuleError([startDate], { municipalHolidays, restDates })
+    : null;
+  const noticeWarning = type === "vacation"
+    ? vacationNoticeWarning([startDate]) : null;
 
   async function save() {
     if (!employeeId || !startDate || !endDate) {
@@ -226,8 +257,7 @@ function AddAbsenceDialog({
     // retroativa simularia gozo que não aconteceu. Os demais tipos
     // (atestado, suspensão etc.) são registro de fato já ocorrido e
     // continuam podendo ser lançados no passado.
-    const startDateError = type === "vacation"
-      ? vacationStartDateError([startDate]) : null;
+    const startDateError = vacationError;
     if (startDateError) {
       toast({ title: "Ausência não registrada", description: startDateError, variant: "destructive" });
       return;
@@ -297,17 +327,20 @@ function AddAbsenceDialog({
             <Label>Motivo (opcional)</Label>
             <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Ex: Férias programadas" />
           </div>
-          {type === "vacation" && vacationStartDateError([startDate]) && (
-            <p className="text-sm font-medium text-destructive">
-              {vacationStartDateError([startDate])}
+          {vacationError && (
+            <p className="text-sm font-medium text-destructive">{vacationError}</p>
+          )}
+          {noticeWarning && (
+            <p className="text-sm font-medium text-amber-600 dark:text-amber-400">
+              {noticeWarning}
             </p>
           )}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancelar</Button>
           <Button variant="neon"
-            disabled={saving || (type === "vacation" && vacationStartDateError([startDate]) !== null)}
-            title={type === "vacation" ? vacationStartDateError([startDate]) ?? undefined : undefined}
+            disabled={saving || vacationError !== null}
+            title={vacationError ?? undefined}
             onClick={save}>
             {saving ? "Salvando..." : "Salvar"}
           </Button>

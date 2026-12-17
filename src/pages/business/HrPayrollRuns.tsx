@@ -54,6 +54,7 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { supabase } from "@/lib/supabaseClient";
+import { fetchEmployeeRestDates } from "@/lib/api/schedules";
 import type { User } from "@supabase/supabase-js";
 import { useToast } from "@/hooks/use-toast";
 import { usePermissions } from "@/hooks/use-permissions";
@@ -104,7 +105,9 @@ import {
   vacationEntitlement,
   vacationPlanError,
   vacationPlanSummary,
+  vacationNoticeWarning,
   vacationStartDateError,
+  vacationStartRuleError,
   vacationReleaseDate,
   vacationEndDate,
   vacationReturnDate,
@@ -213,6 +216,8 @@ const VACATION_INFO: Array<[string, string]> = [
   ["Férias completas", "os 30 dias do período de uma vez. Quem vende dias (abono) descansa 30 menos os vendidos: vender 10 = 20 dias descansando e 10 vendidos."],
   ["Férias fracionadas", "dividir em até 3 partes: uma parte com pelo menos 14 dias corridos e as demais com pelo menos 5 dias cada (CLT art. 134). A tela é um simulador: Parte 1 e Parte 2 aparecem de início, o botão + adiciona a terceira, e o vender dias mostra quanto ainda pode vender pelo saldo. Ex.: 14 + 6 de descanso e 10 vendidos, ou 14 + 6 + 9 e vender o 1 dia que sobra."],
   ["Dias vendidos (abono)", "trocar parte do descanso por dinheiro, no máximo 10 dias no período inteiro, não por parte. O que sobrar não é vendido sozinho: o RH escolhe outra parte ou vender dentro do limite."],
+  ["Início das férias", "não pode começar nos 2 dias que antecedem feriado (nacional ou municipal cadastrado) ou o descanso semanal do funcionário na escala (CLT art. 134). Sem escala no período, o descanso padrão é o domingo. A tela trava a data proibida e sugere a próxima permitida."],
+  ["Aviso de 30 dias", "a empresa deve avisar as férias com pelo menos 30 dias de antecedência (CLT art. 135). No sistema é só um alerta informativo, não trava o registro quando foi combinado."],
   ["Prazo para conceder", "depois de completar 12 meses de trabalho, a empresa tem mais 12 meses (período concessivo) para liberar. Todo o descanso precisa caber nesse prazo; os dias que passarem são pagos em dobro."],
 ];
 const MONTHS = ["Janeiro","Fevereiro","Março","Abril","Maio","Junho","Julho","Agosto","Setembro","Outubro","Novembro","Dezembro"];
@@ -262,6 +267,20 @@ export default function HrPayrollRuns() {
   const [activeTab, setActiveTab] = useState("runs");
   const [termInfoOpen, setTermInfoOpen] = useState(false);
   const [vacInfoOpen, setVacInfoOpen] = useState(false);
+  // Descanso semanal do funcionário escolhido, vindo da escala
+  // (schedule_entries), para a regra de início das férias. Null =
+  // sem escala no período, vale o domingo como descanso padrão.
+  const [vacRestDates, setVacRestDates] = useState<Set<string> | null>(null);
+  useEffect(() => {
+    if (!vacDraft.employee_id) { setVacRestDates(null); return; }
+    let cancelled = false;
+    const from = toISODate(addDays(new Date(), -2));
+    const to = toISODate(addDays(new Date(), 400));
+    void fetchEmployeeRestDates(vacDraft.employee_id, from, to).then((dates) => {
+      if (!cancelled) setVacRestDates(dates);
+    });
+    return () => { cancelled = true; };
+  }, [vacDraft.employee_id]);
   const [decision, setDecision] = useState<
     { vacation: Vacation; kind: "rejected" | "cancelled"; reason: string } | null
   >(null);
@@ -1146,6 +1165,17 @@ export default function HrPayrollRuns() {
       toast({ title: "Férias não registradas", description: startDateError, variant: "destructive" });
       return;
     }
+    // CLT art. 134 §3º: início nos 2 dias que antecedem feriado
+    // (nacional ou municipal cadastrado) ou descanso semanal da
+    // escala é proibido, nas completas e em cada parte.
+    const startRuleError = vacationStartRuleError(
+      parts.map((part) => part.start_date),
+      { municipalHolidays, restDates: vacRestDates },
+    );
+    if (startRuleError) {
+      toast({ title: "Férias não registradas", description: startRuleError, variant: "destructive" });
+      return;
+    }
     const firstStart = parts.map((part) => part.start_date).sort()[0];
     const entitlement = vacationEntitlement({
       admissionDate: admission.date, referenceDate: parseISODate(firstStart),
@@ -1305,7 +1335,7 @@ export default function HrPayrollRuns() {
   // em vigor (ausência na escala + folha de férias). Partes do mesmo
   // grupo fracionado aprovam juntas, validando o plano inteiro
   // contra o saldo do período e o prazo do concessivo.
-  const approveVacation = (vacation: Vacation) => {
+  const approveVacation = async (vacation: Vacation) => {
     if (!company || busy) return;
     const group = vacation.fraction_group_id
       ? vacations.filter((v) =>
@@ -1325,6 +1355,23 @@ export default function HrPayrollRuns() {
       toast({
         title: "Não dá para aprovar estas férias",
         description: `${startDateError} Recuse esta pré-programação e peça uma nova com início de hoje para frente.`,
+        variant: "destructive",
+      });
+      return;
+    }
+    const approveRestDates = await fetchEmployeeRestDates(
+      vacation.employee_id,
+      toISODate(addDays(new Date(), -2)),
+      toISODate(addDays(new Date(), 400)),
+    );
+    const approveStartRuleError = vacationStartRuleError(
+      group.map((v) => v.start_date),
+      { municipalHolidays, restDates: approveRestDates },
+    );
+    if (approveStartRuleError) {
+      toast({
+        title: "Não dá para aprovar estas férias",
+        description: `${approveStartRuleError} Recuse esta pré-programação e peça uma nova em data permitida.`,
         variant: "destructive",
       });
       return;
@@ -2240,6 +2287,13 @@ export default function HrPayrollRuns() {
                   const startDateError = vacationStartDateError(
                     planParts.map((part) => part.start_date),
                   );
+                  const startRuleError = vacationStartRuleError(
+                    planParts.map((part) => part.start_date),
+                    { municipalHolidays, restDates: vacRestDates },
+                  );
+                  const noticeWarning = vacationNoticeWarning(
+                    planParts.map((part) => part.start_date),
+                  );
                   const summary = vacationPlanSummary({
                     partDays: planParts.map((part) => part.days), soldDays: sold,
                     existingPartDays: consumption.partDays,
@@ -2422,6 +2476,12 @@ export default function HrPayrollRuns() {
                         {startDateError && (
                           <p className="font-medium text-destructive">{startDateError}</p>
                         )}
+                        {startRuleError && (
+                          <p className="font-medium text-destructive">{startRuleError}</p>
+                        )}
+                        {noticeWarning && (
+                          <p className="font-medium text-amber-600 dark:text-amber-400">{noticeWarning}</p>
+                        )}
                         {planError && (
                           <p className="font-medium text-destructive">{planError}</p>
                         )}
@@ -2454,13 +2514,13 @@ export default function HrPayrollRuns() {
                         )}
                       </div>
                       <div className="flex flex-wrap gap-2">
-                        <Button disabled={!canManage || busy !== null || planError !== null || startDateError !== null}
-                          title={startDateError ?? planError ?? undefined}
+                        <Button disabled={!canManage || busy !== null || planError !== null || startDateError !== null || startRuleError !== null}
+                          title={startDateError ?? startRuleError ?? planError ?? undefined}
                           onClick={() => void createVacation("register")}>
                           {busy === "vacation" ? "Registrando..." : "Registrar férias"}
                         </Button>
-                        <Button variant="outline" disabled={!canManage || busy !== null || planError !== null || startDateError !== null}
-                          title={startDateError ?? planError ?? undefined}
+                        <Button variant="outline" disabled={!canManage || busy !== null || planError !== null || startDateError !== null || startRuleError !== null}
+                          title={startDateError ?? startRuleError ?? planError ?? undefined}
                           onClick={() => void createVacation("pre")}>
                           {busy === "vacation-pre" ? "Pré-programando..." : "Pré-programar (aguardar aprovação)"}
                         </Button>
@@ -2485,7 +2545,7 @@ export default function HrPayrollRuns() {
                       {v.status === "pre_scheduled" && (
                         <div className="flex flex-wrap gap-2">
                           <Button size="sm" disabled={!canManage || busy !== null}
-                            onClick={() => approveVacation(v)}>
+                            onClick={() => void approveVacation(v)}>
                             {busy === `vac-approve-${v.id}` ? "Aprovando..." : "Aprovar e efetivar"}
                           </Button>
                           <Button size="sm" variant="outline" disabled={!canManage || busy !== null}

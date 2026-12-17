@@ -10,13 +10,14 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { supabase } from "@/lib/supabaseClient";
+import { fetchEmployeeRestDates } from "@/lib/api/schedules";
 import type { User } from "@supabase/supabase-js";
 import { useToast } from "@/hooks/use-toast";
 import { formatBRL, formatRegistration } from "@/lib/hrSalary";
 import {
   PAYROLL_KIND_LABEL, addDays, formatDateBR, parseISODate, toISODate,
-  vacationConcessiveOverflow, vacationEntitlement, vacationPlanError,
-  vacationStartDateError,
+  vacationConcessiveOverflow, vacationEntitlement, vacationNoticeWarning,
+  vacationPlanError, vacationStartDateError, vacationStartRuleError,
   type PayrollRunKind,
 } from "@/lib/payroll";
 import { Input } from "@/components/ui/input";
@@ -71,6 +72,11 @@ export default function MyPayslips() {
     { start_date: "", days: "30", sold_days: "0", advance_thirteenth: false },
   );
   const [overflowConfirmed, setOverflowConfirmed] = useState(false);
+  // Feriados municipais cadastrados e descanso semanal da própria
+  // escala, para a regra de início das férias (CLT art. 134 §3º).
+  // restDates null = sem escala no período, vale o domingo.
+  const [municipalHolidays, setMunicipalHolidays] = useState<Set<string>>(new Set());
+  const [restDates, setRestDates] = useState<Set<string> | null>(null);
 
   const loadVacations = useCallback(async (companyId: string) => {
     const { data } = await supabase.from("employee_vacations")
@@ -112,7 +118,22 @@ export default function MyPayslips() {
       const { data: employee } = await supabase.from("employees")
         .select("id,role,admission_date,created_at")
         .eq("company_id", companyData.id).eq("user_id", authData.user.id).maybeSingle();
-      if (employee) setMyEmployee(employee as typeof myEmployee);
+      if (employee) {
+        setMyEmployee(employee as typeof myEmployee);
+        const [{ data: holidayRows }, rest] = await Promise.all([
+          supabase.from("company_holidays").select("holiday_date")
+            .eq("company_id", companyData.id),
+          fetchEmployeeRestDates(
+            employee.id,
+            toISODate(addDays(new Date(), -2)),
+            toISODate(addDays(new Date(), 400)),
+          ),
+        ]);
+        setMunicipalHolidays(new Set(
+          (holidayRows || []).map((h) => String(h.holiday_date).slice(0, 10)),
+        ));
+        setRestDates(rest);
+      }
       const isOwner = String(companyData.owner_email ?? "").trim().toLowerCase() ===
         String(authData.user.email ?? "").trim().toLowerCase();
       setUserRole(isOwner ? "owner" : employee?.role || "employee");
@@ -145,6 +166,13 @@ export default function MyPayslips() {
     const startDateError = vacationStartDateError([vacDraft.start_date]);
     if (startDateError) {
       toast({ title: "Pedido não enviado", description: startDateError, variant: "destructive" });
+      return;
+    }
+    const startRuleError = vacationStartRuleError(
+      [vacDraft.start_date], { municipalHolidays, restDates },
+    );
+    if (startRuleError) {
+      toast({ title: "Pedido não enviado", description: startRuleError, variant: "destructive" });
       return;
     }
     const admission = myEmployee.admission_date ?? myEmployee.created_at?.slice(0, 10);
@@ -233,6 +261,9 @@ export default function MyPayslips() {
     await loadVacations(company.id);
   };
 
+  const vacStartError = vacationStartDateError([vacDraft.start_date]) ??
+    vacationStartRuleError([vacDraft.start_date], { municipalHolidays, restDates });
+  const vacNoticeWarning = vacationNoticeWarning([vacDraft.start_date]);
   const selected = payslips.find((p) => p.id === selectedId) ?? null;
   const selectedRun = selected ? runs.get(selected.run_id) : undefined;
   const selectedItems = selected ? items.filter((i) => i.payslip_id === selected.id) : [];
@@ -291,15 +322,18 @@ export default function MyPayslips() {
                     onCheckedChange={(v) => setVacDraft((d) => ({ ...d, advance_thirteenth: v }))} />
                   Adiantamento de 50% do 13º
                 </label>
-                <Button disabled={busy !== null || vacationStartDateError([vacDraft.start_date]) !== null}
-                  title={vacationStartDateError([vacDraft.start_date]) ?? undefined}
+                <Button disabled={busy !== null || vacStartError !== null}
+                  title={vacStartError ?? undefined}
                   onClick={() => void requestVacation()}>
                   {busy === "vacation-request" ? "Enviando..." : "Pedir férias"}
                 </Button>
               </div>
-              {vacationStartDateError([vacDraft.start_date]) && (
-                <p className="text-sm font-medium text-destructive">
-                  {vacationStartDateError([vacDraft.start_date])}
+              {vacStartError && (
+                <p className="text-sm font-medium text-destructive">{vacStartError}</p>
+              )}
+              {vacNoticeWarning && (
+                <p className="text-sm font-medium text-amber-600 dark:text-amber-400">
+                  {vacNoticeWarning}
                 </p>
               )}
               {(() => {

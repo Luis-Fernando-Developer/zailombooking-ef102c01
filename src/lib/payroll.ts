@@ -370,6 +370,156 @@ export function vacationStartDateError(
 }
 
 /**
+ * Início das férias e feriado/descanso semanal (CLT art. 134 §3º):
+ * é proibido começar as férias nos 2 dias que antecedem feriado ou
+ * dia de repouso semanal remunerado. Ou seja, se feriado/descanso
+ * cai em X, começar em X-1 ou X-2 é proibido. Feriados: nacionais
+ * calculados + municipais/regionais cadastrados pela empresa
+ * (company_holidays, mesma fonte da folha). Descanso semanal: vem
+ * da escala do funcionário (schedule_entries, folga F/DO) —
+ * `restDates` com as datas de folga da escala no período; sem
+ * escala no período (`restDates` null), o descanso padrão é o
+ * domingo e o aviso diz isso.
+ */
+export interface VacationStartRuleOptions {
+  /** Feriados municipais/regionais cadastrados (ISO). */
+  municipalHolidays?: Set<string>;
+  /**
+   * Datas de folga/descanso da escala do funcionário (ISO) cobrindo
+   * o período consultado, ou null quando não há escala no período
+   * (aí vale o domingo como descanso padrão).
+   */
+  restDates?: Set<string> | null;
+}
+
+interface VacationStartBlock {
+  startDate: string;
+  /** Data do feriado/descanso que bloqueia. */
+  blockedByDate: string;
+  reason: string;
+  suggestedDate: string;
+}
+
+function vacationStartBlockFor(
+  startISO: string, options: VacationStartRuleOptions,
+): Omit<VacationStartBlock, "suggestedDate"> | null {
+  const municipal = options.municipalHolidays ?? new Set<string>();
+  const start = parseISODate(startISO);
+  // Os 2 dias que antecedem o feriado/descanso.
+  for (let offset = 1; offset <= 2; offset += 1) {
+    const day = addDays(start, offset);
+    const iso = toISODate(day);
+    const nationalName = nationalHolidays(day.getFullYear()).get(iso);
+    if (nationalName || municipal.has(iso)) {
+      const name = nationalName ?? "feriado municipal/regional cadastrado";
+      return {
+        startDate: startISO,
+        blockedByDate: iso,
+        reason: `${formatDateBR(startISO)} é ${offset === 1 ? "véspera" : "antevéspera"} ` +
+          `de feriado (${name} em ${formatDateBR(iso)})`,
+      };
+    }
+    const isRest = options.restDates
+      ? options.restDates.has(iso)
+      : day.getDay() === 0;
+    if (isRest) {
+      const source = options.restDates
+        ? "descanso semanal da escala"
+        : "descanso semanal (domingo, sem escala cadastrada no período)";
+      return {
+        startDate: startISO,
+        blockedByDate: iso,
+        reason: `${formatDateBR(startISO)} é ${offset === 1 ? "véspera" : "antevéspera"} ` +
+          `do ${source} (${formatDateBR(iso)})`,
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Próxima data de início permitida a partir da data bloqueada.
+ * A sugestão também pula o próprio feriado/descanso: começar nele
+ * desperdiçaria um dia que já era do funcionário.
+ */
+export function nextAllowedVacationStart(
+  startISO: string, options: VacationStartRuleOptions = {},
+): string {
+  const municipal = options.municipalHolidays ?? new Set<string>();
+  let candidate = parseISODate(startISO);
+  for (let i = 0; i < 62; i += 1) {
+    const iso = toISODate(candidate);
+    const isHolidayOrRest =
+      nationalHolidays(candidate.getFullYear()).has(iso) ||
+      municipal.has(iso) ||
+      (options.restDates ? options.restDates.has(iso) : candidate.getDay() === 0);
+    if (!isHolidayOrRest && !vacationStartBlockFor(iso, options)) return iso;
+    candidate = addDays(candidate, 1);
+  }
+  return toISODate(candidate);
+}
+
+/**
+ * Trava do art. 134 §3º para uma ou mais datas de início (completas
+ * ou cada parte das fracionadas). Retorna a mensagem com a data
+ * proibida, o motivo e a próxima data permitida, ou null.
+ */
+export function vacationStartRuleError(
+  startDates: Array<string | null | undefined>,
+  options: VacationStartRuleOptions = {},
+): string | null {
+  const blocks: VacationStartBlock[] = [];
+  for (const raw of startDates) {
+    const startISO = raw?.slice(0, 10);
+    if (!startISO) continue;
+    const block = vacationStartBlockFor(startISO, options);
+    if (block && !blocks.some((b) => b.startDate === startISO)) {
+      blocks.push({
+        ...block,
+        suggestedDate: nextAllowedVacationStart(
+          toISODate(addDays(parseISODate(startISO), 1)), options,
+        ),
+      });
+    }
+  }
+  if (blocks.length === 0) return null;
+  const details = blocks.map((b) =>
+    `não pode começar em ${formatDateBR(b.startDate)}: ${b.reason}. ` +
+    `Próxima data permitida: ${formatDateBR(b.suggestedDate)}`,
+  ).join("; ");
+  return `Início de férias proibido (CLT art. 134): as férias não podem começar ` +
+    `nos 2 dias que antecedem feriado ou descanso semanal — ${details}.`;
+}
+
+/**
+ * Aviso de férias com pelo menos 30 dias de antecedência
+ * (CLT art. 135): alerta informativo, NÃO trava o registro, porque
+ * na prática empresa e funcionário combinam o início. Retorna o
+ * texto do alerta ou null quando falta 30 dias ou mais.
+ */
+export function vacationNoticeWarning(
+  startDates: Array<string | null | undefined>,
+  today: string = toISODate(new Date()),
+): string | null {
+  const soon = startDates
+    .map((d) => d?.slice(0, 10))
+    .filter((d): d is string => Boolean(d) && d! >= today)
+    .map((d) => ({
+      date: d,
+      days: Math.round(
+        (parseISODate(d).getTime() - parseISODate(today).getTime()) / 86400000,
+      ),
+    }))
+    .filter((s) => s.days < 30)
+    .sort((a, b) => a.days - b.days)[0];
+  if (!soon) return null;
+  return `Alerta (não trava o registro): o início em ${formatDateBR(soon.date)} ` +
+    `está a ${soon.days} dia(s); a lei pede aviso de férias com pelo menos ` +
+    `30 dias de antecedência (CLT art. 135). Se foi combinado com o ` +
+    `funcionário, pode registrar assim mesmo.`;
+}
+
+/**
  * Fim do gozo e retorno pelo calendário real (dias corridos):
  * meses de 31 dias, fevereiro com 28 (29 em ano bissexto) e virada
  * de mês/ano entram na conta via Date. Ex.: início 20/01 com 14

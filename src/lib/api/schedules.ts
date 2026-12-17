@@ -227,6 +227,29 @@ export async function fetchScheduleEntries(scheduleId: string) {
   return (data ?? []) as ScheduleEntry[];
 }
 
+/**
+ * Dias de descanso (folga F / folga extra DO) da escala do
+ * funcionário no período, para a regra de início das férias
+ * (CLT art. 134 §3º). Retorna null quando não há escala nenhuma
+ * no período — aí quem chama usa o domingo como descanso padrão.
+ */
+export async function fetchEmployeeRestDates(
+  employeeId: string, fromISO: string, toISO: string,
+): Promise<Set<string> | null> {
+  const { data, error } = await supabase
+    .from("schedule_entries")
+    .select("entry_date,entry_type")
+    .eq("employee_id", employeeId)
+    .gte("entry_date", fromISO)
+    .lte("entry_date", toISO);
+  if (error || !data || data.length === 0) return null;
+  return new Set(
+    data
+      .filter((row) => row.entry_type === "F" || row.entry_type === "DO")
+      .map((row) => String(row.entry_date).slice(0, 10)),
+  );
+}
+
 export async function upsertScheduleEntry(entry: Partial<ScheduleEntry> & { id: string }) {
   const { id, ...patch } = entry;
   const { error } = await supabase.from("schedule_entries").update(patch).eq("id", id);
