@@ -878,24 +878,20 @@ GRANT EXECUTE ON FUNCTION public.hr_time_clock_register_punch(UUID, UUID, TEXT)
 --     explícita, com reason 'night_shift').
 --
 --     get_available_slots: patch cirúrgico sobre a definição VIVA via
---     pg_get_functiondef (mesmo padrão das 2181/2182/2250), inserindo
---     a trava logo depois da escolha da entry e antes do trecho que
---     recusa folga/sem horário. Não recopiar a função inteira evita
---     perder ajustes feitos depois da 2204/2250. Se o trecho esperado
---     não existir na definição viva, a migration PARA com exceção
---     (nada é aplicado pela metade em silêncio): conferir a definição
---     atual de get_available_slots e inserir a trava manualmente
---     depois da seleção de v_entry.
+--     pg_get_functiondef (mesmo padrão das 2181/2182/2250). Não
+--     recopiar a função inteira evita perder ajustes feitos depois da
+--     2204/2250. A trava entra logo antes do marcador curto e único
+--     "v_start := v_entry.start_time", que na definição viva lida em
+--     2026-12-17 fica depois da seleção de v_entry, do retorno
+--     'no_entry' e do retorno de folga/sem horário ('off_...').
+--     Marcador ausente ou repetido: a migration PARA com exceção
+--     (nada é aplicado pela metade em silêncio).
 -- ---------------------------------------------------------------------
 DO $$
 DECLARE
   v_def TEXT;
-  v_match TEXT;
-  -- Âncora insensível a espaços/quebras de linha: a definição viva
-  -- pode ter sido reformatada (edição no painel, patches anteriores)
-  -- sem mudar a lógica. O trecho casado é preservado como está e a
-  -- trava entra logo antes dele. Se nem assim casar, aborta seguro.
-  v_pattern TEXT := $pat$(IF\s+v_entry\.entry_type\s+IN\s*\(\s*'F'\s*,\s*'A'\s*,\s*'FE'\s*,\s*'D'\s*,\s*'DO'\s*\)\s+OR\s+v_entry\.start_time\s+IS\s+NULL\s+OR\s+v_entry\.end_time\s+IS\s+NULL\s+THEN\s+RETURN\s+QUERY\s+SELECT\s+NULL::TIME\s*,\s*\('off_'\s*\|\|\s*v_entry\.entry_type\)::TEXT\s*;\s*RETURN\s*;\s*END\s+IF\s*;)$pat$;
+  v_pos INTEGER;
+  v_marker TEXT := 'v_start := v_entry.start_time';
   v_guard TEXT := $new$-- [2292] Plantão noturno (vira o dia) não gera slot de
   -- agendamento (decisão D6); 12x36 diurno gera normalmente.
   IF COALESCE(v_entry.end_day_offset, 0) = 1
@@ -914,13 +910,16 @@ BEGIN
     RETURN;  -- já aplicada (rodar de novo não duplica a trava)
   END IF;
 
-  v_match := (regexp_match(v_def, v_pattern))[1];
+  v_pos := position(v_marker IN v_def);
 
-  IF v_match IS NULL THEN
+  IF v_pos = 0
+     OR position(v_marker IN substring(v_def FROM v_pos + length(v_marker))) > 0 THEN
     RAISE EXCEPTION 'Não foi possível localizar o trecho da entry em get_available_slots; nenhuma alteração de slots foi aplicada. Conferir a definição viva e inserir a trava de plantão noturno (end_day_offset = 1) depois da seleção de v_entry.';
   END IF;
 
-  EXECUTE replace(v_def, v_match, v_guard || v_match);
+  EXECUTE substring(v_def FROM 1 FOR v_pos - 1)
+       || v_guard
+       || substring(v_def FROM v_pos);
 END $$;
 
 -- is_slot_available: cópia da 2053 (gate de escrita = estar na lista
