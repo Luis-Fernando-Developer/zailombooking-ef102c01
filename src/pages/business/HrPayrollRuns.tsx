@@ -105,6 +105,7 @@ import {
   vacationPlanError,
   vacationPlanSummary,
   vacationReleaseDate,
+  vacationEndDate,
   vacationReturnDate,
   type VacationType,
   workedDaysInCompetence,
@@ -209,7 +210,7 @@ const TERMINATION_INFO: Array<[string, string]> = [
 ];
 const VACATION_INFO: Array<[string, string]> = [
   ["Férias completas", "os 30 dias do período de uma vez. Quem vende dias (abono) descansa 30 menos os vendidos: vender 10 = 20 dias descansando e 10 vendidos."],
-  ["Férias fracionadas", "dividir em até 3 partes: uma parte com pelo menos 14 dias corridos e as demais com pelo menos 5 dias cada (CLT art. 134). Ex.: 14 + 6 de descanso e 10 vendidos, ou 14 + 5 + 11."],
+  ["Férias fracionadas", "dividir em até 3 partes: uma parte com pelo menos 14 dias corridos e as demais com pelo menos 5 dias cada (CLT art. 134). A tela é um simulador: Parte 1 e Parte 2 aparecem de início, o botão + adiciona a terceira, e o vender dias mostra quanto ainda pode vender pelo saldo. Ex.: 14 + 6 de descanso e 10 vendidos, ou 14 + 6 + 9 e vender o 1 dia que sobra."],
   ["Dias vendidos (abono)", "trocar parte do descanso por dinheiro, no máximo 10 dias no período inteiro, não por parte. O que sobrar não é vendido sozinho: o RH escolhe outra parte ou vender dentro do limite."],
   ["Prazo para conceder", "depois de completar 12 meses de trabalho, a empresa tem mais 12 meses (período concessivo) para liberar. Todo o descanso precisa caber nesse prazo; os dias que passarem são pagos em dobro."],
 ];
@@ -241,10 +242,11 @@ export default function HrPayrollRuns() {
   const [vacDraft, setVacDraft] = useState({
     employee_id: "", type: "complete" as VacationType, start_date: "",
     sold_days: "0", advance_thirteenth: false,
+    // Simulador de fracionadas: começa com Parte 1 e Parte 2; a
+    // terceira só aparece pelo botão + (e dá para remover).
     parts: [
       { start_date: "", days: "14" },
       { start_date: "", days: "16" },
-      { start_date: "", days: "" },
     ],
   });
   const [termDraft, setTermDraft] = useState({
@@ -1175,7 +1177,7 @@ export default function HrPayrollRuns() {
       ...vacationConcessiveOverflow({
         admissionDate: admission.date!,
         acquisitionStart: entitlement.acquisitionStart,
-        endDate: toISODate(addDays(parseISODate(part.start_date), part.days - 1)),
+        endDate: vacationEndDate(part.start_date, part.days),
       }),
     })).filter((o) => o.overflowDays > 0);
     if ((early || overflows.length > 0) && !confirmed) {
@@ -1220,7 +1222,7 @@ export default function HrPayrollRuns() {
       acquisition_start: entitlement.acquisitionStart,
       acquisition_end: entitlement.acquisitionEnd,
       start_date: part.start_date,
-      end_date: toISODate(addDays(parseISODate(part.start_date), part.days - 1)),
+      end_date: vacationEndDate(part.start_date, part.days),
       days: part.days,
       // Abono é do período inteiro: fica só na primeira parte.
       sold_days: index === 0 ? soldDays : 0,
@@ -2112,7 +2114,6 @@ export default function HrPayrollRuns() {
                               parts: [
                                 { start_date: info.releaseDate, days: String(Math.min(30, remainingPlanned)) },
                                 { start_date: "", days: "" },
-                                { start_date: "", days: "" },
                               ],
                             }));
                             toast({
@@ -2137,7 +2138,6 @@ export default function HrPayrollRuns() {
                               sold_days: "0",
                               parts: [
                                 { start_date: postponed, days: String(Math.min(30, remainingPlanned)) },
-                                { start_date: "", days: "" },
                                 { start_date: "", days: "" },
                               ],
                             }));
@@ -2260,11 +2260,22 @@ export default function HrPayrollRuns() {
                         )}
                         <div className="space-y-1">
                           <Label>Dias vendidos (abono)</Label>
-                          <Input type="number" min="0" max="10" className="w-28" value={vacDraft.sold_days}
+                          <Input type="number" min="0"
+                            max={vacDraft.type === "fractional" ? summary.maxSellableDays : 10}
+                            className="w-28" value={vacDraft.sold_days}
+                            disabled={vacDraft.type === "fractional" && !summary.canSell && sold === 0}
                             onChange={(e) => setVacDraft((p) => ({ ...p, sold_days: e.target.value }))} />
                           <p className="max-w-56 text-xs text-muted-foreground">
-                            Abono: no máximo 10 dias no período inteiro, não por parte.
-                            O restante não é vendido sozinho.
+                            {vacDraft.type === "fractional"
+                              ? summary.canSell
+                                ? `Pelo simulador, dá para vender até ${summary.maxSellableDays} dia(s) neste plano ` +
+                                  `(saldo que falta para fechar 30, respeitando o limite de 10 no período). ` +
+                                  `O restante não é vendido sozinho.`
+                                : summary.gozoDays >= 30
+                                  ? "Vender indisponível: o gozo das partes já fecha os 30 dias."
+                                  : "Vender indisponível: o limite de 10 dias vendidos do período já foi usado."
+                              : "Abono: no máximo 10 dias no período inteiro, não por parte. " +
+                                "O restante não é vendido sozinho."}
                           </p>
                         </div>
                         <label className="flex items-center gap-2 text-sm">
@@ -2275,14 +2286,34 @@ export default function HrPayrollRuns() {
                       </div>
                       {vacDraft.type === "fractional" && (
                         <div className="space-y-2">
-                          <p className="text-sm text-muted-foreground">
-                            Até 3 partes: uma com pelo menos 14 dias corridos e as demais
-                            com pelo menos 5 dias cada. Deixe a parte vazia para não usar.
-                          </p>
+                          {summary.hasMainPart ? (
+                            <p className="text-sm text-muted-foreground">
+                              Lei do fracionamento (CLT art. 134): uma das partes tem pelo
+                              menos 14 dias de gozo e as demais precisam de pelo menos
+                              5 dias cada. Até 3 partes no total.
+                            </p>
+                          ) : (
+                            <p className="text-sm font-medium text-destructive">
+                              Nenhuma parte tem 14 dias de gozo: a lei exige uma parte com
+                              pelo menos 14 dias corridos e as demais com pelo menos 5
+                              (CLT art. 134). Aumente uma das partes para 14 dias ou mais
+                              para liberar o registro.
+                            </p>
+                          )}
                           <div className="flex flex-wrap gap-3">
                             {vacDraft.parts.map((part, index) => (
                               <div key={index} className="space-y-1 rounded-lg border p-3">
-                                <Label>{index + 1}ª parte</Label>
+                                <div className="flex items-center justify-between gap-2">
+                                  <Label>Parte {index + 1}</Label>
+                                  {index === 2 && (
+                                    <Button type="button" size="sm" variant="ghost"
+                                      onClick={() => setVacDraft((p) => ({
+                                        ...p, parts: p.parts.slice(0, 2),
+                                      }))}>
+                                      Remover
+                                    </Button>
+                                  )}
+                                </div>
                                 <div className="flex items-end gap-2">
                                   <div className="space-y-1">
                                     <Label className="text-xs">Início</Label>
@@ -2306,12 +2337,24 @@ export default function HrPayrollRuns() {
                                 {part.start_date && Number(part.days) > 0 && (
                                   <p className="text-xs text-muted-foreground">
                                     {formatDateBR(part.start_date)} a{" "}
-                                    {formatDateBR(toISODate(addDays(parseISODate(part.start_date), Number(part.days) - 1)))} ·
+                                    {formatDateBR(vacationEndDate(part.start_date, Number(part.days)))} ·
                                     retorno {formatDateBR(vacationReturnDate(part.start_date, Number(part.days)))}
                                   </p>
                                 )}
                               </div>
                             ))}
+                            {vacDraft.parts.length < 3 && (
+                              <Button type="button" variant="outline" className="self-center"
+                                disabled={consumption.partDays.length + vacDraft.parts.length >= 3}
+                                title={consumption.partDays.length + vacDraft.parts.length >= 3
+                                  ? "Este período já teria 3 partes contando as registradas"
+                                  : "Adicionar a terceira parte"}
+                                onClick={() => setVacDraft((p) => ({
+                                  ...p, parts: [...p.parts, { start_date: "", days: "" }],
+                                }))}>
+                                + Adicionar terceira parte
+                              </Button>
+                            )}
                           </div>
                         </div>
                       )}
@@ -2322,20 +2365,28 @@ export default function HrPayrollRuns() {
                             {sold ? ` e ${sold} dia(s) vendido(s)` : ""} (30 no total)
                             {vacDraft.start_date && 30 - sold > 0
                               ? ` · início ${formatDateBR(vacDraft.start_date)} · fim do gozo ` +
-                                `${formatDateBR(toISODate(addDays(parseISODate(vacDraft.start_date), 30 - sold - 1)))} · ` +
+                                `${formatDateBR(vacationEndDate(vacDraft.start_date, 30 - sold))} · ` +
                                 `retorno ${formatDateBR(vacationReturnDate(vacDraft.start_date, 30 - sold))}`
                               : ""}
                           </p>
                         ) : (
-                          <p>
-                            Conta do período: gozo das partes ({summary.gozoDays})
+                          <p className={summary.remainingDays < 0 ? "font-medium text-destructive" : undefined}>
+                            Simulador: gozo das partes{" "}
+                            {[...consumption.partDays, ...planParts.map((part) => part.days || 0)]
+                              .filter((d) => d > 0).join(" + ") || "0"}{" "}
+                            = <strong>{summary.gozoDays} dia(s)</strong>
                             {summary.soldDays ? ` + vendidos (${summary.soldDays})` : ""} ={" "}
                             {summary.totalDays} de 30
                             {summary.remainingDays > 0
-                              ? ` · saldo restante: ${summary.remainingDays} dia(s) ainda por programar (outra parte ou vender dentro do limite)`
+                              ? ` · saldo restante: ${summary.remainingDays} dia(s) para fechar 30` +
+                                (summary.canSell
+                                  ? ` · pode vender até ${summary.maxSellableDays} dia(s) neste plano` +
+                                    (vacDraft.parts.length < 3 ? ", ou adicionar a terceira parte" : "")
+                                  : "")
                               : summary.remainingDays === 0
-                                ? " · conta fechada"
-                                : ""}
+                                ? " · conta fechada" +
+                                  (summary.gozoDays >= 30 ? " · vender indisponível, o gozo já fecha os 30" : "")
+                                : ` · passou ${-summary.remainingDays} dia(s) dos 30: reduza as partes ou os vendidos para liberar o registro`}
                           </p>
                         )}
                         {consumption.partDays.length > 0 && (
@@ -2352,7 +2403,7 @@ export default function HrPayrollRuns() {
                           const overflow = vacationConcessiveOverflow({
                             admissionDate: admission.date!,
                             acquisitionStart: ent.acquisitionStart,
-                            endDate: toISODate(addDays(parseISODate(part.start_date), part.days - 1)),
+                            endDate: vacationEndDate(part.start_date, part.days),
                           });
                           return overflow.overflowDays > 0 ? (
                             <p key={index} className="font-medium text-destructive">
@@ -2377,10 +2428,13 @@ export default function HrPayrollRuns() {
                         )}
                       </div>
                       <div className="flex flex-wrap gap-2">
-                        <Button disabled={!canManage || busy !== null} onClick={() => void createVacation("register")}>
+                        <Button disabled={!canManage || busy !== null || planError !== null}
+                          title={planError ?? undefined}
+                          onClick={() => void createVacation("register")}>
                           {busy === "vacation" ? "Registrando..." : "Registrar férias"}
                         </Button>
-                        <Button variant="outline" disabled={!canManage || busy !== null}
+                        <Button variant="outline" disabled={!canManage || busy !== null || planError !== null}
+                          title={planError ?? undefined}
                           onClick={() => void createVacation("pre")}>
                           {busy === "vacation-pre" ? "Pré-programando..." : "Pré-programar (aguardar aprovação)"}
                         </Button>

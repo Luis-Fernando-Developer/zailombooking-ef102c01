@@ -242,6 +242,19 @@ export interface VacationPlanSummary {
   /** Saldo do período que ainda falta programar (0 = conta fechada). */
   remainingDays: number;
   partsCount: number;
+  /** Simulador: alguma parte (já registrada ou do plano) tem 14+ dias. */
+  hasMainPart: boolean;
+  /**
+   * Simulador: teto do campo "dias vendidos" deste plano — o menor
+   * entre o saldo que falta para fechar 30 (antes de vender) e o
+   * limite legal de abono ainda livre no período (10 menos o já
+   * vendido). Ex.: gozo 14 + 6 = 20, pode vender até 10;
+   * 14 + 6 + 9 = 29, pode vender o 1 dia que sobra;
+   * 14 + 16 = 30, vender indisponível (0).
+   */
+  maxSellableDays: number;
+  /** Simulador: ainda dá para vender algum dia neste plano. */
+  canSell: boolean;
 }
 
 export function vacationPlanSummary(input: {
@@ -251,16 +264,25 @@ export function vacationPlanSummary(input: {
   existingSoldDays?: number;
 }): VacationPlanSummary {
   const existing = input.existingPartDays ?? [];
-  const gozoDays = [...existing, ...input.partDays]
+  const existingSold = input.existingSoldDays ?? 0;
+  const allParts = [...existing, ...input.partDays];
+  const gozoDays = allParts
     .reduce((s, d) => s + (Number.isFinite(d) ? d : 0), 0);
-  const soldDays = (input.existingSoldDays ?? 0) + input.soldDays;
+  const soldDays = existingSold + input.soldDays;
   const totalDays = gozoDays + soldDays;
+  const maxSellableDays = Math.max(0, Math.min(
+    VACATION_TOTAL_DAYS - gozoDays - existingSold,
+    VACATION_SOLD_DAYS_MAX - existingSold,
+  ));
   return {
     gozoDays,
     soldDays,
     totalDays,
     remainingDays: VACATION_TOTAL_DAYS - totalDays,
     partsCount: existing.length + input.partDays.length,
+    hasMainPart: allParts.some((d) => d >= VACATION_FRACTION_MAIN_MIN_DAYS),
+    maxSellableDays,
+    canSell: maxSellableDays > 0,
   };
 }
 
@@ -269,8 +291,9 @@ export function vacationPlanSummary(input: {
  * mesmo período aquisitivo já consumiu (`existingPartDays`/
  * `existingSoldDays`: partes efetivadas ou pré-programadas do mesmo
  * período). Retorna a mensagem de erro ou null. Saldo restante é
- * permitido (programar o resto depois), desde que ainda caiba uma
- * parte de 14 dias quando nenhuma parte a atingiu.
+ * permitido (programar o resto depois), mas fracionada sem nenhuma
+ * parte de 14 dias (contando as já registradas do período) trava:
+ * o simulador sugere aumentar uma das partes.
  */
 export function vacationPlanError(input: {
   type: VacationType;
@@ -313,15 +336,26 @@ export function vacationPlanError(input: {
     return `Parte de ${shortPart} dia(s) não pode: nas férias fracionadas, uma parte tem pelo menos ${VACATION_FRACTION_MAIN_MIN_DAYS} dias corridos e as demais pelo menos ${VACATION_FRACTION_OTHER_MIN_DAYS} dias cada (CLT art. 134).`;
   }
   if (summary.totalDays > VACATION_TOTAL_DAYS) {
-    return `A conta passa de ${VACATION_TOTAL_DAYS} dias: gozo das partes (${summary.gozoDays}) + vendidos (${summary.soldDays}) = ${summary.totalDays}. Ajuste as partes ou os dias vendidos.`;
+    return `A conta passa de ${VACATION_TOTAL_DAYS} dias: gozo das partes (${summary.gozoDays}) + vendidos (${summary.soldDays}) = ${summary.totalDays}, ou seja, ${summary.totalDays - VACATION_TOTAL_DAYS} dia(s) a mais. Reduza as partes ou os dias vendidos para liberar o registro.`;
   }
   const allParts = [...existing, ...input.partDays];
-  const hasMainPart = allParts.some((d) => d >= VACATION_FRACTION_MAIN_MIN_DAYS);
-  if (!hasMainPart && summary.remainingDays < VACATION_FRACTION_MAIN_MIN_DAYS) {
-    return `Falta a parte principal: nas férias fracionadas, uma das partes precisa ter pelo menos ${VACATION_FRACTION_MAIN_MIN_DAYS} dias corridos (CLT art. 134). ` +
-      `Com ${allParts.join(" + ")} dia(s) de gozo${summary.soldDays ? ` e ${summary.soldDays} vendido(s)` : ""}, sobram ${Math.max(0, summary.remainingDays)} dia(s) de saldo, que não comportam uma parte de ${VACATION_FRACTION_MAIN_MIN_DAYS}. Aumente uma das partes.`;
+  if (!summary.hasMainPart) {
+    const biggest = Math.max(...allParts);
+    return `Nenhuma parte tem ${VACATION_FRACTION_MAIN_MIN_DAYS} dias de gozo: nas férias fracionadas, uma das partes precisa ter pelo menos ${VACATION_FRACTION_MAIN_MIN_DAYS} dias corridos e as demais pelo menos ${VACATION_FRACTION_OTHER_MIN_DAYS} (CLT art. 134). ` +
+      `Aumente uma das partes para ${VACATION_FRACTION_MAIN_MIN_DAYS} dias ou mais (a maior tem ${biggest}, faltam ${VACATION_FRACTION_MAIN_MIN_DAYS - biggest}).`;
   }
   return null;
+}
+
+/**
+ * Fim do gozo e retorno pelo calendário real (dias corridos):
+ * meses de 31 dias, fevereiro com 28 (29 em ano bissexto) e virada
+ * de mês/ano entram na conta via Date. Ex.: início 20/01 com 14
+ * dias termina 02/02 e retorna 03/02; início 20/02/2028 (bissexto)
+ * com 14 dias termina 04/03 e retorna 05/03.
+ */
+export function vacationEndDate(startDate: string, days: number): string {
+  return toISODate(addDays(parseISODate(startDate), days - 1));
 }
 
 /** Data de retorno ao trabalho: dia seguinte ao fim do gozo. */
