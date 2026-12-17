@@ -14,8 +14,7 @@ import { ScheduleRulesConfig } from "@/components/business/schedule/ScheduleRule
 import { AbsencesManager } from "@/components/business/schedule/AbsencesManager";
 import { BlockedSlotsManager } from "@/components/business/schedule/BlockedSlotsManager";
 import { SchedulesList } from "@/components/business/schedule/SchedulesList";
-import { ScheduleTemplatesManager } from "@/components/business/schedule/ScheduleTemplatesManager";
-import { ScheduleCycleConfig } from "@/components/business/schedule/ScheduleCycleConfig";
+import { SectorScheduleManager } from "@/components/business/schedule/SectorScheduleManager";
 import { BreaksManager } from "@/components/business/schedule/BreaksManager";
 import { Clock, Users, Calendar, Settings, UserX, Ban, CalendarRange, Coffee } from "lucide-react";
 
@@ -33,6 +32,9 @@ export default function BusinessSchedule() {
   const [currentEmployee, setCurrentEmployee] = useState<any>(null);
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  // Remonta a lista de escalas quando um rascunho novo é gravado na
+  // geração por setor, para ele aparecer sem recarregar a página.
+  const [schedulesListKey, setSchedulesListKey] = useState(0);
 
   useEffect(() => {
     fetchData();
@@ -261,9 +263,12 @@ export default function BusinessSchedule() {
 
           {canSeeScales && (
             <TabsContent value="scales" className="mt-6 space-y-6">
-              <ScheduleCycleConfig tenantId={company.id} />
-              <ScheduleTemplatesManager tenantId={company.id} />
-              <SchedulesList tenantId={company.id} canManage={isManager || isSupervisor} currentEmployeeId={currentEmployee?.id} />
+              <SectorScheduleManager
+                companyId={company.id}
+                canManage={isManager || isSupervisor}
+                onScheduleCreated={() => setSchedulesListKey((k) => k + 1)}
+              />
+              <SchedulesList key={schedulesListKey} tenantId={company.id} canManage={isManager || isSupervisor} currentEmployeeId={currentEmployee?.id} />
             </TabsContent>
           )}
 

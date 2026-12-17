@@ -121,9 +121,16 @@ Deno.serve(async (req) => {
 
       const list = [];
       for (const employee of employees ?? []) {
+        // Plantão 12x36 noturno aberto de ontem: a próxima ação é do
+        // work_date do plantão, não da data do calendário (2292).
+        const { data: resolvedDate } = await supabase.rpc("hr_time_clock_resolve_work_date", {
+          p_employee_id: employee.id,
+          p_calendar_date: workDate,
+        });
+        const employeeWorkDate = typeof resolvedDate === "string" && resolvedDate ? resolvedDate : workDate;
         const { data: nextAction } = await supabase.rpc("hr_time_clock_next_action", {
           p_employee_id: employee.id,
-          p_work_date: workDate,
+          p_work_date: employeeWorkDate,
         });
         list.push({
           id: employee.id,

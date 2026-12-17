@@ -1,0 +1,1717 @@
+// Nova escala por setor (5x2 / 12x36) — desenho em
+// docs/desenho-nova-escala-5x2-12x36.md (seções 6, 7, 9, 11).
+//
+// Três blocos na aba Escalas:
+//  1. Jornada da empresa (company_work_journey_settings): horas semanais,
+//     turno padrão e tolerância de hora extra. Horário de funcionamento
+//     (atendimento ao público) NÃO define jornada — quem trabalha fora dele
+//     (vigia, por exemplo) segue o turno da escala dele.
+//  2. Configuração por setor (schedule_sector_configs +
+//     schedule_sector_day_limits): modelo, distribuição das folgas, turno,
+//     regra de domingo e limite de folgas por dia da semana, com a conta de
+//     viabilidade ao vivo do motor (scheduleEngine).
+//  3. Gerar escala: prévia do motor SEM gravar (matriz + relatório +
+//     comparação com a anterior); só o "Confirmar" grava schedules (draft) +
+//     schedule_entries + schedule_employee_assignments. A aprovação continua
+//     na SchedulesList existente.
+//
+// O motor é puro (src/lib/scheduleEngine.ts, frente separada): esta tela só
+// busca os dados, chama o motor e grava o resultado confirmado.
+import { useEffect, useMemo, useState } from "react";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { Badge } from "@/components/ui/badge";
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from "@/components/ui/select";
+import { supabase } from "@/lib/supabaseClient";
+import { useToast } from "@/hooks/use-toast";
+import { ENTRY_TYPE_COLOR, type EntryType } from "@/lib/api/schedules";
+import {
+  generateSectorSchedule,
+  scheduleViability,
+  shiftWorkMinutes,
+  weeklyWorkHours,
+  type GeneratedEntry,
+  type GenerationReport,
+  type SectorScheduleConfig,
+} from "@/lib/scheduleEngine";
+import {
+  AlertTriangle, CalendarRange, CheckCircle2, Clock, Info, Loader2,
+  RefreshCw, Save, Sparkles, Users, XCircle,
+} from "lucide-react";
+
+// ---------------------------------------------------------------------------
+// Tipos das tabelas (migration 2292) e da tela
+// ---------------------------------------------------------------------------
+
+type ScheduleModel = "5x2" | "12x36";
+type RestDistribution = "consecutive" | "separated";
+type BreakMode = "concedido" | "indenizado";
+type GenerationMode = "auto" | "repeat_previous";
+
+interface Sector { id: string; name: string }
+interface Group { id: string; sector_id: string; name: string }
+interface Employee {
+  id: string;
+  name: string;
+  org_group_id: string | null;
+  admission_date: string | null;
+  termination_effective_date: string | null;
+}
+
+interface JourneyForm {
+  weeklyHours: string;
+  shiftStart: string;
+  shiftEnd: string;
+  breakStart: string;
+  breakEnd: string;
+  overtimeToleranceMinutes: string;
+}
+
+interface DayLimitForm { maxOff: string; minOnDuty: string }
+
+interface SectorForm {
+  model: ScheduleModel;
+  restDistribution: RestDistribution;
+  shiftStart: string;
+  shiftEnd: string;
+  breakStart: string;
+  breakEnd: string;
+  breakMode: BreakMode;
+  sundayMaxIntervalWeeks: string;
+  sundayExtraOffAuto: boolean;
+  weeklyHoursCap: string;
+  active: boolean;
+  limits: Record<number, DayLimitForm>; // chave: day_of_week 0=domingo
+}
+
+interface Preview {
+  sectorId: string;
+  sectorName: string;
+  model: ScheduleModel;
+  periodStart: string;
+  periodEnd: string;
+  mode: GenerationMode;
+  entries: GeneratedEntry[];
+  report: GenerationReport;
+  assignments: unknown;
+  config: SectorScheduleConfig;
+  team: Employee[];
+  sourceSchedule: { id: string; name: string; period_start: string; period_end: string } | null;
+  comparison: Array<{
+    employeeId: string; name: string;
+    prevOff: number | null; newOff: number;
+    prevSundays: number | null; newSundays: number;
+    entered: boolean;
+  }> | null;
+  leftNames: string[];
+}
+
+interface Props {
+  companyId: string;
+  canManage: boolean;
+  /** Chamado depois de gravar um rascunho, para a lista de escalas recarregar. */
+  onScheduleCreated?: () => void;
+}
+
+// Ordem de exibição da grade: segunda a domingo (banco: 0=domingo).
+const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
+const WEEKDAY_LABEL: Record<number, string> = {
+  0: "Domingo", 1: "Segunda", 2: "Terça", 3: "Quarta",
+  4: "Quinta", 5: "Sexta", 6: "Sábado",
+};
+const WEEKDAY_SHORT: Record<number, string> = {
+  0: "dom", 1: "seg", 2: "ter", 3: "qua", 4: "qui", 5: "sex", 6: "sáb",
+};
+
+// ---------------------------------------------------------------------------
+// Helpers de data (ISO yyyy-mm-dd, sem fuso: meio-dia UTC evita virada)
+// ---------------------------------------------------------------------------
+
+function parseISODate(iso: string): Date {
+  return new Date(`${iso.slice(0, 10)}T12:00:00Z`);
+}
+function toISODate(d: Date): string {
+  return d.toISOString().slice(0, 10);
+}
+function addDaysISO(iso: string, days: number): string {
+  const d = parseISODate(iso);
+  d.setUTCDate(d.getUTCDate() + days);
+  return toISODate(d);
+}
+function weekdayOf(iso: string): number {
+  return parseISODate(iso).getUTCDay();
+}
+function datesBetween(start: string, end: string): string[] {
+  const out: string[] = [];
+  let cur = start;
+  while (cur <= end && out.length < 400) {
+    out.push(cur);
+    cur = addDaysISO(cur, 1);
+  }
+  return out;
+}
+function fmtDate(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const [y, m, d] = iso.slice(0, 10).split("-");
+  return `${d}/${m}/${y}`;
+}
+function fmtHours(n: number): string {
+  return `${n.toFixed(1).replace(".", ",").replace(",0", "")}h`;
+}
+function timeHHMM(v: string | null | undefined): string {
+  return v ? String(v).slice(0, 5) : "";
+}
+function numOrNull(v: string): number | null {
+  const t = v.trim().replace(",", ".");
+  if (!t) return null;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : null;
+}
+function intOrNull(v: string): number | null {
+  const n = numOrNull(v);
+  return n === null ? null : Math.trunc(n);
+}
+
+// ---------------------------------------------------------------------------
+// Leitura defensiva do relatório/viabilidade do motor: os nomes dos campos
+// são os combinados, mas o formato interno de cada item pode variar
+// (string pronta, objeto com mensagem, contagem etc.). A tela mostra o que
+// vier, em pt-BR, sem quebrar se um campo vier diferente.
+// ---------------------------------------------------------------------------
+
+function asArray(v: unknown): unknown[] {
+  if (Array.isArray(v)) return v;
+  if (v && typeof v === "object") return Object.entries(v as Record<string, unknown>)
+    .map(([key, value]) => ({ key, value }));
+  return [];
+}
+
+function describeItem(item: unknown, nameById: Map<string, string>): string {
+  if (item === null || item === undefined) return "";
+  if (typeof item === "string") return item;
+  if (typeof item === "number" || typeof item === "boolean") return String(item);
+  if (Array.isArray(item)) return item.map((i) => describeItem(i, nameById)).filter(Boolean).join(", ");
+  const o = item as Record<string, unknown>;
+  const parts: string[] = [];
+  const empId = (o.employeeId ?? o.employee_id ?? o.key) as string | undefined;
+  if (empId && nameById.has(empId)) parts.push(nameById.get(empId) as string);
+  else if (typeof o.employeeName === "string") parts.push(o.employeeName);
+  else if (typeof o.name === "string") parts.push(o.name);
+  const date = (o.date ?? o.entryDate ?? o.entry_date) as string | undefined;
+  if (date) parts.push(fmtDate(date));
+  const dow = (o.dayOfWeek ?? o.day_of_week ?? o.weekday) as number | undefined;
+  if (typeof dow === "number" && WEEKDAY_LABEL[dow]) parts.push(WEEKDAY_LABEL[dow]);
+  const msg = (o.message ?? o.detail ?? o.reason ?? o.description ?? o.type ?? o.kind) as string | undefined;
+  if (msg && typeof msg === "string") parts.push(msg);
+  const count = (o.count ?? o.offCount ?? o.off ?? o.value) as number | undefined;
+  const limit = (o.limit ?? o.maxOff ?? o.max_off) as number | undefined;
+  if (typeof count === "number" && typeof limit === "number") parts.push(`${count} folgas (limite ${limit})`);
+  else if (typeof count === "number") parts.push(`${count}`);
+  if (parts.length) return parts.join(" · ");
+  return Object.entries(o)
+    .filter(([, v]) => v !== null && v !== undefined && typeof v !== "object")
+    .map(([k, v]) => `${k}: ${String(v)}`)
+    .join(" · ");
+}
+
+interface DayViability {
+  status: "ok" | "tight" | "infeasible" | "none";
+  requiredAverage: number;
+  suggestedMinimum: number;
+  sundayMinimum: number | null;
+}
+
+/** Conta local de reserva (seção 6.1 do desenho), usada só se o motor não
+ *  trouxer o campo — a fonte principal é scheduleViability. */
+function localViability(
+  form: SectorForm, teamSize: number, dayOfWeek: number,
+): DayViability {
+  const weeks = Math.max(1, intOrNull(form.sundayMaxIntervalWeeks) ?? 3);
+  const isSunday = dayOfWeek === 0;
+  const sundayMinimum = isSunday && form.model === "5x2"
+    ? Math.ceil(teamSize / weeks) : null;
+  const requiredAverage = form.model === "12x36" ? teamSize / 2 : (2 * teamSize) / 7;
+  const suggestedMinimum = Math.ceil(Math.max(requiredAverage, sundayMinimum ?? 0));
+  const maxOff = intOrNull(form.limits[dayOfWeek]?.maxOff ?? "");
+  const status = maxOff === null ? "none"
+    : maxOff < suggestedMinimum ? "infeasible"
+    : maxOff === suggestedMinimum ? "tight" : "ok";
+  return { status, requiredAverage, suggestedMinimum, sundayMinimum };
+}
+
+function normalizeViability(
+  raw: unknown, form: SectorForm, teamSize: number,
+): { days: Record<number, DayViability>; messages: string[] } {
+  const days: Record<number, DayViability> = {};
+  for (let d = 0; d < 7; d++) days[d] = localViability(form, teamSize, d);
+  const messages: string[] = [];
+  try {
+    const root = (raw ?? {}) as Record<string, unknown>;
+    const list = asArray(root.days ?? root.perDay ?? root.weekdays ?? root.byWeekday ?? raw);
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const o = item as Record<string, unknown>;
+      const dow = (o.dayOfWeek ?? o.day_of_week ?? o.weekday ?? o.day) as number | undefined;
+      if (typeof dow !== "number" || dow < 0 || dow > 6) continue;
+      const base = days[dow];
+      const avg = (o.requiredAverage ?? o.averageNeeded ?? o.average ?? o.avg ?? o.neededAverage) as number | undefined;
+      const sug = (o.suggestedMinimum ?? o.minSuggested ?? o.suggestedMin ?? o.minimumSuggested ?? o.recommendedMinimum) as number | undefined;
+      const sun = (o.sundayMinimum ?? o.sundayMin ?? o.minSundayOff) as number | undefined;
+      const st = String(o.status ?? o.level ?? o.severity ?? o.color ?? "").toLowerCase();
+      days[dow] = {
+        requiredAverage: typeof avg === "number" ? avg : base.requiredAverage,
+        suggestedMinimum: typeof sug === "number" ? sug : base.suggestedMinimum,
+        sundayMinimum: typeof sun === "number" ? sun : base.sundayMinimum,
+        status: /invi|red|vermelho|error|fail/.test(st) ? "infeasible"
+          : /tight|yellow|amarelo|warn|talo/.test(st) ? "tight"
+          : /ok|green|verde|viable|viavel/.test(st) ? "ok"
+          : base.status,
+      };
+    }
+    for (const m of asArray(root.messages ?? root.warnings ?? root.notes)) {
+      const text = describeItem(m, new Map());
+      if (text) messages.push(text);
+    }
+  } catch { /* mantém a conta local */ }
+  return { days, messages };
+}
+
+function buildEngineConfig(form: SectorForm): SectorScheduleConfig {
+  return {
+    model: form.model,
+    restDistribution: form.restDistribution,
+    shift: {
+      start: form.shiftStart,
+      end: form.shiftEnd,
+      breakStart: form.breakStart || null,
+      breakEnd: form.breakEnd || null,
+      breakMode: form.breakMode,
+    },
+    sundayMaxIntervalWeeks: Math.max(1, intOrNull(form.sundayMaxIntervalWeeks) ?? 3),
+    sundayExtraOffAuto: form.sundayExtraOffAuto,
+    weeklyHoursCap: numOrNull(form.weeklyHoursCap) ?? 42,
+    limits: [0, 1, 2, 3, 4, 5, 6].map((dayOfWeek) => ({
+      dayOfWeek,
+      maxOff: intOrNull(form.limits[dayOfWeek]?.maxOff ?? ""),
+      minOnDuty: intOrNull(form.limits[dayOfWeek]?.minOnDuty ?? ""),
+    })),
+  } as SectorScheduleConfig;
+}
+
+function defaultLimits(model: ScheduleModel, teamSize: number, sundayWeeks: number): Record<number, DayLimitForm> {
+  const limits: Record<number, DayLimitForm> = {};
+  for (let d = 0; d < 7; d++) {
+    const suggested = model === "12x36"
+      ? Math.ceil(teamSize / 2)
+      : Math.ceil(Math.max((2 * teamSize) / 7, d === 0 ? teamSize / Math.max(1, sundayWeeks) : 0));
+    limits[d] = { maxOff: teamSize > 0 ? String(suggested) : "", minOnDuty: "" };
+  }
+  return limits;
+}
+
+// ---------------------------------------------------------------------------
+// Componente
+// ---------------------------------------------------------------------------
+
+export function SectorScheduleManager({ companyId, canManage, onScheduleCreated }: Props) {
+  const { toast } = useToast();
+  const [loading, setLoading] = useState(true);
+  const [dbReady, setDbReady] = useState(true);
+  const [sectors, setSectors] = useState<Sector[]>([]);
+  const [groups, setGroups] = useState<Group[]>([]);
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  // Configurações salvas por setor (linha crua + limites), para montar o form.
+  const [savedConfigs, setSavedConfigs] = useState<Record<string, any>>({});
+  const [savedLimits, setSavedLimits] = useState<Record<string, any[]>>({});
+
+  const [journey, setJourney] = useState<JourneyForm>({
+    weeklyHours: "40", shiftStart: "08:00", shiftEnd: "17:00",
+    breakStart: "12:00", breakEnd: "13:00", overtimeToleranceMinutes: "5",
+  });
+  const [savingJourney, setSavingJourney] = useState(false);
+
+  const [selectedSectorId, setSelectedSectorId] = useState<string>("");
+  const [form, setForm] = useState<SectorForm | null>(null);
+  const [savingConfig, setSavingConfig] = useState(false);
+
+  const today = toISODate(new Date());
+  const [genSectorId, setGenSectorId] = useState<string>("");
+  const [periodStart, setPeriodStart] = useState(`${today.slice(0, 8)}01`);
+  const [periodEnd, setPeriodEnd] = useState(() => {
+    const d = parseISODate(`${today.slice(0, 8)}01`);
+    d.setUTCMonth(d.getUTCMonth() + 1);
+    d.setUTCDate(0);
+    return toISODate(d);
+  });
+  const [genMode, setGenMode] = useState<GenerationMode>("auto");
+  const [generating, setGenerating] = useState(false);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [conflict, setConflict] = useState<string>("");
+  const [confirming, setConfirming] = useState(false);
+
+  // Equipe por setor: funcionário fixo ativo -> categoria (org_group_id)
+  // -> company_groups.sector_id. Sem categoria/setor = pendência.
+  const sectorOfEmployee = useMemo(() => {
+    const groupById = new Map(groups.map((g) => [g.id, g]));
+    const map = new Map<string, string | null>();
+    for (const e of employees) {
+      map.set(e.id, e.org_group_id ? groupById.get(e.org_group_id)?.sector_id ?? null : null);
+    }
+    return map;
+  }, [employees, groups]);
+
+  const teamBySector = useMemo(() => {
+    const map = new Map<string, Employee[]>();
+    for (const s of sectors) map.set(s.id, []);
+    for (const e of employees) {
+      const sid = sectorOfEmployee.get(e.id);
+      if (sid && map.has(sid)) map.get(sid)?.push(e);
+    }
+    return map;
+  }, [sectors, employees, sectorOfEmployee]);
+
+  const withoutSector = useMemo(
+    () => employees.filter((e) => !sectorOfEmployee.get(e.id)),
+    [employees, sectorOfEmployee],
+  );
+  const sectorsWithoutConfig = useMemo(
+    () => sectors.filter((s) => !savedConfigs[s.id]),
+    [sectors, savedConfigs],
+  );
+  const activeSectors = useMemo(
+    () => sectors.filter((s) => savedConfigs[s.id]?.active),
+    [sectors, savedConfigs],
+  );
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const [sectorRes, groupRes, empRes] = await Promise.all([
+        supabase.from("company_sectors").select("id,name")
+          .eq("company_id", companyId).order("position").order("name"),
+        supabase.from("company_groups").select("id,sector_id,name")
+          .eq("company_id", companyId).order("position").order("name"),
+        supabase.from("employees")
+          .select("id,name,org_group_id,admission_date,termination_effective_date")
+          .eq("company_id", companyId).eq("employee_type", "fixo").eq("is_active", true)
+          .order("name"),
+      ]);
+      if (sectorRes.error) throw sectorRes.error;
+      setSectors((sectorRes.data ?? []) as Sector[]);
+      setGroups((groupRes.data ?? []) as Group[]);
+      setEmployees((empRes.data ?? []) as Employee[]);
+
+      // Tabelas da nova escala (migration 2292). Se ainda não existirem,
+      // a tela avisa em vez de quebrar.
+      const [journeyRes, configRes] = await Promise.all([
+        supabase.from("company_work_journey_settings").select("*")
+          .eq("company_id", companyId).maybeSingle(),
+        supabase.from("schedule_sector_configs").select("*").eq("company_id", companyId),
+      ]);
+      if (journeyRes.error || configRes.error) {
+        setDbReady(false);
+      } else {
+        setDbReady(true);
+        const j = journeyRes.data as any;
+        if (j) {
+          setJourney({
+            weeklyHours: j.weekly_hours != null ? String(j.weekly_hours) : "40",
+            shiftStart: timeHHMM(j.default_shift_start) || "08:00",
+            shiftEnd: timeHHMM(j.default_shift_end) || "17:00",
+            breakStart: timeHHMM(j.default_break_start),
+            breakEnd: timeHHMM(j.default_break_end),
+            overtimeToleranceMinutes: j.overtime_tolerance_minutes != null
+              ? String(j.overtime_tolerance_minutes) : "5",
+          });
+        }
+        const configs: Record<string, any> = {};
+        for (const c of (configRes.data ?? []) as any[]) configs[c.sector_id] = c;
+        setSavedConfigs(configs);
+        const configIds = Object.values(configs).map((c: any) => c.id);
+        if (configIds.length) {
+          const { data: limitRows } = await supabase
+            .from("schedule_sector_day_limits").select("*").in("config_id", configIds);
+          const byConfig: Record<string, any[]> = {};
+          for (const row of (limitRows ?? []) as any[]) {
+            (byConfig[row.config_id] ??= []).push(row);
+          }
+          setSavedLimits(byConfig);
+        } else {
+          setSavedLimits({});
+        }
+      }
+    } catch (e: any) {
+      toast({ title: "Erro ao carregar", description: e.message, variant: "destructive" });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { load(); }, [companyId]);
+
+  // Seleciona o primeiro setor quando a lista chega.
+  useEffect(() => {
+    if (!selectedSectorId && sectors.length) setSelectedSectorId(sectors[0].id);
+    if (!genSectorId && activeSectors.length) setGenSectorId(activeSectors[0].id);
+  }, [sectors, activeSectors, selectedSectorId, genSectorId]);
+
+  // Monta o formulário do setor selecionado (salvo ou sugestão inicial).
+  useEffect(() => {
+    if (!selectedSectorId) { setForm(null); return; }
+    const saved = savedConfigs[selectedSectorId];
+    const teamSize = teamBySector.get(selectedSectorId)?.length ?? 0;
+    if (saved) {
+      const limits: Record<number, DayLimitForm> = {};
+      for (let d = 0; d < 7; d++) limits[d] = { maxOff: "", minOnDuty: "" };
+      for (const row of savedLimits[saved.id] ?? []) {
+        limits[row.day_of_week] = {
+          maxOff: row.max_off != null ? String(row.max_off) : "",
+          minOnDuty: row.min_on_duty != null ? String(row.min_on_duty) : "",
+        };
+      }
+      setForm({
+        model: saved.model === "12x36" ? "12x36" : "5x2",
+        restDistribution: saved.rest_distribution === "separated" ? "separated" : "consecutive",
+        shiftStart: timeHHMM(saved.shift_start) || journey.shiftStart,
+        shiftEnd: timeHHMM(saved.shift_end) || journey.shiftEnd,
+        breakStart: timeHHMM(saved.break_start),
+        breakEnd: timeHHMM(saved.break_end),
+        breakMode: saved.break_mode === "indenizado" ? "indenizado" : "concedido",
+        sundayMaxIntervalWeeks: saved.sunday_max_interval_weeks != null
+          ? String(saved.sunday_max_interval_weeks) : "3",
+        sundayExtraOffAuto: saved.sunday_extra_off_auto !== false,
+        weeklyHoursCap: saved.weekly_hours_cap != null ? String(saved.weekly_hours_cap) : "42",
+        active: saved.active === true,
+        limits,
+      });
+    } else {
+      setForm({
+        model: "5x2",
+        restDistribution: "consecutive",
+        shiftStart: journey.shiftStart,
+        shiftEnd: journey.shiftEnd,
+        breakStart: journey.breakStart,
+        breakEnd: journey.breakEnd,
+        breakMode: "concedido",
+        sundayMaxIntervalWeeks: "3",
+        sundayExtraOffAuto: true,
+        weeklyHoursCap: "42",
+        active: true,
+        limits: defaultLimits("5x2", teamSize, 3),
+      });
+    }
+    // journey só entra como sugestão inicial; não remontar o form a cada tecla.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedSectorId, savedConfigs, savedLimits]);
+
+  const selectedSector = sectors.find((s) => s.id === selectedSectorId) ?? null;
+  const selectedTeam = selectedSectorId ? teamBySector.get(selectedSectorId) ?? [] : [];
+
+  const engineConfig = useMemo(() => (form ? buildEngineConfig(form) : null), [form]);
+
+  const viability = useMemo(() => {
+    if (!form || !engineConfig) return null;
+    let raw: unknown = null;
+    try { raw = scheduleViability(engineConfig, selectedTeam.length); } catch { raw = null; }
+    return normalizeViability(raw, form, selectedTeam.length);
+  }, [form, engineConfig, selectedTeam.length]);
+
+  const weeklyHours = useMemo(() => {
+    if (!form || !engineConfig) return null;
+    try {
+      const h = weeklyWorkHours(engineConfig);
+      if (typeof h === "number" && Number.isFinite(h)) return h;
+    } catch { /* conta de reserva abaixo */ }
+    try {
+      const minutes = shiftWorkMinutes(engineConfig.shift);
+      const daysPerWeek = form.model === "12x36" ? 3.5 : 5;
+      return (minutes / 60) * daysPerWeek;
+    } catch { return null; }
+  }, [form, engineConfig]);
+
+  const hoursCap = form ? numOrNull(form.weeklyHoursCap) ?? 42 : 42;
+  const overCap = weeklyHours !== null && weeklyHours > hoursCap + 0.001;
+
+  // --- Salvar jornada da empresa -------------------------------------------
+  const saveJourney = async () => {
+    if (savingJourney) return;
+    const weekly = numOrNull(journey.weeklyHours);
+    if (weekly === null || weekly <= 0 || !journey.shiftStart || !journey.shiftEnd) {
+      toast({ title: "Confira a jornada", description: "Informe as horas semanais e o turno padrão (início e fim).", variant: "destructive" });
+      return;
+    }
+    setSavingJourney(true);
+    try {
+      const { error } = await supabase.from("company_work_journey_settings").upsert({
+        company_id: companyId,
+        weekly_hours: weekly,
+        default_shift_start: journey.shiftStart,
+        default_shift_end: journey.shiftEnd,
+        default_break_start: journey.breakStart || null,
+        default_break_end: journey.breakEnd || null,
+        overtime_tolerance_minutes: intOrNull(journey.overtimeToleranceMinutes) ?? 0,
+      }, { onConflict: "company_id" });
+      if (error) throw error;
+      toast({ title: "Jornada salva", description: "Horas semanais, turno padrão e tolerância de hora extra atualizados." });
+    } catch (e: any) {
+      toast({ title: "Erro ao salvar a jornada", description: e.message, variant: "destructive" });
+    } finally { setSavingJourney(false); }
+  };
+
+  // --- Salvar configuração do setor -----------------------------------------
+  const saveSectorConfig = async () => {
+    if (!form || !selectedSector || savingConfig) return;
+    if (!form.shiftStart || !form.shiftEnd) {
+      toast({ title: "Confira o turno", description: "Informe o início e o fim do turno do setor.", variant: "destructive" });
+      return;
+    }
+    setSavingConfig(true);
+    try {
+      const { data, error } = await supabase.from("schedule_sector_configs").upsert({
+        company_id: companyId,
+        sector_id: selectedSector.id,
+        model: form.model,
+        rest_distribution: form.restDistribution,
+        phase_rotation_weeks: null,
+        shift_start: form.shiftStart,
+        shift_end: form.shiftEnd,
+        break_start: form.breakStart || null,
+        break_end: form.breakEnd || null,
+        break_mode: form.model === "12x36" ? form.breakMode : "concedido",
+        sunday_max_interval_weeks: Math.max(1, intOrNull(form.sundayMaxIntervalWeeks) ?? 3),
+        sunday_extra_off_auto: form.sundayExtraOffAuto,
+        weekly_rest_days_target: 2,
+        weekly_hours_cap: hoursCap,
+        weekly_hours: weeklyHours !== null ? Math.round(weeklyHours * 100) / 100 : 40,
+        active: form.active,
+      }, { onConflict: "company_id,sector_id" }).select("*").single();
+      if (error) throw error;
+
+      const limitRows = [0, 1, 2, 3, 4, 5, 6].map((dayOfWeek) => ({
+        config_id: data.id,
+        day_of_week: dayOfWeek,
+        max_off: intOrNull(form.limits[dayOfWeek]?.maxOff ?? ""),
+        min_on_duty: intOrNull(form.limits[dayOfWeek]?.minOnDuty ?? ""),
+      }));
+      const { error: limitError } = await supabase
+        .from("schedule_sector_day_limits")
+        .upsert(limitRows, { onConflict: "config_id,day_of_week" });
+      if (limitError) throw limitError;
+
+      toast({
+        title: "Setor salvo",
+        description: `${selectedSector.name}: ${form.model}${form.active ? " ativo" : " inativo"}. Limites por dia da semana gravados.`,
+      });
+      await load();
+      if (form.active) setGenSectorId(selectedSector.id);
+    } catch (e: any) {
+      toast({ title: "Erro ao salvar o setor", description: e.message, variant: "destructive" });
+    } finally { setSavingConfig(false); }
+  };
+
+  // --- Trava de sobreposição --------------------------------------------------
+  // Recusa período que se sobreponha a escala APROVADA do mesmo setor ou a
+  // escala legada aprovada (sem setor) contendo funcionários do setor —
+  // duas fontes de horário no mesmo período quebram ponto e reservas.
+  const findConflict = async (
+    sectorId: string, teamIds: string[], start: string, end: string,
+  ): Promise<string> => {
+    const { data, error } = await supabase.from("schedules")
+      .select("id,name,period_start,period_end,status,sector_id")
+      .eq("tenant_id", companyId)
+      .in("status", ["approved", "partially_approved"])
+      .lte("period_start", end).gte("period_end", start);
+    if (error) throw error;
+    for (const s of (data ?? []) as any[]) {
+      if (s.sector_id === sectorId) {
+        return `Já existe escala aprovada deste setor no período: "${s.name}" (${fmtDate(s.period_start)} a ${fmtDate(s.period_end)}). Revogue ou espere o período virar — nada foi gerado por cima dela.`;
+      }
+    }
+    // Índice único (setor + período exato): rascunho igual já existente
+    // precisa ser excluído/editado na lista antes de gerar outro.
+    const { data: samePeriod, error: sameError } = await supabase.from("schedules")
+      .select("id,name,status")
+      .eq("tenant_id", companyId).eq("sector_id", sectorId)
+      .eq("period_start", start).eq("period_end", end).limit(1);
+    if (sameError) throw sameError;
+    if (samePeriod?.length) {
+      return `Já existe uma escala deste setor para ${fmtDate(start)} a ${fmtDate(end)}: "${samePeriod[0].name}". Exclua ou edite ela na lista abaixo antes de gerar outra para o mesmo período.`;
+    }
+    const legacy = ((data ?? []) as any[]).filter((s) => !s.sector_id);
+    if (legacy.length && teamIds.length) {
+      const { data: legacyEntries, error: entriesError } = await supabase
+        .from("schedule_entries").select("schedule_id,employee_id")
+        .in("schedule_id", legacy.map((s) => s.id))
+        .in("employee_id", teamIds).limit(1);
+      if (entriesError) throw entriesError;
+      if (legacyEntries?.length) {
+        const s = legacy.find((l) => l.id === legacyEntries[0].schedule_id);
+        return `A escala antiga aprovada "${s?.name}" (${fmtDate(s?.period_start)} a ${fmtDate(s?.period_end)}) contém funcionários deste setor no período. Revogue ou espere o período virar — nada foi gerado por cima dela.`;
+      }
+    }
+    return "";
+  };
+
+  // --- Gerar prévia (não grava nada) ------------------------------------------
+  const generatePreview = async () => {
+    if (generating) return;
+    setConflict("");
+    const sector = sectors.find((s) => s.id === genSectorId) ?? null;
+    const saved = genSectorId ? savedConfigs[genSectorId] : null;
+    if (!sector || !saved?.active) {
+      toast({ title: "Setor sem escala ativa", description: "Configure o setor acima, deixe como ativo e salve antes de gerar.", variant: "destructive" });
+      return;
+    }
+    if (!periodStart || !periodEnd || periodEnd < periodStart) {
+      toast({ title: "Confira o período", description: "A data final precisa ser igual ou depois da inicial.", variant: "destructive" });
+      return;
+    }
+    if (datesBetween(periodStart, periodEnd).length > 92) {
+      toast({ title: "Período muito longo", description: "Gere no máximo 92 dias por vez (um trimestre).", variant: "destructive" });
+      return;
+    }
+    const team = teamBySector.get(sector.id) ?? [];
+    if (!team.length) {
+      toast({ title: "Setor sem equipe", description: "Nenhum funcionário fixo ativo neste setor. Aloque a equipe na Estrutura Organizacional.", variant: "destructive" });
+      return;
+    }
+    // A prévia usa a configuração salva do setor (a mesma que vai no snapshot).
+    const sectorForm: SectorForm = {
+      model: saved.model === "12x36" ? "12x36" : "5x2",
+      restDistribution: saved.rest_distribution === "separated" ? "separated" : "consecutive",
+      shiftStart: timeHHMM(saved.shift_start),
+      shiftEnd: timeHHMM(saved.shift_end),
+      breakStart: timeHHMM(saved.break_start),
+      breakEnd: timeHHMM(saved.break_end),
+      breakMode: saved.break_mode === "indenizado" ? "indenizado" : "concedido",
+      sundayMaxIntervalWeeks: saved.sunday_max_interval_weeks != null ? String(saved.sunday_max_interval_weeks) : "3",
+      sundayExtraOffAuto: saved.sunday_extra_off_auto !== false,
+      weeklyHoursCap: saved.weekly_hours_cap != null ? String(saved.weekly_hours_cap) : "42",
+      active: true,
+      limits: Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map((d) => {
+        const row = (savedLimits[saved.id] ?? []).find((r: any) => r.day_of_week === d);
+        return [d, {
+          maxOff: row?.max_off != null ? String(row.max_off) : "",
+          minOnDuty: row?.min_on_duty != null ? String(row.min_on_duty) : "",
+        }];
+      })),
+    };
+    const config = buildEngineConfig(sectorForm);
+    const teamIds = team.map((e) => e.id);
+
+    setGenerating(true);
+    try {
+      const conflictText = await findConflict(sector.id, teamIds, periodStart, periodEnd);
+      if (conflictText) {
+        setConflict(conflictText);
+        setPreview(null);
+        toast({ title: "Sobreposição com escala aprovada", description: conflictText, variant: "destructive" });
+        return;
+      }
+
+      // Atribuições vigentes (âncora/fase e exceções), ausências/férias do
+      // período, última escala do setor e último domingo de folga de cada um.
+      const [assignRes, absenceRes, prevRes, tailRes] = await Promise.all([
+        supabase.from("schedule_employee_assignments").select("*")
+          .eq("company_id", companyId).in("employee_id", teamIds)
+          .lte("valid_from", periodEnd)
+          .or(`valid_to.is.null,valid_to.gte.${periodStart}`)
+          .order("valid_from", { ascending: false }),
+        supabase.from("employee_absences")
+          .select("employee_id,absence_type,start_date,end_date")
+          .eq("company_id", companyId).in("employee_id", teamIds)
+          .lte("start_date", periodEnd).gte("end_date", periodStart),
+        supabase.from("schedules")
+          .select("id,name,period_start,period_end,status")
+          .eq("tenant_id", companyId).eq("sector_id", sector.id)
+          .lt("period_end", periodStart)
+          .order("period_end", { ascending: false }).limit(1),
+        supabase.from("schedule_entries")
+          .select("employee_id,entry_date,entry_type")
+          .in("employee_id", teamIds)
+          .in("entry_type", ["F", "DO"])
+          .gte("entry_date", addDaysISO(periodStart, -84))
+          .lt("entry_date", periodStart)
+          .order("entry_date", { ascending: false }),
+      ]);
+      if (assignRes.error) throw assignRes.error;
+      if (absenceRes.error) throw absenceRes.error;
+
+      const assignmentByEmployee = new Map<string, any>();
+      for (const row of (assignRes.data ?? []) as any[]) {
+        if (!assignmentByEmployee.has(row.employee_id)) assignmentByEmployee.set(row.employee_id, row);
+      }
+      const absencesByEmployee = new Map<string, Array<{ start: string; end: string; type: "A" | "FE" }>>();
+      for (const row of (absenceRes.data ?? []) as any[]) {
+        const list = absencesByEmployee.get(row.employee_id) ?? [];
+        list.push({
+          start: String(row.start_date).slice(0, 10),
+          end: String(row.end_date).slice(0, 10),
+          type: row.absence_type === "vacation" ? "FE" : "A",
+        });
+        absencesByEmployee.set(row.employee_id, list);
+      }
+      const lastSundayOff = new Map<string, string>();
+      for (const row of (tailRes.data ?? []) as any[]) {
+        const date = String(row.entry_date).slice(0, 10);
+        if (weekdayOf(date) === 0 && !lastSundayOff.has(row.employee_id)) {
+          lastSundayOff.set(row.employee_id, date);
+        }
+      }
+
+      const employeesInput = team.map((e) => {
+        const a = assignmentByEmployee.get(e.id);
+        return {
+          id: e.id,
+          name: e.name,
+          anchorDate: a?.anchor_date ? String(a.anchor_date).slice(0, 10) : null,
+          modelOverride: a?.model && a.model !== sectorForm.model ? a.model : null,
+          restDistributionOverride: a?.rest_distribution && a.rest_distribution !== sectorForm.restDistribution
+            ? a.rest_distribution : null,
+          shiftOverride: a?.shift_start ? {
+            start: timeHHMM(a.shift_start),
+            end: timeHHMM(a.shift_end),
+            breakStart: timeHHMM(a.break_start) || null,
+            breakEnd: timeHHMM(a.break_end) || null,
+            breakMode: a.break_mode === "indenizado" ? "indenizado" : "concedido",
+          } : null,
+          admissionDate: e.admission_date ? String(e.admission_date).slice(0, 10) : null,
+          terminationDate: e.termination_effective_date
+            ? String(e.termination_effective_date).slice(0, 10) : null,
+          absences: absencesByEmployee.get(e.id) ?? [],
+          lastSundayOffDate: lastSundayOff.get(e.id) ?? null,
+        };
+      });
+
+      const result = generateSectorSchedule({
+        config,
+        employees: employeesInput as any,
+        periodStart,
+        periodEnd,
+        mode: genMode,
+        lockedEntries: [],
+      } as any);
+
+      // Comparação com a escala anterior do setor, quando houver.
+      const prev = ((prevRes.data ?? []) as any[])[0] ?? null;
+      let comparison: Preview["comparison"] = null;
+      let leftNames: string[] = [];
+      if (prev) {
+        const { data: prevEntries } = await supabase.from("schedule_entries")
+          .select("employee_id,entry_date,entry_type").eq("schedule_id", prev.id);
+        const countOff = (rows: Array<{ employee_id?: string; employeeId?: string; entry_date?: string; date?: string; entry_type?: string; entryType?: string }>, id: string) => {
+          let off = 0; let sundays = 0;
+          for (const r of rows) {
+            const rid = r.employee_id ?? r.employeeId;
+            const type = r.entry_type ?? r.entryType;
+            const date = String(r.entry_date ?? r.date ?? "").slice(0, 10);
+            if (rid !== id) continue;
+            if (type === "F" || type === "DO") { off++; if (weekdayOf(date) === 0) sundays++; }
+          }
+          return { off, sundays };
+        };
+        const prevIds = new Set(((prevEntries ?? []) as any[]).map((r) => r.employee_id));
+        comparison = team.map((e) => {
+          const before = countOff((prevEntries ?? []) as any[], e.id);
+          const after = countOff(result.entries as any[], e.id);
+          return {
+            employeeId: e.id, name: e.name,
+            prevOff: prevIds.has(e.id) ? before.off : null, newOff: after.off,
+            prevSundays: prevIds.has(e.id) ? before.sundays : null, newSundays: after.sundays,
+            entered: !prevIds.has(e.id),
+          };
+        });
+        const teamIdSet = new Set(teamIds);
+        const leftIds = [...prevIds].filter((id) => !teamIdSet.has(id));
+        if (leftIds.length) {
+          const { data: leftRows } = await supabase.from("employees")
+            .select("id,name").in("id", leftIds);
+          leftNames = ((leftRows ?? []) as any[]).map((r) => r.name);
+        }
+      }
+
+      setPreview({
+        sectorId: sector.id,
+        sectorName: sector.name,
+        model: sectorForm.model,
+        periodStart, periodEnd,
+        mode: genMode,
+        entries: result.entries,
+        report: result.report,
+        assignments: result.assignments,
+        config,
+        team,
+        sourceSchedule: prev
+          ? { id: prev.id, name: prev.name, period_start: prev.period_start, period_end: prev.period_end }
+          : null,
+        comparison,
+        leftNames,
+      });
+      toast({
+        title: "Prévia gerada (nada gravado ainda)",
+        description: genMode === "repeat_previous"
+          ? prev
+            ? `Repetindo o ciclo de "${prev.name}": mesmas fases, ausências do novo período reaplicadas. Confira e confirme.`
+            : "Sem escala anterior deste setor: a prévia usa as âncoras atuais de cada funcionário. Confira e confirme."
+          : "Confira a matriz e o relatório. Só grava quando você confirmar.",
+      });
+    } catch (e: any) {
+      toast({ title: "Erro ao gerar a prévia", description: e.message, variant: "destructive" });
+    } finally { setGenerating(false); }
+  };
+
+  // --- Confirmar: grava rascunho + entries + atribuições ----------------------
+  const confirmPreview = async () => {
+    if (!preview || confirming) return;
+    setConfirming(true);
+    let scheduleId: string | null = null;
+    try {
+      // Reconfere a sobreposição na hora de gravar (alguém pode ter aprovado
+      // outra escala enquanto a prévia estava aberta).
+      const conflictText = await findConflict(
+        preview.sectorId, preview.team.map((e) => e.id), preview.periodStart, preview.periodEnd,
+      );
+      if (conflictText) {
+        setConflict(conflictText);
+        toast({ title: "Sobreposição com escala aprovada", description: conflictText, variant: "destructive" });
+        return;
+      }
+
+      const { data: { user } } = await supabase.auth.getUser();
+      const { data: schedule, error: scheduleError } = await supabase.from("schedules").insert({
+        tenant_id: companyId,
+        name: `${preview.sectorName} — ${preview.model} — ${fmtDate(preview.periodStart)} a ${fmtDate(preview.periodEnd)}`,
+        period_start: preview.periodStart,
+        period_end: preview.periodEnd,
+        status: "draft",
+        template_id: null,
+        created_by: user?.id ?? null,
+        sector_id: preview.sectorId,
+        model: preview.model,
+        generation_mode: preview.mode,
+        source_schedule_id: preview.sourceSchedule?.id ?? null,
+        config_snapshot: preview.config,
+        generation_report: preview.report,
+      }).select("id").single();
+      if (scheduleError) throw scheduleError;
+      scheduleId = schedule.id;
+
+      const entryRows = preview.entries.map((entry: any) => ({
+        schedule_id: scheduleId,
+        employee_id: entry.employeeId,
+        entry_date: String(entry.date).slice(0, 10),
+        entry_type: entry.entryType,
+        start_time: entry.startTime || null,
+        end_time: entry.endTime || null,
+        break_start: entry.breakStart || null,
+        break_end: entry.breakEnd || null,
+        decision_status: "pending",
+        sector_id: preview.sectorId,
+        model: entry.model ?? preview.model,
+        end_day_offset: entry.endDayOffset ?? 0,
+        rest_kind: entry.restKind ?? null,
+        origin: entry.origin ?? "generated",
+        locked: entry.locked === true,
+      }));
+      for (let i = 0; i < entryRows.length; i += 500) {
+        const { error } = await supabase.from("schedule_entries")
+          .insert(entryRows.slice(i, i + 500));
+        if (error) throw error;
+      }
+
+      // Atribuições: guarda a âncora/fase de cada um para o próximo período.
+      // Quem o motor não listar e ainda não tiver atribuição vigente ganha
+      // uma inferida da própria prévia (1ª folga no 5x2, 1º plantão no 12x36).
+      const fromEngine = asArray(preview.assignments)
+        .filter((a) => a && typeof a === "object")
+        .map((a: any) => ({
+          employeeId: a.employeeId ?? a.employee_id,
+          anchorDate: a.anchorDate ?? a.anchor_date,
+          model: a.model ?? null,
+          restDistribution: a.restDistribution ?? a.rest_distribution ?? null,
+          shift: a.shift ?? (a.shift_start ? {
+            start: timeHHMM(a.shift_start), end: timeHHMM(a.shift_end),
+            breakStart: timeHHMM(a.break_start) || null,
+            breakEnd: timeHHMM(a.break_end) || null,
+            breakMode: a.break_mode ?? null,
+          } : null),
+        }))
+        .filter((a) => a.employeeId && a.anchorDate);
+      const covered = new Set(fromEngine.map((a) => a.employeeId));
+
+      const { data: currentRows, error: currentError } = await supabase
+        .from("schedule_employee_assignments").select("*")
+        .eq("company_id", companyId)
+        .in("employee_id", preview.team.map((e) => e.id))
+        .lte("valid_from", preview.periodEnd)
+        .or(`valid_to.is.null,valid_to.gte.${preview.periodStart}`)
+        .order("valid_from", { ascending: false });
+      if (currentError) throw currentError;
+      const currentByEmployee = new Map<string, any>();
+      for (const row of (currentRows ?? []) as any[]) {
+        if (!currentByEmployee.has(row.employee_id)) currentByEmployee.set(row.employee_id, row);
+      }
+
+      const inferred = preview.team
+        .filter((e) => !covered.has(e.id) && !currentByEmployee.has(e.id))
+        .map((e) => {
+          const mine = preview.entries
+            .filter((entry: any) => entry.employeeId === e.id)
+            .sort((a: any, b: any) => String(a.date).localeCompare(String(b.date)));
+          const anchor = preview.model === "12x36"
+            ? mine.find((entry: any) => entry.entryType === "T")
+            : mine.find((entry: any) => entry.entryType === "F" || entry.entryType === "DO");
+          return anchor
+            ? { employeeId: e.id, anchorDate: String(anchor.date).slice(0, 10), model: null, restDistribution: null, shift: null }
+            : null;
+        })
+        .filter(Boolean) as typeof fromEngine;
+
+      for (const a of [...fromEngine, ...inferred]) {
+        const model = a.model ?? preview.model;
+        const current = currentByEmployee.get(a.employeeId);
+        const sameAsCurrent = current
+          && current.sector_id === preview.sectorId
+          && current.model === model
+          && String(current.anchor_date).slice(0, 10) === String(a.anchorDate).slice(0, 10)
+          && !current.valid_to;
+        if (sameAsCurrent) continue;
+        if (current) {
+          if (String(current.valid_from).slice(0, 10) >= preview.periodStart) {
+            // Atribuição que começa neste período: atualiza a própria linha.
+            const { error } = await supabase.from("schedule_employee_assignments").update({
+              sector_id: preview.sectorId, model,
+              rest_distribution: a.restDistribution,
+              shift_start: a.shift?.start || null, shift_end: a.shift?.end || null,
+              break_start: a.shift?.breakStart || null, break_end: a.shift?.breakEnd || null,
+              break_mode: a.shift?.breakMode || null,
+              anchor_date: a.anchorDate,
+              source: preview.mode === "repeat_previous" ? "repeat" : "generated",
+            }).eq("id", current.id);
+            if (error) throw error;
+            continue;
+          }
+          const { error } = await supabase.from("schedule_employee_assignments")
+            .update({ valid_to: addDaysISO(preview.periodStart, -1) }).eq("id", current.id);
+          if (error) throw error;
+        }
+        const { error } = await supabase.from("schedule_employee_assignments").insert({
+          company_id: companyId,
+          employee_id: a.employeeId,
+          sector_id: preview.sectorId,
+          model,
+          rest_distribution: a.restDistribution,
+          shift_start: a.shift?.start || null,
+          shift_end: a.shift?.end || null,
+          break_start: a.shift?.breakStart || null,
+          break_end: a.shift?.breakEnd || null,
+          break_mode: a.shift?.breakMode || null,
+          anchor_date: a.anchorDate,
+          valid_from: preview.periodStart,
+          valid_to: null,
+          source: preview.mode === "repeat_previous" ? "repeat" : "generated",
+          notes: null,
+        });
+        if (error) throw error;
+      }
+
+      toast({
+        title: "Escala salva como rascunho",
+        description: `"${preview.sectorName}" ${fmtDate(preview.periodStart)} a ${fmtDate(preview.periodEnd)} está na lista abaixo. Envie para aprovação quando conferir.`,
+      });
+      setPreview(null);
+      onScheduleCreated?.();
+    } catch (e: any) {
+      // Não deixa rascunho pela metade: se as entries/atribuições falharem,
+      // apaga a escala recém-criada (ela ainda não vale para ninguém).
+      if (scheduleId) {
+        await supabase.from("schedule_entries").delete().eq("schedule_id", scheduleId);
+        await supabase.from("schedules").delete().eq("id", scheduleId);
+      }
+      toast({ title: "Erro ao gravar a escala", description: e.message, variant: "destructive" });
+    } finally { setConfirming(false); }
+  };
+
+  // --- Prévia: matriz + relatório ---------------------------------------------
+  const renderPreview = () => {
+    if (!preview) return null;
+    const dates = datesBetween(preview.periodStart, preview.periodEnd);
+    const nameById = new Map(preview.team.map((e) => [e.id, e.name]));
+    const cell = new Map<string, any>();
+    for (const entry of preview.entries as any[]) {
+      cell.set(`${entry.employeeId}|${String(entry.date).slice(0, 10)}`, entry);
+    }
+    const offCountByDate = new Map<string, number>();
+    const absentByDate = new Map<string, number>();
+    for (const entry of preview.entries as any[]) {
+      const date = String(entry.date).slice(0, 10);
+      if (entry.entryType === "F" || entry.entryType === "DO") {
+        offCountByDate.set(date, (offCountByDate.get(date) ?? 0) + 1);
+      }
+      if (entry.entryType === "A" || entry.entryType === "FE") {
+        absentByDate.set(date, (absentByDate.get(date) ?? 0) + 1);
+      }
+    }
+    const limitByWeekday = new Map<number, number | null>(
+      ((preview.config as any).limits ?? []).map((l: any) => [l.dayOfWeek, l.maxOff]),
+    );
+    const report = (preview.report ?? {}) as unknown as Record<string, unknown>;
+    const violations = asArray(report.violations);
+    const overflows = asArray(report.limitOverflows);
+    const phaseChanges = asArray(report.phaseChanges);
+    const extraSundayOffs = asArray(report.extraSundayOffs);
+    const sundayRows = asArray(report.sundayOffByEmployee)
+      .map((item) => describeItem(item, nameById)).filter(Boolean);
+    const offByWeekday = asArray(report.offByWeekday)
+      .map((item) => describeItem(item, nameById)).filter(Boolean);
+    const coverage = asArray(report.coverage)
+      .map((item) => describeItem(item, nameById)).filter(Boolean);
+
+    const reportSection = (
+      title: string, items: unknown[], emptyText: string, tone: "bad" | "warn" | "info",
+    ) => (
+      <div className="space-y-1">
+        <p className="text-sm font-medium flex items-center gap-1.5">
+          {items.length === 0
+            ? <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+            : tone === "bad"
+              ? <XCircle className="w-4 h-4 text-destructive" />
+              : <AlertTriangle className="w-4 h-4 text-amber-600" />}
+          {title}{items.length > 0 ? ` (${items.length})` : ""}
+        </p>
+        {items.length === 0
+          ? <p className="text-xs text-muted-foreground pl-6">{emptyText}</p>
+          : (
+            <ul className="text-xs text-muted-foreground pl-6 list-disc space-y-0.5 max-h-40 overflow-y-auto">
+              {items.slice(0, 60).map((item, i) => (
+                <li key={i}>{describeItem(item, nameById)}</li>
+              ))}
+              {items.length > 60 && <li>… e mais {items.length - 60}.</li>}
+            </ul>
+          )}
+      </div>
+    );
+
+    return (
+      <div className="border border-primary/40 rounded-md p-3 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <p className="font-medium text-sm">
+              Prévia — {preview.sectorName} · {preview.model} · {fmtDate(preview.periodStart)} a {fmtDate(preview.periodEnd)}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {preview.mode === "repeat_previous" ? "Repetindo o ciclo anterior" : "Geração nova"}
+              {preview.sourceSchedule ? ` · comparando com "${preview.sourceSchedule.name}"` : ""}
+              {" "}· nada gravado ainda. A escala vigente continua valendo até esta ser aprovada.
+            </p>
+          </div>
+          <Badge variant="outline">Prévia</Badge>
+        </div>
+
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+          {(["T", "F", "DO", "A", "FE"] as EntryType[]).map((t) => (
+            <span key={t} className="flex items-center gap-1">
+              <span className={`inline-flex items-center justify-center w-7 h-5 rounded border text-[11px] font-medium ${ENTRY_TYPE_COLOR[t]}`}>{t}</span>
+              {({ T: "Trabalho", F: "Folga", DO: "Folga extra", A: "Ausência", FE: "Férias" } as Record<string, string>)[t]}
+            </span>
+          ))}
+        </div>
+
+        <div className="overflow-x-auto border border-border rounded-md">
+          <table className="text-xs border-collapse min-w-full">
+            <thead>
+              <tr>
+                <th className="sticky left-0 bg-background text-left font-medium p-2 border-b border-r border-border min-w-[140px] z-10">
+                  Funcionário
+                </th>
+                {dates.map((date) => {
+                  const dow = weekdayOf(date);
+                  const off = offCountByDate.get(date) ?? 0;
+                  const absent = absentByDate.get(date) ?? 0;
+                  const limit = limitByWeekday.get(dow);
+                  const over = limit != null && off > limit;
+                  return (
+                    <th key={date}
+                      className={`p-1 border-b border-border text-center font-normal min-w-[34px] ${dow === 0 ? "bg-muted/60" : ""}`}>
+                      <div className="font-medium">{date.slice(8, 10)}/{date.slice(5, 7)}</div>
+                      <div className="text-muted-foreground">{WEEKDAY_SHORT[dow]}</div>
+                      <div className={over ? "text-destructive font-semibold" : "text-muted-foreground"}
+                        title={limit != null ? `${off} folgas / limite ${limit}` : `${off} folgas`}>
+                        {off}{limit != null ? `/${limit}` : ""} folgas
+                      </div>
+                      {absent > 0 && <div className="text-amber-600">+{absent} aus.</div>}
+                    </th>
+                  );
+                })}
+              </tr>
+            </thead>
+            <tbody>
+              {preview.team.map((e) => (
+                <tr key={e.id}>
+                  <td className="sticky left-0 bg-background p-2 border-b border-r border-border font-medium whitespace-nowrap z-10">
+                    {e.name}
+                  </td>
+                  {dates.map((date) => {
+                    const entry = cell.get(`${e.id}|${date}`);
+                    const type = (entry?.entryType ?? "—") as EntryType;
+                    return (
+                      <td key={date} className={`p-0.5 border-b border-border text-center ${weekdayOf(date) === 0 ? "bg-muted/40" : ""}`}>
+                        {entry ? (
+                          <span
+                            className={`inline-flex items-center justify-center w-8 h-6 rounded border text-[11px] font-medium ${ENTRY_TYPE_COLOR[type] ?? ""}`}
+                            title={entry.startTime ? `${timeHHMM(entry.startTime)}–${timeHHMM(entry.endTime)}${entry.endDayOffset ? " (vira o dia)" : ""}` : type}
+                          >
+                            {type}
+                          </span>
+                        ) : <span className="text-muted-foreground">—</span>}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="grid md:grid-cols-2 gap-4">
+          {reportSection("Violações de regra", violations,
+            "Nenhuma: domingo, dias seguidos e interjornada dentro da regra.", "bad")}
+          {reportSection("Estouros do limite de folgas", overflows,
+            "Nenhum dia passou do limite configurado.", "warn")}
+          {reportSection("Mudanças de fase", phaseChanges,
+            "Ninguém trocou de fase em relação à âncora atual.", "info")}
+          {reportSection("Folgas extras de domingo inseridas", extraSundayOffs,
+            "Nenhuma folga extra precisou ser inserida.", "info")}
+        </div>
+
+        {sundayRows.length > 0 && (
+          <div className="space-y-1">
+            <p className="text-sm font-medium">Domingos de folga por funcionário</p>
+            <p className="text-xs text-muted-foreground">{sundayRows.join(" · ")}</p>
+          </div>
+        )}
+        {(offByWeekday.length > 0 || coverage.length > 0) && (
+          <div className="grid md:grid-cols-2 gap-4">
+            {offByWeekday.length > 0 && (
+              <div className="space-y-1">
+                <p className="text-sm font-medium">Folgas por dia da semana</p>
+                <p className="text-xs text-muted-foreground">{offByWeekday.join(" · ")}</p>
+              </div>
+            )}
+            {coverage.length > 0 && (
+              <div className="space-y-1">
+                <p className="text-sm font-medium">Cobertura (gente trabalhando)</p>
+                <p className="text-xs text-muted-foreground">{coverage.join(" · ")}</p>
+              </div>
+            )}
+          </div>
+        )}
+
+        {preview.comparison && (
+          <div className="space-y-2">
+            <p className="text-sm font-medium">
+              Comparação com a anterior{preview.sourceSchedule ? ` ("${preview.sourceSchedule.name}")` : ""}
+            </p>
+            <div className="overflow-x-auto border border-border rounded-md">
+              <table className="text-xs w-full">
+                <thead>
+                  <tr className="border-b border-border text-left">
+                    <th className="p-2 font-medium">Funcionário</th>
+                    <th className="p-2 font-medium">Folgas antes → agora</th>
+                    <th className="p-2 font-medium">Domingos de folga antes → agora</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {preview.comparison.map((row) => (
+                    <tr key={row.employeeId} className="border-b border-border last:border-0">
+                      <td className="p-2 font-medium">
+                        {row.name}
+                        {row.entered && <Badge variant="outline" className="ml-2">entrou</Badge>}
+                      </td>
+                      <td className="p-2">{row.prevOff ?? "—"} → {row.newOff}</td>
+                      <td className="p-2">{row.prevSundays ?? "—"} → {row.newSundays}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {preview.leftNames.length > 0 && (
+              <p className="text-xs text-muted-foreground">
+                Saiu do setor desde a escala anterior: {preview.leftNames.join(", ")}.
+              </p>
+            )}
+          </div>
+        )}
+
+        <div className="flex flex-wrap gap-2 justify-end">
+          <Button variant="ghost" onClick={() => setPreview(null)} disabled={confirming}>
+            Descartar prévia
+          </Button>
+          <Button onClick={confirmPreview} disabled={confirming || !canManage}>
+            {confirming
+              ? <><Loader2 className="w-4 h-4 mr-1 animate-spin" /> Salvando...</>
+              : "Confirmar e salvar como rascunho"}
+          </Button>
+        </div>
+        {!canManage && (
+          <p className="text-xs text-muted-foreground text-right">
+            Você pode ver a prévia, mas só gestor/supervisor grava a escala.
+          </p>
+        )}
+      </div>
+    );
+  };
+
+  // --- Tela ---------------------------------------------------------------------
+  if (loading) {
+    return (
+      <Card>
+        <CardContent className="py-10 flex items-center justify-center gap-2 text-muted-foreground">
+          <Loader2 className="w-5 h-5 animate-spin" /> Carregando setores e equipe...
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {!dbReady && (
+        <div className="flex gap-2 border border-amber-500/40 bg-amber-500/10 rounded-md p-3 text-sm">
+          <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
+          <p>
+            As tabelas da nova escala ainda não estão no banco (migration 2292).
+            Você consegue ver setores e equipe, mas salvar a jornada/configuração
+            e gerar escala só funciona depois de aplicar a migration.
+          </p>
+        </div>
+      )}
+
+      {/* 1. Jornada da empresa */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2">
+            <Clock className="w-4 h-4" /> Jornada da empresa
+          </CardTitle>
+          <CardDescription>
+            Horas semanais e turno padrão de quem é fixo. O horário de
+            funcionamento da aba Estabelecimento é o atendimento ao público e
+            <strong> não define a jornada de ninguém</strong> — o vigia, por
+            exemplo, trabalha fora dele e segue o turno da escala dele.
+            Hora extra é o que passar do turno fixo da pessoa (antes ou
+            depois), respeitada a tolerância abaixo.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+            <div className="space-y-1">
+              <Label>Horas semanais</Label>
+              <Input type="number" min="1" step="0.5" inputMode="decimal"
+                value={journey.weeklyHours}
+                onChange={(e) => setJourney({ ...journey, weeklyHours: e.target.value })} />
+            </div>
+            <div className="space-y-1">
+              <Label>Turno padrão — início</Label>
+              <Input type="time" value={journey.shiftStart}
+                onChange={(e) => setJourney({ ...journey, shiftStart: e.target.value })} />
+            </div>
+            <div className="space-y-1">
+              <Label>Turno padrão — fim</Label>
+              <Input type="time" value={journey.shiftEnd}
+                onChange={(e) => setJourney({ ...journey, shiftEnd: e.target.value })} />
+            </div>
+            <div className="space-y-1">
+              <Label>Intervalo — início</Label>
+              <Input type="time" value={journey.breakStart}
+                onChange={(e) => setJourney({ ...journey, breakStart: e.target.value })} />
+            </div>
+            <div className="space-y-1">
+              <Label>Intervalo — fim</Label>
+              <Input type="time" value={journey.breakEnd}
+                onChange={(e) => setJourney({ ...journey, breakEnd: e.target.value })} />
+            </div>
+            <div className="space-y-1">
+              <Label>Tolerância hora extra (min)</Label>
+              <Input type="number" min="0" step="1" inputMode="numeric"
+                value={journey.overtimeToleranceMinutes}
+                onChange={(e) => setJourney({ ...journey, overtimeToleranceMinutes: e.target.value })} />
+            </div>
+          </div>
+          <div className="flex justify-end">
+            <Button onClick={saveJourney} disabled={savingJourney || !canManage || !dbReady}>
+              {savingJourney
+                ? <><Loader2 className="w-4 h-4 mr-1 animate-spin" /> Salvando...</>
+                : <><Save className="w-4 h-4 mr-1" /> Salvar jornada</>}
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Pendências */}
+      {(withoutSector.length > 0 || sectorsWithoutConfig.length > 0 || sectors.length === 0) && (
+        <div className="flex gap-2 border border-amber-500/40 bg-amber-500/10 rounded-md p-3 text-sm">
+          <Users className="w-5 h-5 text-amber-600 shrink-0" />
+          <div className="space-y-1">
+            {sectors.length === 0 && (
+              <p>Nenhum setor cadastrado ainda. Crie os setores na Estrutura Organizacional para configurar a escala por setor.</p>
+            )}
+            {withoutSector.length > 0 && (
+              <p>
+                <strong>{withoutSector.length} funcionário(s) fixo(s) sem setor</strong> — fora de
+                qualquer geração até serem alocados numa categoria da Estrutura
+                Organizacional: {withoutSector.map((e) => e.name).join(", ")}.
+              </p>
+            )}
+            {sectorsWithoutConfig.length > 0 && (
+              <p>
+                Setor(es) sem configuração de escala:{" "}
+                {sectorsWithoutConfig.map((s) => s.name).join(", ")}.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 2. Configuração por setor */}
+      {sectors.length > 0 && form && selectedSector && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2">
+              <CalendarRange className="w-4 h-4" /> Escala por setor — 5x2 e 12x36
+            </CardTitle>
+            <CardDescription>
+              Um formato por setor, com limite de quantos podem folgar em cada
+              dia da semana. A conta de viabilidade é ao vivo, com o tamanho
+              atual da equipe.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-5">
+            <div className="flex flex-wrap gap-2">
+              {sectors.map((s) => {
+                const cfg = savedConfigs[s.id];
+                const size = teamBySector.get(s.id)?.length ?? 0;
+                return (
+                  <Button key={s.id} size="sm"
+                    variant={s.id === selectedSectorId ? "default" : "outline"}
+                    onClick={() => setSelectedSectorId(s.id)}>
+                    {s.name} · {size} pessoa(s)
+                    {cfg ? ` · ${cfg.model}${cfg.active ? "" : " (inativo)"}` : " · sem configuração"}
+                  </Button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div className="space-y-1">
+                <Label>Modelo</Label>
+                <Select value={form.model}
+                  onValueChange={(v) => {
+                    const model = v as ScheduleModel;
+                    setForm({
+                      ...form, model,
+                      shiftStart: model === "12x36" ? "07:00" : form.shiftStart,
+                      shiftEnd: model === "12x36" ? "19:00" : form.shiftEnd,
+                      limits: defaultLimits(model, selectedTeam.length,
+                        Math.max(1, intOrNull(form.sundayMaxIntervalWeeks) ?? 3)),
+                    });
+                  }}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="5x2">5x2 (5 trabalha, 2 folga)</SelectItem>
+                    <SelectItem value="12x36">12x36 (plantão 12h, folga 36h)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              {form.model === "5x2" ? (
+                <div className="space-y-1">
+                  <Label>Os 2 dias de folga</Label>
+                  <Select value={form.restDistribution}
+                    onValueChange={(v) => setForm({ ...form, restDistribution: v as RestDistribution })}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="consecutive">Seguidos (ex.: sáb+dom)</SelectItem>
+                      <SelectItem value="separated">Separados (ex.: qua+dom)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  <Label>Intervalo do plantão</Label>
+                  <Select value={form.breakMode}
+                    onValueChange={(v) => setForm({ ...form, breakMode: v as BreakMode })}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="concedido">Concedido (bate o intervalo)</SelectItem>
+                      <SelectItem value="indenizado">Indenizado (12h pagas, sem intervalo)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+              <div className="space-y-1">
+                <Label>Turno — início</Label>
+                <Input type="time" value={form.shiftStart}
+                  onChange={(e) => setForm({ ...form, shiftStart: e.target.value })} />
+              </div>
+              <div className="space-y-1">
+                <Label>Turno — fim</Label>
+                <Input type="time" value={form.shiftEnd}
+                  onChange={(e) => setForm({ ...form, shiftEnd: e.target.value })} />
+              </div>
+              <div className="space-y-1">
+                <Label>Intervalo — início</Label>
+                <Input type="time" value={form.breakStart}
+                  onChange={(e) => setForm({ ...form, breakStart: e.target.value })} />
+              </div>
+              <div className="space-y-1">
+                <Label>Intervalo — fim</Label>
+                <Input type="time" value={form.breakEnd}
+                  onChange={(e) => setForm({ ...form, breakEnd: e.target.value })} />
+              </div>
+              <div className="space-y-1">
+                <Label>Domingo de folga a cada (semanas)</Label>
+                <Input type="number" min="1" step="1" inputMode="numeric"
+                  value={form.sundayMaxIntervalWeeks}
+                  onChange={(e) => setForm({ ...form, sundayMaxIntervalWeeks: e.target.value })} />
+                <p className="text-[11px] text-muted-foreground">3 = comércio; 7 = regra geral.</p>
+              </div>
+              <div className="space-y-1">
+                <Label>Teto de horas semanais</Label>
+                <Input type="number" min="1" step="0.5" inputMode="decimal"
+                  value={form.weeklyHoursCap}
+                  onChange={(e) => setForm({ ...form, weeklyHoursCap: e.target.value })} />
+                <p className="text-[11px] text-muted-foreground">42h agora; 40h a partir de dez/2027.</p>
+              </div>
+            </div>
+
+            <div className={`flex gap-2 rounded-md p-3 text-sm border ${overCap
+              ? "border-destructive/50 bg-destructive/10"
+              : "border-border bg-muted/40"}`}>
+              {overCap
+                ? <AlertTriangle className="w-5 h-5 text-destructive shrink-0" />
+                : <Info className="w-5 h-5 text-muted-foreground shrink-0" />}
+              <p>
+                {weeklyHours !== null ? (
+                  <>
+                    Conta do turno: <strong>{fmtHours(weeklyHours)} por semana</strong>
+                    {form.model === "5x2" ? " (5 dias × turno com intervalo descontado)" : " (média de 3,5 plantões por semana)"}.
+                    {overCap
+                      ? <> Isso <strong>passa do teto de {fmtHours(hoursCap)}</strong>. Dá para salvar — turno é decisão da empresa com o contador/convenção — mas fica o aviso registrado.</>
+                      : <> Dentro do teto de {fmtHours(hoursCap)}.</>}
+                  </>
+                ) : "Preencha o turno para ver a conta de horas semanais."}
+                {form.model === "5x2" && form.restDistribution === "separated" && (
+                  <> Folgas separadas: se um dos dias for o domingo para todos, o setor fica <strong>sem cobertura no domingo</strong> — confira o limite de domingo abaixo.</>
+                )}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap gap-x-8 gap-y-3">
+              <label className="flex items-center gap-2 text-sm cursor-pointer">
+                <Switch checked={form.sundayExtraOffAuto}
+                  onCheckedChange={(v) => setForm({ ...form, sundayExtraOffAuto: v })} />
+                Rodízio automático para cumprir o domingo de folga
+              </label>
+              <label className="flex items-center gap-2 text-sm cursor-pointer">
+                <Switch checked={form.active}
+                  onCheckedChange={(v) => setForm({ ...form, active: v })} />
+                Setor ativo na nova escala
+              </label>
+            </div>
+            {!form.sundayExtraOffAuto && form.model === "5x2" && (
+              <p className="text-xs text-amber-600 flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4" />
+                Com o rodízio desligado, quem está numa fase sem domingo nunca folga
+                no domingo: a prévia mostra a violação e a aprovação fica travada
+                até resolver ou justificar.
+              </p>
+            )}
+
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <p className="text-sm font-medium">
+                  Limite de folgas por dia da semana — equipe atual: {selectedTeam.length} pessoa(s)
+                </p>
+                <Button size="sm" variant="outline"
+                  onClick={() => setForm({
+                    ...form,
+                    limits: defaultLimits(form.model, selectedTeam.length,
+                      Math.max(1, intOrNull(form.sundayMaxIntervalWeeks) ?? 3)),
+                  })}>
+                  <RefreshCw className="w-3.5 h-3.5 mr-1" /> Sugerir limites pela conta
+                </Button>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {form.model === "5x2"
+                  ? "Cada pessoa folga 2 de cada 7 dias, então a média é 2×equipe÷7 folgas por dia. Limite abaixo da média não fecha nunca — o semáforo mostra. Vazio = sem limite."
+                  : "No 12x36 metade da equipe folga a cada dia, então o limite precisa ser da ordem de metade da equipe. Vazio = sem limite."}
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+                {WEEK_ORDER.map((dow) => {
+                  const v = viability?.days[dow];
+                  const dot = !v || v.status === "none" ? "bg-muted-foreground/40"
+                    : v.status === "ok" ? "bg-emerald-500"
+                    : v.status === "tight" ? "bg-amber-500" : "bg-destructive";
+                  return (
+                    <div key={dow} className="border border-border rounded-md p-2 space-y-1.5">
+                      <p className="text-xs font-medium flex items-center gap-1.5">
+                        <span className={`w-2.5 h-2.5 rounded-full ${dot}`} />
+                        {WEEKDAY_LABEL[dow]}
+                      </p>
+                      <div className="space-y-0.5">
+                        <Label className="text-[11px] text-muted-foreground">Máx. de folgas</Label>
+                        <Input type="number" min="0" step="1" inputMode="numeric"
+                          placeholder="sem limite"
+                          value={form.limits[dow]?.maxOff ?? ""}
+                          onChange={(e) => setForm({
+                            ...form,
+                            limits: { ...form.limits, [dow]: { ...form.limits[dow], maxOff: e.target.value } },
+                          })} />
+                      </div>
+                      <div className="space-y-0.5">
+                        <Label className="text-[11px] text-muted-foreground">Mín. trabalhando (opcional)</Label>
+                        <Input type="number" min="0" step="1" inputMode="numeric"
+                          placeholder="—"
+                          value={form.limits[dow]?.minOnDuty ?? ""}
+                          onChange={(e) => setForm({
+                            ...form,
+                            limits: { ...form.limits, [dow]: { ...form.limits[dow], minOnDuty: e.target.value } },
+                          })} />
+                      </div>
+                      {v && selectedTeam.length > 0 && (
+                        <p className="text-[11px] leading-snug text-muted-foreground">
+                          Média necessária: {v.requiredAverage.toFixed(1).replace(".", ",")}/dia.
+                          {" "}Mínimo sugerido: <strong>{v.suggestedMinimum}</strong>.
+                          {v.sundayMinimum !== null && (
+                            <> Domingo a cada {form.sundayMaxIntervalWeeks || "3"} semanas pede pelo menos{" "}
+                              <strong>{v.sundayMinimum}</strong> de folga por domingo
+                              ({selectedTeam.length}÷{form.sundayMaxIntervalWeeks || "3"}).</>
+                          )}
+                          {v.status === "infeasible" && (
+                            <span className="text-destructive font-medium"> Não fecha com esse limite.</span>
+                          )}
+                          {v.status === "tight" && (
+                            <span className="text-amber-600 font-medium"> Fecha no talo.</span>
+                          )}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              {viability && viability.messages.length > 0 && (
+                <ul className="text-xs text-amber-600 list-disc pl-5 space-y-0.5">
+                  {viability.messages.map((m, i) => <li key={i}>{m}</li>)}
+                </ul>
+              )}
+              <p className="text-[11px] text-muted-foreground">
+                Salvar configuração inviável é permitido (a equipe pode mudar), mas o
+                aviso fica: a prévia da geração mostra os dias que estouram.
+              </p>
+            </div>
+
+            <div className="flex justify-end">
+              <Button onClick={saveSectorConfig} disabled={savingConfig || !canManage || !dbReady}>
+                {savingConfig
+                  ? <><Loader2 className="w-4 h-4 mr-1 animate-spin" /> Salvando...</>
+                  : <><Save className="w-4 h-4 mr-1" /> Salvar configuração do setor</>}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* 3. Gerar escala */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2">
+            <Sparkles className="w-4 h-4" /> Gerar escala do setor
+          </CardTitle>
+          <CardDescription>
+            Gera primeiro uma <strong>prévia sem gravar nada</strong> — matriz,
+            relatório e comparação com a anterior. Só o confirmar salva como
+            rascunho na lista abaixo; a aprovação segue o fluxo de sempre e
+            nenhuma escala vigente é apagada.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {activeSectors.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              Nenhum setor ativo ainda. Configure um setor acima, deixe
+              &ldquo;Setor ativo na nova escala&rdquo; ligado e salve — aí ele
+              aparece aqui para gerar.
+            </p>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                <div className="space-y-1 col-span-2 md:col-span-1">
+                  <Label>Setor</Label>
+                  <Select value={genSectorId} onValueChange={setGenSectorId}>
+                    <SelectTrigger><SelectValue placeholder="Escolha o setor" /></SelectTrigger>
+                    <SelectContent>
+                      {activeSectors.map((s) => (
+                        <SelectItem key={s.id} value={s.id}>
+                          {s.name} ({savedConfigs[s.id]?.model})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label>Período — início</Label>
+                  <Input type="date" value={periodStart}
+                    onChange={(e) => setPeriodStart(e.target.value)} />
+                </div>
+                <div className="space-y-1">
+                  <Label>Período — fim</Label>
+                  <Input type="date" value={periodEnd}
+                    onChange={(e) => setPeriodEnd(e.target.value)} />
+                </div>
+                <div className="space-y-1 col-span-2 md:col-span-1">
+                  <Label>Modo</Label>
+                  <Select value={genMode} onValueChange={(v) => setGenMode(v as GenerationMode)}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">Gerar novo (otimizar)</SelectItem>
+                      <SelectItem value="repeat_previous">Repetir ciclo anterior</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {genMode === "repeat_previous"
+                  ? "Repetir mantém a fase e o turno de cada um (a escala continua de onde parou), reaplica ausências/férias do novo período e lista quem entrou ou saiu. Edições manuais e folgas extras do período passado não são copiadas."
+                  : "Gerar novo distribui as fases respeitando os limites de folga e a regra de domingo, mantendo a fase de quem já tem quando dá."}
+                {" "}A prévia usa a configuração <strong>salva</strong> do setor.
+              </p>
+              {conflict && (
+                <div className="flex gap-2 border border-destructive/50 bg-destructive/10 rounded-md p-3 text-sm">
+                  <XCircle className="w-5 h-5 text-destructive shrink-0" />
+                  <p>{conflict}</p>
+                </div>
+              )}
+              <div className="flex justify-end">
+                <Button onClick={generatePreview} disabled={generating || !genSectorId}>
+                  {generating
+                    ? <><Loader2 className="w-4 h-4 mr-1 animate-spin" /> Gerando...</>
+                    : <><Sparkles className="w-4 h-4 mr-1" /> Gerar prévia</>}
+                </Button>
+              </div>
+              {renderPreview()}
+            </>
+          )}
+        </CardContent>
+      </Card>
+
+      <p className="text-xs text-muted-foreground">
+        Modelos antigos (templates e ciclo) viraram somente leitura: as escalas
+        já criadas continuam na lista abaixo valendo até o período acabar, e
+        escala nova nasce por setor, aqui. Autônomo continua na aba Autônomos,
+        fora do 5x2/12x36.
+      </p>
+    </div>
+  );
+}
