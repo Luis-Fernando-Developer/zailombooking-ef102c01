@@ -15,7 +15,8 @@ import { useToast } from "@/hooks/use-toast";
 import { formatBRL, formatRegistration } from "@/lib/hrSalary";
 import {
   PAYROLL_KIND_LABEL, addDays, formatDateBR, parseISODate, toISODate,
-  vacationDaysError, vacationEntitlement, type PayrollRunKind,
+  vacationConcessiveOverflow, vacationEntitlement, vacationPlanError,
+  type PayrollRunKind,
 } from "@/lib/payroll";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -34,6 +35,8 @@ interface MyVacation {
   id: string; start_date: string; end_date: string; days: number;
   sold_days: number; advance_thirteenth: boolean; status: string;
   decision_reason: string | null;
+  acquisition_start: string; vacation_type: string | null;
+  fraction_index: number | null;
 }
 const VACATION_STATUS_LABEL: Record<string, string> = {
   pre_scheduled: "Pré-programada (aguardando aprovação do RH)",
@@ -66,10 +69,11 @@ export default function MyPayslips() {
   const [vacDraft, setVacDraft] = useState(
     { start_date: "", days: "30", sold_days: "0", advance_thirteenth: false },
   );
+  const [overflowConfirmed, setOverflowConfirmed] = useState(false);
 
   const loadVacations = useCallback(async (companyId: string) => {
     const { data } = await supabase.from("employee_vacations")
-      .select("id,start_date,end_date,days,sold_days,advance_thirteenth,status,decision_reason")
+      .select("id,start_date,end_date,days,sold_days,advance_thirteenth,status,decision_reason,acquisition_start,vacation_type,fraction_index")
       .eq("company_id", companyId)
       .order("start_date", { ascending: false });
     setMyVacations((data || []) as MyVacation[]);
@@ -144,13 +148,40 @@ export default function MyPayslips() {
     }
     const days = Number(vacDraft.days);
     const soldDays = vacDraft.sold_days.trim() === "" ? 0 : Number(vacDraft.sold_days);
-    const daysError = vacationDaysError(days, soldDays);
-    if (daysError) {
-      toast({ title: "Pedido não enviado", description: daysError, variant: "destructive" });
-      return;
-    }
     const start = parseISODate(vacDraft.start_date);
     const entitlement = vacationEntitlement({ admissionDate: admission, referenceDate: start });
+    // Mesmo saldo do período que o RH enxerga: partes já pedidas ou
+    // efetivadas do mesmo período contam para a regra de fracionar
+    // (até 3 partes, uma >= 14, demais >= 5, abono <= 10 no total).
+    const periodRows = myVacations.filter((v) =>
+      v.acquisition_start === entitlement.acquisitionStart &&
+      ["pre_scheduled", "scheduled", "paid", "taken"].includes(v.status));
+    const type = periodRows.length === 0 && days + soldDays === 30
+      ? "complete" : "fractional";
+    const planError = vacationPlanError({
+      type, partDays: [days], soldDays,
+      existingPartDays: periodRows.map((v) => v.days),
+      existingSoldDays: periodRows.reduce((sum, v) => sum + v.sold_days, 0),
+    });
+    if (planError) {
+      toast({ title: "Pedido não enviado", description: planError, variant: "destructive" });
+      return;
+    }
+    const overflow = vacationConcessiveOverflow({
+      admissionDate: admission,
+      acquisitionStart: entitlement.acquisitionStart,
+      endDate: toISODate(addDays(start, days - 1)),
+    });
+    if (overflow.overflowDays > 0 && !overflowConfirmed) {
+      toast({
+        title: "Férias fora do prazo do concessivo",
+        description:
+          `Este período termina depois do fim do concessivo (${formatDateBR(overflow.concessiveEndDate)}): ` +
+          `${overflow.overflowDays} dia(s) seriam pagos em dobro. Confirme na tela se é isso mesmo.`,
+        variant: "destructive",
+      });
+      return;
+    }
     setBusy("vacation-request");
     const { error } = await supabase.from("employee_vacations").insert({
       company_id: company.id, employee_id: myEmployee.id,
@@ -160,6 +191,9 @@ export default function MyPayslips() {
       end_date: toISODate(addDays(start, days - 1)),
       days, sold_days: soldDays,
       advance_thirteenth: vacDraft.advance_thirteenth,
+      vacation_type: type,
+      fraction_group_id: type === "fractional" ? crypto.randomUUID() : null,
+      fraction_index: type === "fractional" ? periodRows.length + 1 : null,
       status: "pre_scheduled",
       requested_by: currentUser?.id ?? null,
       created_by: currentUser?.id ?? null,
@@ -174,6 +208,7 @@ export default function MyPayslips() {
       description: "Fica pré-programado e só vale depois da aprovação do RH.",
     });
     setVacDraft({ start_date: "", days: "30", sold_days: "0", advance_thirteenth: false });
+    setOverflowConfirmed(false);
     await loadVacations(company.id);
   };
 
@@ -241,14 +276,9 @@ export default function MyPayslips() {
                   <Input type="number" min="0" max="10" className="w-28" value={vacDraft.sold_days}
                     onChange={(e) => setVacDraft((d) => ({ ...d, sold_days: e.target.value }))} />
                   <p className="max-w-56 text-xs text-muted-foreground">
-                    Abono: a lei permite vender no máximo 1/3 das férias (10 dias em 30).
-                    Gozo + vendidos não passa de 30.
+                    Abono: no máximo 10 dias no período inteiro. Fracionando, são até
+                    3 partes: uma com pelo menos 14 dias e as demais com pelo menos 5.
                   </p>
-                  {vacationDaysError(Number(vacDraft.days), vacDraft.sold_days.trim() === "" ? 0 : Number(vacDraft.sold_days)) && (
-                    <p className="max-w-56 text-xs font-medium text-destructive">
-                      {vacationDaysError(Number(vacDraft.days), vacDraft.sold_days.trim() === "" ? 0 : Number(vacDraft.sold_days))}
-                    </p>
-                  )}
                 </div>
                 <label className="flex items-center gap-2 text-sm">
                   <Switch checked={vacDraft.advance_thirteenth}
@@ -259,6 +289,28 @@ export default function MyPayslips() {
                   {busy === "vacation-request" ? "Enviando..." : "Pedir férias"}
                 </Button>
               </div>
+              {(() => {
+                const admission = myEmployee.admission_date ?? myEmployee.created_at?.slice(0, 10);
+                if (!admission || !vacDraft.start_date || !(Number(vacDraft.days) > 0)) return null;
+                const start = parseISODate(vacDraft.start_date);
+                const ent = vacationEntitlement({ admissionDate: admission, referenceDate: start });
+                const overflow = vacationConcessiveOverflow({
+                  admissionDate: admission,
+                  acquisitionStart: ent.acquisitionStart,
+                  endDate: toISODate(addDays(start, Number(vacDraft.days) - 1)),
+                });
+                if (overflow.overflowDays === 0) return null;
+                return (
+                  <label className="flex items-start gap-2 text-sm font-medium text-destructive">
+                    <input type="checkbox" className="mt-1"
+                      checked={overflowConfirmed}
+                      onChange={(e) => setOverflowConfirmed(e.target.checked)} />
+                    Este período termina depois do fim do concessivo
+                    ({formatDateBR(overflow.concessiveEndDate)}): {overflow.overflowDays} dia(s)
+                    pagos em dobro. Confirmo que quero pedir assim mesmo.
+                  </label>
+                );
+              })()}
               <div className="space-y-2">
                 {myVacations.length === 0 && (
                   <p className="text-sm text-muted-foreground">Nenhum pedido ou férias registradas ainda.</p>
@@ -267,6 +319,7 @@ export default function MyPayslips() {
                   <div key={v.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-sm">
                     <span>
                       {formatDateBR(v.start_date)} a {formatDateBR(v.end_date)} · {v.days} dias
+                      {v.vacation_type === "fractional" ? ` · fracionada${v.fraction_index ? ` (parte ${v.fraction_index})` : ""}` : ""}
                       {v.sold_days ? ` + ${v.sold_days} vendidos` : ""}
                       {v.advance_thirteenth ? " · com 50% do 13º" : ""}
                       {v.decision_reason ? ` · ${v.decision_reason}` : ""}

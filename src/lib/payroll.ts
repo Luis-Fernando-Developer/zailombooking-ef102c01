@@ -223,6 +223,112 @@ export function vacationDaysError(days: number, soldDays: number): string | null
   return null;
 }
 
+// Férias completas x fracionadas (desenho de Luis, 17/12/2026;
+// CLT art. 134 §1º): fracionar em até 3 partes, uma com pelo menos
+// 14 dias corridos e as demais com pelo menos 5. O abono é no
+// máximo 10 dias no período inteiro, não por parte, e nada é vendido
+// automaticamente: o que sobrar o RH escolhe entre outra parte ou
+// vender dentro do limite, com o saldo restante explícito.
+export const VACATION_TOTAL_DAYS = 30;
+export const VACATION_FRACTION_MAX_PARTS = 3;
+export const VACATION_FRACTION_MAIN_MIN_DAYS = 14;
+export const VACATION_FRACTION_OTHER_MIN_DAYS = 5;
+export type VacationType = "complete" | "fractional";
+
+export interface VacationPlanSummary {
+  gozoDays: number;
+  soldDays: number;
+  totalDays: number;
+  /** Saldo do período que ainda falta programar (0 = conta fechada). */
+  remainingDays: number;
+  partsCount: number;
+}
+
+export function vacationPlanSummary(input: {
+  partDays: number[];
+  soldDays: number;
+  existingPartDays?: number[];
+  existingSoldDays?: number;
+}): VacationPlanSummary {
+  const existing = input.existingPartDays ?? [];
+  const gozoDays = [...existing, ...input.partDays]
+    .reduce((s, d) => s + (Number.isFinite(d) ? d : 0), 0);
+  const soldDays = (input.existingSoldDays ?? 0) + input.soldDays;
+  const totalDays = gozoDays + soldDays;
+  return {
+    gozoDays,
+    soldDays,
+    totalDays,
+    remainingDays: VACATION_TOTAL_DAYS - totalDays,
+    partsCount: existing.length + input.partDays.length,
+  };
+}
+
+/**
+ * Valida um plano de férias (completa ou fracionada) somando o que o
+ * mesmo período aquisitivo já consumiu (`existingPartDays`/
+ * `existingSoldDays`: partes efetivadas ou pré-programadas do mesmo
+ * período). Retorna a mensagem de erro ou null. Saldo restante é
+ * permitido (programar o resto depois), desde que ainda caiba uma
+ * parte de 14 dias quando nenhuma parte a atingiu.
+ */
+export function vacationPlanError(input: {
+  type: VacationType;
+  partDays: number[];
+  soldDays: number;
+  existingPartDays?: number[];
+  existingSoldDays?: number;
+}): string | null {
+  const existing = input.existingPartDays ?? [];
+  const existingSold = input.existingSoldDays ?? 0;
+  if (!Number.isInteger(input.soldDays) || input.soldDays < 0) {
+    return "Dias vendidos (abono): informe 0 ou mais dias.";
+  }
+  if (existingSold + input.soldDays > VACATION_SOLD_DAYS_MAX) {
+    return `Dias vendidos acima do limite: a lei permite vender no máximo 1/3 das férias, ou seja, ${VACATION_SOLD_DAYS_MAX} dias em 30 no período inteiro (não por parte). ` +
+      `${existingSold ? `Este período já tem ${existingSold} dia(s) vendido(s); ` : ""}` +
+      `você informou mais ${input.soldDays}. Reduza para ${Math.max(0, VACATION_SOLD_DAYS_MAX - existingSold)} ou menos.`;
+  }
+  if (input.partDays.length === 0) {
+    return "Informe pelo menos uma parte de férias com os dias de gozo.";
+  }
+  if (input.partDays.some((d) => !Number.isInteger(d) || d < 1)) {
+    return "Dias de gozo de cada parte: informe números inteiros de 1 dia ou mais.";
+  }
+  const summary = vacationPlanSummary(input);
+  if (input.type === "complete") {
+    if (existing.length > 0 || existingSold > 0) {
+      return "Este período já tem parte(s) de férias registrada(s), então o saldo é parcial: use Férias fracionadas para programar o restante.";
+    }
+    if (input.partDays.length !== 1 || input.partDays[0] !== VACATION_TOTAL_DAYS - input.soldDays) {
+      return `Férias completas são os ${VACATION_TOTAL_DAYS} dias do período: quem vende ${input.soldDays} dia(s) descansa ${VACATION_TOTAL_DAYS - input.soldDays}. Para descansar menos agora e o resto depois, use Férias fracionadas.`;
+    }
+    return null;
+  }
+  if (summary.partsCount > VACATION_FRACTION_MAX_PARTS) {
+    return `Férias fracionadas são no máximo ${VACATION_FRACTION_MAX_PARTS} partes (CLT art. 134). Este período já teria ${summary.partsCount} parte(s); junte dias em menos partes.`;
+  }
+  const shortPart = input.partDays.find((d) => d < VACATION_FRACTION_OTHER_MIN_DAYS);
+  if (shortPart !== undefined) {
+    return `Parte de ${shortPart} dia(s) não pode: nas férias fracionadas, uma parte tem pelo menos ${VACATION_FRACTION_MAIN_MIN_DAYS} dias corridos e as demais pelo menos ${VACATION_FRACTION_OTHER_MIN_DAYS} dias cada (CLT art. 134).`;
+  }
+  if (summary.totalDays > VACATION_TOTAL_DAYS) {
+    return `A conta passa de ${VACATION_TOTAL_DAYS} dias: gozo das partes (${summary.gozoDays}) + vendidos (${summary.soldDays}) = ${summary.totalDays}. Ajuste as partes ou os dias vendidos.`;
+  }
+  const allParts = [...existing, ...input.partDays];
+  const hasMainPart = allParts.some((d) => d >= VACATION_FRACTION_MAIN_MIN_DAYS);
+  if (!hasMainPart && summary.remainingDays < VACATION_FRACTION_MAIN_MIN_DAYS) {
+    return `Falta a parte principal: nas férias fracionadas, uma das partes precisa ter pelo menos ${VACATION_FRACTION_MAIN_MIN_DAYS} dias corridos (CLT art. 134). ` +
+      `Com ${allParts.join(" + ")} dia(s) de gozo${summary.soldDays ? ` e ${summary.soldDays} vendido(s)` : ""}, sobram ${Math.max(0, summary.remainingDays)} dia(s) de saldo, que não comportam uma parte de ${VACATION_FRACTION_MAIN_MIN_DAYS}. Aumente uma das partes.`;
+  }
+  return null;
+}
+
+/** Data de retorno ao trabalho: dia seguinte ao fim do gozo. */
+export function vacationReturnDate(startDate: string, days: number): string {
+  return toISODate(addDays(parseISODate(startDate), days));
+}
+
 // ------------------------------------------------------------------ IRRF
 export interface IrrfBracket {
   competence_year: number;
@@ -457,6 +563,39 @@ export function vacationConcessiveEndDate(
   return toISODate(addMonthsClamped(
     parseISODate(admissionDate), periodIndex * 12 + 24,
   ));
+}
+
+/** Índice do período aquisitivo (0 = primeiro ano) pelo seu início. */
+export function vacationPeriodIndex(
+  admissionDate: string,
+  acquisitionStart: string,
+): number {
+  const adm = parseISODate(admissionDate);
+  const start = parseISODate(acquisitionStart);
+  const months = (start.getFullYear() - adm.getFullYear()) * 12 +
+    (start.getMonth() - adm.getMonth());
+  return Math.max(0, Math.round(months / 12));
+}
+
+/**
+ * Estouro do período concessivo: todo o gozo precisa caber dentro
+ * dos 12 meses concessivos; os dias de gozo depois do fim são pagos
+ * em dobro (CLT art. 137). Não basta começar antes do prazo.
+ */
+export function vacationConcessiveOverflow(input: {
+  admissionDate: string;
+  acquisitionStart: string;
+  endDate: string;
+}): { concessiveEndDate: string; overflowDays: number } {
+  const concessiveEndDate = vacationConcessiveEndDate(
+    input.admissionDate,
+    vacationPeriodIndex(input.admissionDate, input.acquisitionStart),
+  );
+  const overflowDays = Math.max(0, Math.round(
+    (parseISODate(input.endDate).getTime() -
+      parseISODate(concessiveEndDate).getTime()) / 86400000,
+  ));
+  return { concessiveEndDate, overflowDays };
 }
 
 export interface VacationAlertInfo {
