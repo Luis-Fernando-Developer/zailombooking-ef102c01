@@ -70,6 +70,7 @@ import {
   type HrInssResult,
   type HrSalaryAdditional,
 } from "@/lib/hrSalary";
+import { summarizeCommissions, type CommissionEntry } from "@/lib/serviceCommission";
 
 interface Company {
   id: string;
@@ -434,6 +435,7 @@ export default function HrPayrollSettings() {
   const [userRole, setUserRole] = useState("employee");
   const [loading, setLoading] = useState(true);
   const [employees, setEmployees] = useState<PayrollEmployee[]>([]);
+  const [monthCommissions, setMonthCommissions] = useState<CommissionEntry[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [syncResult, setSyncResult] = useState<{
     employees_synced: number;
@@ -507,6 +509,16 @@ export default function HrPayrollSettings() {
   }, [hr.payrollSettings]);
 
   const loadEmployees = async (companyId: string) => {
+    const now = new Date();
+    const monthStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+    const { data: commissionRows } = await supabase
+      .from("hr_service_commissions")
+      .select("employee_id,service_date,amount,status,mode,rule_value")
+      .eq("company_id", companyId).eq("status", "active")
+      .gte("service_date", monthStart);
+    setMonthCommissions(((commissionRows || []) as CommissionEntry[]).map((c) => ({
+      ...c, amount: Number(c.amount), rule_value: c.rule_value == null ? null : Number(c.rule_value),
+    })));
     const baseColumns =
       "id,name,employee_type,is_active,termination_effective_date,org_group_id,org_position_id,org_function_id,base_salary_override,avatar_url";
     // Matrícula só existe depois da migration 2276; sem ela, carrega
@@ -638,7 +650,11 @@ export default function HrPayrollSettings() {
                 ? `a categoria "${group.name}" está sem base salarial definida`
                 : "sem categoria vinculada e sem valor próprio"
               : "a base está zerada";
+        const commission = summarizeCommissions(
+          monthCommissions.filter((c) => c.employee_id === emp.id),
+        );
         return {
+          commission,
           employee: emp,
           group,
           position,
@@ -658,6 +674,7 @@ export default function HrPayrollSettings() {
     hr.additionals,
     hr.itemTypes,
     hr.inssBrackets,
+    monthCommissions,
   ]);
 
   const fixedRows = employeeRows.filter((row) => row.employee.employee_type === "fixo");
@@ -1969,7 +1986,7 @@ export default function HrPayrollSettings() {
             {fixedRows.length === 0 && (
               <p className="text-sm text-muted-foreground">Nenhum colaborador fixo ativo.</p>
             )}
-            {fixedRows.map(({ employee, group, position, fn, breakdown, itemLines, netEstimate, netBlockedByInss, noReserveReason }) => {
+            {fixedRows.map(({ employee, group, position, fn, breakdown, itemLines, netEstimate, netBlockedByInss, noReserveReason, commission }) => {
               const expanded = expandedEmployees.has(employee.id);
               const registration = formatRegistration(employee.registration_number);
               const chain = [group?.name, position?.name, fn?.name].filter(Boolean).join(" › ");
@@ -2001,6 +2018,11 @@ export default function HrPayrollSettings() {
                       {hasGross ? (
                         <>
                           <p className="font-bold">Bruto {formatBRL(breakdown.gross)}</p>
+                          {commission.total > 0 && (
+                            <p className="text-sm text-emerald-600">
+                              + Comissão do mês {formatBRL(commission.total)} ({commission.reference})
+                            </p>
+                          )}
                           {netBlockedByInss ? (
                             <p className="text-sm text-amber-700">
                               Líquido indisponível — tabela do INSS não carregada
@@ -2080,6 +2102,14 @@ export default function HrPayrollSettings() {
                           ))}
                           {breakdown.additionals.length === 0 && (
                             <p className="text-muted-foreground">Sem adicionais.</p>
+                          )}
+                          {commission.total > 0 && (
+                            <div className="flex justify-between gap-2">
+                              <span className="text-muted-foreground">
+                                + Comissão por serviços do mês ({commission.reference}; entra na folha mensal, não na reserva)
+                              </span>
+                              <span>{formatBRL(commission.total)}</span>
+                            </div>
                           )}
                           <div className="flex justify-between gap-2 border-t pt-1 font-medium">
                             <span>Salário bruto (entra na reserva)</span>

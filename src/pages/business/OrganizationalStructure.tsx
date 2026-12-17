@@ -6,7 +6,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { Plus, GripVertical, Building2, Users, Pencil, Trash2, ArrowRightLeft } from "lucide-react";
+import { Plus, GripVertical, Building2, Users, Pencil, Trash2, ArrowRightLeft, Info } from "lucide-react";
+import { Switch } from "@/components/ui/switch";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { COMMISSION_MODE_LABEL, type CommissionMode } from "@/lib/serviceCommission";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -36,6 +39,7 @@ type Employee = {
 type OrgPosition = { id: string; group_id: string; name: string; max_members: number | null };
 type OrgFunction = { id: string; position_id: string; name: string };
 type AdditionalTotal = { scope: string; scope_id: string; value: number; active: boolean };
+type CommissionRuleRow = { sector_id: string; enabled: boolean; mode: CommissionMode; value: number };
 type DeleteTarget = { kind: "sector" | "group" | "position" | "function"; id: string; name: string; blockedReason: string | null; warning: string | null };
 type MoveTarget = { kind: "group" | "position"; id: string; name: string; currentParentId: string };
 
@@ -54,6 +58,9 @@ export default function OrganizationalStructure() {
   const [orgFunctions, setOrgFunctions] = useState<OrgFunction[]>([]);
   const [additionals, setAdditionals] = useState<AdditionalTotal[]>([]);
   const [overtimeSectorIds, setOvertimeSectorIds] = useState<string[]>([]);
+  const [commissionRules, setCommissionRules] = useState<Record<string, CommissionRuleRow>>({});
+  const [commissionDrafts, setCommissionDrafts] = useState<Record<string, { mode: CommissionMode; value: string }>>({});
+  const [commissionInfoOpen, setCommissionInfoOpen] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [moveTarget, setMoveTarget] = useState<MoveTarget | null>(null);
@@ -127,7 +134,7 @@ export default function OrganizationalStructure() {
       const { data: employeeData, error: employeeError } = await supabase.from("employees").select("id,role").eq("company_id", companyData.id).eq("user_id", auth.user.id).maybeSingle();
       if (employeeError) throw employeeError;
       setCurrentEmployee(employeeData);
-      const [sectorResult, groupData, employeeData2, positionResult, functionResult, additionalsResult, overtimeResult] = await Promise.all([
+      const [sectorResult, groupData, employeeData2, positionResult, functionResult, additionalsResult, overtimeResult, commissionResult] = await Promise.all([
         supabase.from("company_sectors").select("id,name,description").eq("company_id", companyData.id).order("position").order("name"),
         loadGroups(companyData.id),
         loadEmployees(companyData.id),
@@ -135,6 +142,7 @@ export default function OrganizationalStructure() {
         supabase.from("company_group_position_functions").select("id,position_id,name").eq("company_id", companyData.id).order("position").order("name"),
         supabase.from("hr_salary_additionals").select("scope,scope_id,value,active").eq("company_id", companyData.id),
         supabase.from("company_overtime_rules").select("sector_id").eq("company_id", companyData.id),
+        supabase.from("company_sector_commission_rules").select("sector_id,enabled,mode,value").eq("company_id", companyData.id),
       ]);
       if (sectorResult.error) throw sectorResult.error;
       if (positionResult.error) throw positionResult.error;
@@ -150,6 +158,14 @@ export default function OrganizationalStructure() {
       // Regra de hora extra por setor: só serve para avisar na
       // confirmação de exclusão do setor que ela é apagada junto.
       setOvertimeSectorIds(overtimeResult.error ? [] : (overtimeResult.data || []).map((r: { sector_id: string }) => r.sector_id));
+      const rules: Record<string, CommissionRuleRow> = {};
+      if (!commissionResult.error) {
+        for (const r of commissionResult.data || []) {
+          rules[r.sector_id] = { sector_id: r.sector_id, enabled: !!r.enabled, mode: r.mode, value: Number(r.value ?? 0) };
+        }
+      }
+      setCommissionRules(rules);
+      setCommissionDrafts(Object.fromEntries(Object.values(rules).map((r) => [r.sector_id, { mode: r.mode, value: String(r.value).replace(".", ",") }])));
       setSectors(sectorResult.data || []);
       setGroups(groupData);
       setPositions(positionResult.data || []);
@@ -160,6 +176,24 @@ export default function OrganizationalStructure() {
   }
 
   useEffect(() => { load(); }, [slug]);
+
+  async function saveCommissionRule(sectorId: string, patch: Partial<CommissionRuleRow>) {
+    if (!company || busyKey) return;
+    const current = commissionRules[sectorId] || { sector_id: sectorId, enabled: false, mode: "fixed" as CommissionMode, value: 0 };
+    const next = { ...current, ...patch };
+    setBusyKey(`commission-${sectorId}`);
+    const { error } = await supabase.from("company_sector_commission_rules").upsert(
+      { company_id: company.id, sector_id: sectorId, enabled: next.enabled, mode: next.mode, value: next.value, updated_at: new Date().toISOString() },
+      { onConflict: "company_id,sector_id" },
+    );
+    setBusyKey(null);
+    if (error) {
+      toast({ title: "Não foi possível salvar a comissão do setor", description: error.message, variant: "destructive" });
+      return;
+    }
+    setCommissionRules((prev) => ({ ...prev, [sectorId]: next }));
+    toast({ title: next.enabled ? "Comissão por serviço ligada neste setor" : "Comissão por serviço desligada neste setor" });
+  }
 
   async function createSector() {
     if (!company || !newSector.trim() || busyKey) return;
@@ -533,6 +567,63 @@ export default function OrganizationalStructure() {
                 <Badge variant="secondary" className="w-fit">{groups.filter(g => g.sector_id === sector.id).length} categoria(s)</Badge>
               </CardHeader>
               <CardContent className="space-y-3">
+                {(() => {
+                  const rule = commissionRules[sector.id] || { sector_id: sector.id, enabled: false, mode: "fixed" as CommissionMode, value: 0 };
+                  const draft = commissionDrafts[sector.id] || { mode: rule.mode, value: String(rule.value || "").replace(".", ",") };
+                  const busy = busyKey === `commission-${sector.id}`;
+                  return (
+                    <div className="rounded-xl border bg-muted/20 p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-medium flex items-center gap-1">
+                          Receber extra por serviço prestado
+                          <Popover open={commissionInfoOpen === sector.id} onOpenChange={(open) => setCommissionInfoOpen(open ? sector.id : null)}>
+                            <PopoverTrigger asChild>
+                              <button type="button" aria-label="Como funciona a comissão por serviço" className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center"
+                                onMouseEnter={() => setCommissionInfoOpen(sector.id)} onMouseLeave={() => setCommissionInfoOpen(null)}>
+                                <Info className="w-4 h-4 text-muted-foreground" />
+                              </button>
+                            </PopoverTrigger>
+                            <PopoverContent align="start" className="w-[min(92vw,360px)] max-h-[70dvh] overflow-y-auto text-sm space-y-2"
+                              onMouseEnter={() => setCommissionInfoOpen(sector.id)} onMouseLeave={() => setCommissionInfoOpen(null)}>
+                              <p><strong>Comissão por serviço (só funcionário fixo).</strong> Cada serviço concluído gera o extra automaticamente e entra no holerite. Autônomo continua no repasse, fora daqui.</p>
+                              <p><strong>Valor fixo:</strong> ex. R$ 2,00 por cliente. Barbeiro fixo com 20 clientes/dia ganha R$ 40/dia, cerca de R$ 600 no mês, equilibrando com quem não atende o público e ganha banco de horas ficando até 2h a mais.</p>
+                              <p><strong>% sobre o serviço:</strong> ex. 10% de um corte de R$ 50 = R$ 5,00 por cliente.</p>
+                              <p><strong>% sobre a base da categoria:</strong> ex. 0,1% de uma base de R$ 1.800 = R$ 1,80 por cliente.</p>
+                              <p>Setor sem comissão segue com banco de horas ou hora extra conforme a regra já configurada. A comissão entra na base de INSS/IRRF/FGTS e a média compõe férias e 13º.</p>
+                            </PopoverContent>
+                          </Popover>
+                        </span>
+                        <Switch checked={rule.enabled} disabled={!isAdmin || busy}
+                          onCheckedChange={(v) => void saveCommissionRule(sector.id, { enabled: v })}
+                          aria-label={`Ligar comissão por serviço no setor ${sector.name}`} />
+                      </div>
+                      {rule.enabled && (
+                        <div className="flex flex-wrap gap-2 items-center">
+                          <select aria-label="Modo de cálculo da comissão" value={draft.mode} disabled={!isAdmin || busy}
+                            className="min-h-[44px] rounded-md border bg-background px-2 text-sm flex-1 min-w-[180px]"
+                            onChange={(e) => setCommissionDrafts((prev) => ({ ...prev, [sector.id]: { ...draft, mode: e.target.value as CommissionMode } }))}>
+                            {(Object.keys(COMMISSION_MODE_LABEL) as CommissionMode[]).map((m) => (
+                              <option key={m} value={m}>{COMMISSION_MODE_LABEL[m]}</option>
+                            ))}
+                          </select>
+                          <Input aria-label="Valor da comissão" inputMode="decimal" className="w-28 min-h-[44px]"
+                            placeholder={draft.mode === "fixed" ? "R$ 2,00" : "%"}
+                            value={draft.value} disabled={!isAdmin || busy}
+                            onChange={(e) => setCommissionDrafts((prev) => ({ ...prev, [sector.id]: { ...draft, value: e.target.value } }))} />
+                          <Button size="sm" className="min-h-[44px]" disabled={!isAdmin || busy}
+                            onClick={() => void saveCommissionRule(sector.id, { mode: draft.mode, value: Number(draft.value.replace(",", ".")) || 0 })}>
+                            {busy ? "Salvando..." : "Salvar"}
+                          </Button>
+                        </div>
+                      )}
+                      <p className="text-xs text-muted-foreground">
+                        {rule.enabled
+                          ? `Valendo: ${COMMISSION_MODE_LABEL[rule.mode]}${rule.mode === "fixed" ? ` de ${formatBRL(rule.value)}` : ` de ${rule.value}%`} por serviço concluído de fixo deste setor.`
+                          : "Desligado: este setor segue com banco de horas ou hora extra, sem comissão."}
+                      </p>
+                    </div>
+                  );
+                })()}
                 {groups.filter(g => g.sector_id === sector.id).map(group => {
                   const groupPositions = positions.filter(p => p.group_id === group.id);
                   const withoutPosition = employees.filter(e => e.org_group_id === group.id && !e.org_position_id);

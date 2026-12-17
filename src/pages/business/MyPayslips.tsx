@@ -4,7 +4,7 @@
 // Rota: /:slug/admin/meus-holerites
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
-import { CheckCircle2, Palmtree, Printer, ReceiptText } from "lucide-react";
+import { Banknote, CheckCircle2, Palmtree, Printer, ReceiptText } from "lucide-react";
 import { BusinessLayout } from "@/components/business/BusinessLayout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,6 +14,7 @@ import { fetchEmployeeRestDates } from "@/lib/api/schedules";
 import type { User } from "@supabase/supabase-js";
 import { useToast } from "@/hooks/use-toast";
 import { formatBRL, formatRegistration } from "@/lib/hrSalary";
+import { summarizeCommissions, type CommissionEntry } from "@/lib/serviceCommission";
 import {
   PAYROLL_KIND_LABEL, addDays, formatDateBR, parseISODate, toISODate,
   vacationConcessiveOverflow, vacationEntitlement, vacationNoticeWarning,
@@ -68,6 +69,7 @@ export default function MyPayslips() {
     { id: string; admission_date: string | null; created_at: string | null } | null
   >(null);
   const [myVacations, setMyVacations] = useState<MyVacation[]>([]);
+  const [myCommissions, setMyCommissions] = useState<CommissionEntry[]>([]);
   const [vacDraft, setVacDraft] = useState(
     { start_date: "", days: "30", sold_days: "0", advance_thirteenth: false },
   );
@@ -133,6 +135,18 @@ export default function MyPayslips() {
           (holidayRows || []).map((h) => String(h.holiday_date).slice(0, 10)),
         ));
         setRestDates(rest);
+        const now = new Date();
+        const monthStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+        const { data: commissionRows } = await supabase
+          .from("hr_service_commissions")
+          .select("employee_id,service_date,amount,status,mode,rule_value")
+          .eq("company_id", companyData.id).eq("employee_id", employee.id)
+          .eq("status", "active").gte("service_date", monthStart)
+          .order("service_date", { ascending: false });
+        setMyCommissions(((commissionRows || []) as CommissionEntry[]).map((c) => ({
+          ...c, amount: Number(c.amount),
+          rule_value: c.rule_value == null ? null : Number(c.rule_value),
+        })));
       }
       const isOwner = String(companyData.owner_email ?? "").trim().toLowerCase() ===
         String(authData.user.email ?? "").trim().toLowerCase();
@@ -285,6 +299,35 @@ export default function MyPayslips() {
             Só aparecem os holerites que o RH já disponibilizou, e só os seus.
           </p>
         </div>
+        {myCommissions.length > 0 && (() => {
+          const summary = summarizeCommissions(myCommissions);
+          return (
+            <Card className="print:hidden">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <Banknote className="h-5 w-5" /> Minha comissão do mês
+                </CardTitle>
+                <CardDescription>
+                  {summary.reference} · saldo a receber de extra no holerite:{" "}
+                  <strong>{formatBRL(summary.total)}</strong>
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-1 text-sm">
+                {myCommissions.slice(0, 10).map((c, i) => (
+                  <div key={i} className="flex justify-between gap-2">
+                    <span className="text-muted-foreground">Serviço em {formatDateBR(c.service_date)}</span>
+                    <span>{formatBRL(Number(c.amount))}</span>
+                  </div>
+                ))}
+                {myCommissions.length > 10 && (
+                  <p className="text-xs text-muted-foreground">
+                    e mais {myCommissions.length - 10} serviço(s) neste mês.
+                  </p>
+                )}
+              </CardContent>
+            </Card>
+          );
+        })()}
         {myEmployee && (
           <Card className="print:hidden">
             <CardHeader>

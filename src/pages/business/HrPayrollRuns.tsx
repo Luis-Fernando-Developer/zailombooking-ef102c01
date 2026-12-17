@@ -55,6 +55,10 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { supabase } from "@/lib/supabaseClient";
 import { fetchEmployeeRestDates } from "@/lib/api/schedules";
+import {
+  averageMonthlyCommission, referenceMonths, summarizeCommissions,
+  type CommissionEntry,
+} from "@/lib/serviceCommission";
 import type { User } from "@supabase/supabase-js";
 import { useToast } from "@/hooks/use-toast";
 import { usePermissions } from "@/hooks/use-permissions";
@@ -465,6 +469,28 @@ export default function HrPayrollRuns() {
       const summaries = (summaryRes.data || []) as Summary[];
       const absences = (absenceRes.data || []) as Absence[];
 
+      // Comissão por serviço do fixo (ledger da migration 2293):
+      // mensal usa a competência; férias/13º usam a média dos
+      // últimos 12 meses até o fim da competência.
+      const compStartISO = `${year}-${String(month).padStart(2, "0")}-01`;
+      const compEndISO = toISODate(new Date(year, month, 0));
+      const avgStart = new Date(year, month - 12, 1);
+      const { data: commissionRows } = await supabase
+        .from("hr_service_commissions")
+        .select("employee_id,service_date,amount,status,mode,rule_value")
+        .eq("company_id", company.id).eq("status", "active")
+        .gte("service_date", toISODate(avgStart))
+        .lte("service_date", compEndISO);
+      const commissions = ((commissionRows || []) as CommissionEntry[]).map((c) => ({
+        ...c, amount: Number(c.amount), rule_value: c.rule_value == null ? null : Number(c.rule_value),
+      }));
+      const commissionAverageFor = (employeeId: string) => {
+        const mine = commissions.filter((c) => c.employee_id === employeeId);
+        if (mine.length === 0) return 0;
+        const first = mine.reduce((a, c) => (c.service_date < a ? c.service_date : a), mine[0].service_date);
+        return averageMonthlyCommission(mine, referenceMonths(first, compEndISO));
+      };
+
       // Adiantamento já disponibilizado/pago da competência.
       let advanceByEmployee = new Map<string, number>();
       if (run.kind === "monthly") {
@@ -622,6 +648,20 @@ export default function HrPayrollRuns() {
               reference: `${(overtimeBankMin / 60).toFixed(2).replace(".", ",")}h`, amount: 0,
             });
           }
+          const commission = summarizeCommissions(
+            commissions.filter(
+              (c) => c.employee_id === e.id &&
+                c.service_date >= compStartISO && c.service_date <= compEndISO,
+            ),
+          );
+          if (commission.total > 0) {
+            calcItems.push({
+              kind: "earning", code: "service_commission",
+              name: "Comissão por serviços prestados",
+              reference: commission.reference, amount: commission.total,
+            });
+            taxable += commission.total;
+          }
           const absentDays = mine.filter((s) => s.is_absent).length;
           const justified = absences.some(
             (a) => a.employee_id === e.id && a.absence_type !== "vacation",
@@ -707,11 +747,28 @@ export default function HrPayrollRuns() {
           const amounts = vacationAmounts({ monthlyGross: fullGross, days: vac.days, soldDays: vac.sold_days });
           calcItems.push({ kind: "earning", code: "vacation_pay", name: `Férias (${vac.days} dias)`, amount: amounts.vacationPay });
           calcItems.push({ kind: "earning", code: "vacation_third", name: "1/3 constitucional de férias", amount: amounts.third });
+          const commissionAvg = commissionAverageFor(e.id);
+          if (commissionAvg > 0) {
+            const avgPay = roundMoney((commissionAvg / 30) * vac.days);
+            calcItems.push({
+              kind: "earning", code: "commission_average",
+              name: "Média de comissões (férias)",
+              reference: `média mensal de ${formatBRL(commissionAvg)} × ${vac.days}/30 dias`,
+              amount: avgPay,
+            });
+            calcItems.push({
+              kind: "earning", code: "commission_average_third",
+              name: "1/3 sobre a média de comissões", amount: roundMoney(avgPay / 3),
+            });
+          }
           if (vac.sold_days > 0) {
             calcItems.push({ kind: "earning", code: "vacation_sold", name: `Abono pecuniário (${vac.sold_days} dias)`, amount: amounts.soldPay });
             calcItems.push({ kind: "earning", code: "vacation_sold_third", name: "1/3 sobre o abono", amount: amounts.soldThird });
           }
-          taxable = roundMoney(amounts.vacationPay + amounts.third);
+          taxable = roundMoney(
+            amounts.vacationPay + amounts.third +
+            (commissionAvg > 0 ? roundMoney((commissionAvg / 30) * vac.days) * (4 / 3) : 0),
+          );
           if (vac.advance_thirteenth) {
             const months = thirteenthMonths({ year, admissionDate: admission.date, terminationDate: null });
             const advance13 = roundMoney(thirteenthAmount(fullGross, months) / 2);
@@ -726,17 +783,21 @@ export default function HrPayrollRuns() {
             year, admissionDate: admission.date,
             terminationDate: e.termination_effective_date,
           });
-          const total = thirteenthAmount(fullGross, months);
+          const commissionAvg13 = commissionAverageFor(e.id);
+          const total = roundMoney(
+            thirteenthAmount(fullGross, months) +
+            (commissionAvg13 > 0 ? (commissionAvg13 / 12) * months : 0),
+          );
           if (run.kind === "thirteenth_first") {
             calcItems.push({
               kind: "earning", code: "thirteenth_first", name: "13º salário — 1ª parcela",
-              reference: `${months}/12 avos`, amount: roundMoney(total / 2),
+              reference: `${months}/12 avos${commissionAvg13 > 0 ? ` · média de comissões ${formatBRL(commissionAvg13)}/mês incluída` : ""}`, amount: roundMoney(total / 2),
             });
             slips.push(finishSlip(e, calcItems, 0, 0, 0, alerts));
           } else {
             calcItems.push({
               kind: "earning", code: "thirteenth_total", name: "13º salário (total)",
-              reference: `${months}/12 avos`, amount: total,
+              reference: `${months}/12 avos${commissionAvg13 > 0 ? ` · média de comissões ${formatBRL(commissionAvg13)}/mês incluída` : ""}`, amount: total,
             });
             const first = thirteenthFirstByEmployee.get(e.id) ?? roundMoney(total / 2);
             const { irrfBase } = pushTaxes(total);
@@ -759,6 +820,24 @@ export default function HrPayrollRuns() {
             reference: `${daysInMonth}/30 dias`, amount: salaryBalance,
           });
           taxable += salaryBalance;
+          // Comissão dos serviços concluídos no mês do desligamento
+          // até o último dia trabalhado, mais média nas proporcionais.
+          const commissionAvgTerm = commissionAverageFor(e.id);
+          const termCommission = summarizeCommissions(
+            commissions.filter(
+              (c) => c.employee_id === e.id &&
+                c.service_date >= `${term.last_work_date.slice(0, 7)}-01` &&
+                c.service_date <= term.last_work_date,
+            ),
+          );
+          if (termCommission.total > 0) {
+            calcItems.push({
+              kind: "earning", code: "service_commission",
+              name: "Comissão por serviços prestados",
+              reference: termCommission.reference, amount: termCommission.total,
+            });
+            taxable += termCommission.total;
+          }
           // Aviso indenizado (integral, metade no acordo ou excedente
           // do trabalhado acima de 30 dias na dispensa): não entra na
           // base de INSS/IRRF, mas entra na base do FGTS e projeta o
@@ -852,10 +931,11 @@ export default function HrPayrollRuns() {
               admission.date, projectedDate,
             );
             if (vacationMonths > 0) {
-              const propVac = roundMoney((fullGross / 12) * vacationMonths);
+              const propVac = roundMoney(((fullGross + commissionAvgTerm) / 12) * vacationMonths);
               calcItems.push({
                 kind: "earning", code: "vacation_proportional", name: "Férias proporcionais",
                 reference: `${vacationMonths}/12 avos` +
+                  (commissionAvgTerm > 0 ? ` · média de comissões ${formatBRL(commissionAvgTerm)}/mês incluída` : "") +
                   (projectedDate !== term.last_work_date ? " (com projeção do aviso)" : ""),
                 amount: propVac,
               });
@@ -867,7 +947,7 @@ export default function HrPayrollRuns() {
               projectedDate,
             });
             if (avos13.total > 0) {
-              const amount13 = thirteenthAmount(fullGross, avos13.total);
+              const amount13 = thirteenthAmount(fullGross + commissionAvgTerm, avos13.total);
               calcItems.push({
                 kind: "earning", code: "thirteenth_proportional", name: "13º proporcional",
                 reference: avos13.byYear
