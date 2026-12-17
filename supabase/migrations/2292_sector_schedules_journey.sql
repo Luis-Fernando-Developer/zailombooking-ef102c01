@@ -890,12 +890,13 @@ GRANT EXECUTE ON FUNCTION public.hr_time_clock_register_punch(UUID, UUID, TEXT)
 DO $$
 DECLARE
   v_def TEXT;
-  v_old TEXT := $old$  IF v_entry.entry_type IN ('F','A','FE','D','DO')
-     OR v_entry.start_time IS NULL
-     OR v_entry.end_time   IS NULL THEN
-    RETURN QUERY SELECT NULL::TIME, ('off_'||v_entry.entry_type)::TEXT; RETURN;
-  END IF;$old$;
-  v_new TEXT := $new$  -- [2292] Plantão noturno (vira o dia) não gera slot de
+  v_match TEXT;
+  -- Âncora insensível a espaços/quebras de linha: a definição viva
+  -- pode ter sido reformatada (edição no painel, patches anteriores)
+  -- sem mudar a lógica. O trecho casado é preservado como está e a
+  -- trava entra logo antes dele. Se nem assim casar, aborta seguro.
+  v_pattern TEXT := $pat$(IF\s+v_entry\.entry_type\s+IN\s*\(\s*'F'\s*,\s*'A'\s*,\s*'FE'\s*,\s*'D'\s*,\s*'DO'\s*\)\s+OR\s+v_entry\.start_time\s+IS\s+NULL\s+OR\s+v_entry\.end_time\s+IS\s+NULL\s+THEN\s+RETURN\s+QUERY\s+SELECT\s+NULL::TIME\s*,\s*\('off_'\s*\|\|\s*v_entry\.entry_type\)::TEXT\s*;\s*RETURN\s*;\s*END\s+IF\s*;)$pat$;
+  v_guard TEXT := $new$-- [2292] Plantão noturno (vira o dia) não gera slot de
   -- agendamento (decisão D6); 12x36 diurno gera normalmente.
   IF COALESCE(v_entry.end_day_offset, 0) = 1
      OR (v_entry.start_time IS NOT NULL AND v_entry.end_time IS NOT NULL
@@ -903,11 +904,7 @@ DECLARE
     RETURN QUERY SELECT NULL::TIME, 'night_shift'::TEXT; RETURN;
   END IF;
 
-  IF v_entry.entry_type IN ('F','A','FE','D','DO')
-     OR v_entry.start_time IS NULL
-     OR v_entry.end_time   IS NULL THEN
-    RETURN QUERY SELECT NULL::TIME, ('off_'||v_entry.entry_type)::TEXT; RETURN;
-  END IF;$new$;
+  $new$;
 BEGIN
   SELECT pg_get_functiondef(
     'public.get_available_slots(uuid,uuid,uuid,date,boolean)'::regprocedure
@@ -917,11 +914,13 @@ BEGIN
     RETURN;  -- já aplicada (rodar de novo não duplica a trava)
   END IF;
 
-  IF position(v_old IN v_def) = 0 THEN
+  v_match := (regexp_match(v_def, v_pattern))[1];
+
+  IF v_match IS NULL THEN
     RAISE EXCEPTION 'Não foi possível localizar o trecho da entry em get_available_slots; nenhuma alteração de slots foi aplicada. Conferir a definição viva e inserir a trava de plantão noturno (end_day_offset = 1) depois da seleção de v_entry.';
   END IF;
 
-  EXECUTE replace(v_def, v_old, v_new);
+  EXECUTE replace(v_def, v_match, v_guard || v_match);
 END $$;
 
 -- is_slot_available: cópia da 2053 (gate de escrita = estar na lista
