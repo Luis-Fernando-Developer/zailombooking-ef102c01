@@ -64,20 +64,22 @@ export default function CallPanel({ companyId: companyIdProp }: Props) {
     const [settingsRes, callsRes] = await Promise.all([
       db
         .from("company_call_panel_settings")
-        .select("enabled")
+        .select("panel_enabled")
         .eq("company_id", companyId)
         .maybeSingle(),
+      // Tabela real no banco: service_calls (senha/nome/PA vêm
+      // dos joins com bookings/clients/service_points).
       db
-        .from("call_queue_calls")
+        .from("service_calls")
         .select(
-          "id,company_id,booking_id,employee_id,service_point_id,service_point_name,client_name,attendance_code,work_date,status,origin,called_at",
+          "id,company_id,booking_id,employee_id,service_point_id,called_at,service_point:service_points(name),booking:bookings(attendance_code,client:clients(name))",
         )
         .eq("company_id", companyId)
-        .eq("work_date", todayInSaoPaulo())
+        .gte("called_at", `${todayInSaoPaulo()}T00:00:00-03:00`)
         .order("called_at", { ascending: false })
         .limit(12),
     ]);
-    setPanelEnabled(!!settingsRes.data?.enabled);
+    setPanelEnabled(!!settingsRes.data?.panel_enabled);
     if (callsRes.error) {
       setError(
         "Não foi possível ler as chamadas. Faça login nesta TV com uma conta da empresa.",
@@ -85,7 +87,20 @@ export default function CallPanel({ companyId: companyIdProp }: Props) {
       return;
     }
     setError(null);
-    const rows = (callsRes.data ?? []) as CallQueueCall[];
+    const rows = (callsRes.data ?? []).map((row: any) => ({
+      id: row.id,
+      company_id: row.company_id,
+      booking_id: row.booking_id,
+      employee_id: row.employee_id,
+      service_point_id: row.service_point_id,
+      service_point_name: row.service_point?.name ?? "",
+      client_name: row.booking?.client?.name ?? null,
+      attendance_code: row.booking?.attendance_code ?? null,
+      work_date: todayInSaoPaulo(),
+      status: "called" as const,
+      origin: "manual" as const,
+      called_at: row.called_at,
+    })) as CallQueueCall[];
     setCalls(rows);
     const currentId = rows[0]?.id ?? null;
     if (currentId && lastCallId.current && currentId !== lastCallId.current) {

@@ -85,19 +85,17 @@ export function EmployeeServicePointPicker({ companyId, employeeId }: Props) {
           p_work_date: today,
         }),
         db
-          .from("company_service_points")
+          .from("service_points")
           .select("id,company_id,name,is_active,sort_order")
           .eq("company_id", companyId)
           .order("sort_order", { ascending: true })
           .order("name", { ascending: true }),
         db
-          .from("employee_service_point_assignments")
+          .from("service_point_employees")
           .select(
-            "id,company_id,employee_id,service_point_id,service_point_name,work_date,status,claimed_at,released_at,release_reason,employee:employees(name)",
+            "company_id,employee_id,service_point_id,employee:employees(name)",
           )
-          .eq("company_id", companyId)
-          .eq("work_date", today)
-          .eq("status", "active"),
+          .eq("company_id", companyId),
         db
           .from("employee_temporary_pauses")
           .select(
@@ -117,18 +115,30 @@ export function EmployeeServicePointPicker({ companyId, employeeId }: Props) {
           .not("checked_in_at", "is", null)
           .in("booking_status", ["pending", "confirmed"]),
         db
-          .from("call_queue_calls")
+          .from("service_calls")
           .select("booking_id")
           .eq("company_id", companyId)
-          .eq("work_date", today),
+          .gte("called_at", `${today}T00:00:00-03:00`),
       ]);
     if (!stateRes.error && stateRes.data) {
       setClockState(stateRes.data as ClockState);
     }
     setPoints(pointsRes.data ?? []);
+    const pointName = new Map(
+      (pointsRes.data ?? []).map((point: any) => [point.id, point.name]),
+    );
     setAssignments(
       (assignmentsRes.data ?? []).map((row: any) => ({
-        ...row,
+        id: `${row.employee_id}:${row.service_point_id}`,
+        company_id: row.company_id,
+        employee_id: row.employee_id,
+        service_point_id: row.service_point_id,
+        service_point_name: pointName.get(row.service_point_id) ?? "",
+        work_date: today,
+        status: "active" as const,
+        claimed_at: "",
+        released_at: null,
+        release_reason: null,
         employee_name: row.employee?.name ?? null,
       })),
     );
