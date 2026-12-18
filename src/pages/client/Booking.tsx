@@ -99,6 +99,7 @@ export default function ClientBooking() {
   const [customization, setCustomization] = useState<any>(null);
   const [pendingEmployeeRestore, setPendingEmployeeRestore] = useState<string | null>(null);
   const [createdBookingId, setCreatedBookingId] = useState<string | null>(null);
+  const [attendanceCode, setAttendanceCode] = useState<string | null>(null);
   const [paymentSettings, setPaymentSettings] = useState<{ enabled: boolean; mode: string }>({ enabled: false, mode: 'none' });
   const [rewardAchievementId] = useState(() => new URLSearchParams(window.location.search).get('reward_id'));
   const [rewardAchievement, setRewardAchievement] = useState<any>(null);
@@ -774,6 +775,40 @@ export default function ClientBooking() {
   };
 
   /**
+   * Senha de atendimento: nasce com o agendamento criado e vale na
+   * chegada (marcar compareceu) e na saída (confirmar saída).
+   * Best-effort: se falhar, o agendamento continua válido e a
+   * equipe busca pelo nome/CPF ou gera a senha no painel.
+   */
+  const issueAttendanceCode = async (bookingId: string): Promise<string | null> => {
+    try {
+      const { data, error } = await supabase.rpc('booking_attendance_code_issue', {
+        p_booking_id: bookingId,
+        p_regenerate: false,
+      });
+      const code = !error && data?.length ? data[0].code : null;
+      if (code) setAttendanceCode(code);
+      return code;
+    } catch (e) {
+      console.warn('[attendance-code] issue failed:', e);
+      return null;
+    }
+  };
+
+  /** E-mail com a senha de atendimento (best-effort, nunca quebra o fluxo). */
+  const sendAttendanceCodeEmail = (bookingId: string, code: string | null) => {
+    supabase.functions
+      .invoke('send-client-confirmation', {
+        body: {
+          booking_attendance_code: true,
+          booking_id: bookingId,
+          attendance_code: code,
+        },
+      })
+      .catch((e: any) => console.warn('[attendance-code] email failed:', e));
+  };
+
+  /**
    * Coleta dados do cliente e abre o diálogo de pagamento.
    * O booking NÃO é criado aqui — só após confirmação do pagamento (onPaid) ou escolha
    * explícita de 'Pagar no local' (onPayLater). Até lá, o slot não é reservado e o
@@ -858,14 +893,17 @@ export default function ClientBooking() {
         }));
         setStep(6);
 
+        const rewardCode = await issueAttendanceCode(booking.id);
         supabase.functions
           .invoke('notify-booking-event', {
             body: {
               booking_id: booking.id,
               event_key: 'booking_confirmed',
+              attendance_code: rewardCode,
             },
           })
           .catch((e: any) => console.warn('[notify-booking-event] failed:', e));
+        sendAttendanceCodeEmail(booking.id, rewardCode);
 
         toast({
           title: 'Brinde resgatado!',
@@ -1634,6 +1672,29 @@ export default function ClientBooking() {
                 )}
               </div>
 
+              {attendanceCode ? (
+                <div className="rounded-lg border border-primary/40 bg-primary/5 p-4 text-center space-y-1">
+                  <p className="text-sm text-muted-foreground">
+                    Sua senha de atendimento
+                  </p>
+                  <p className="text-4xl font-bold tracking-[0.3em]" aria-label={`Senha de atendimento ${attendanceCode.split("").join(" ")}`}>
+                    {attendanceCode}
+                  </p>
+                  <p className="text-sm text-muted-foreground">
+                    Informe esta senha na chegada e na saída. Ela também foi
+                    enviada para o seu e-mail e WhatsApp, quando disponíveis.
+                    Sem a senha, a equipe localiza você pelo nome ou CPF.
+                  </p>
+                </div>
+              ) : (
+                <div className="rounded-lg border border-primary/20 p-4 text-center">
+                  <p className="text-sm text-muted-foreground">
+                    Na chegada, informe seu nome ou CPF para a equipe
+                    localizar o agendamento.
+                  </p>
+                </div>
+              )}
+
               <div className="text-center space-y-2">
                 <p className="text-sm text-muted-foreground">
                   {rewardAchievement && effectivePrice === 0
@@ -1909,13 +1970,19 @@ export default function ClientBooking() {
             // O booking já foi criado neste fluxo. O cliente recebe apenas
             // "pendente" aqui; "booking_created" pertence ao momento da criação
             // inicial e não deve ser reenviado quando ele optar por pagar depois.
+            const payLaterCode = await issueAttendanceCode(newId);
             supabase.functions
               .invoke("notify-booking-event", {
-                body: { booking_id: newId, event_key: "booking_pending" },
+                body: {
+                  booking_id: newId,
+                  event_key: "booking_pending",
+                  attendance_code: payLaterCode,
+                },
               })
               .catch((e: any) =>
                 console.warn("[notify-booking-event] booking_pending failed:", e)
               );
+            sendAttendanceCodeEmail(newId, payLaterCode);
 
             setPaymentDialog(prev => ({
               ...prev,
@@ -1975,6 +2042,8 @@ export default function ClientBooking() {
               // O RPC acima já confirmou o pagamento e o agendamento.
               // Enviamos os dois eventos em sequência para garantir a ordem:
               // pagamento recebido -> agendamento confirmado.
+              const existingCode = await issueAttendanceCode(paidBookingId);
+              sendAttendanceCodeEmail(paidBookingId, existingCode);
               try {
                 await supabase.functions.invoke("notify-booking-event", {
                   body: {
@@ -1987,6 +2056,7 @@ export default function ClientBooking() {
                   body: {
                     booking_id: paidBookingId,
                     event_key: "booking_confirmed",
+                    attendance_code: existingCode,
                   },
                 });
               } catch (e: any) {
@@ -2082,6 +2152,8 @@ export default function ClientBooking() {
               newId
             );
         
+            const paidCode = await issueAttendanceCode(newId);
+            sendAttendanceCodeEmail(newId, paidCode);
             supabase.functions
               .invoke("notify-booking-event", {
                 body: { booking_id: newId, event_key: "payment_confirmed" },
@@ -2089,7 +2161,11 @@ export default function ClientBooking() {
             
             supabase.functions
               .invoke("notify-booking-event", {
-                body: { booking_id: newId, event_key: "booking_confirmed" },
+                body: {
+                  booking_id: newId,
+                  event_key: "booking_confirmed",
+                  attendance_code: paidCode,
+                },
               })
               .catch((e: any) =>
                 console.warn("[notify-booking-event] booking_confirmed failed:", e)

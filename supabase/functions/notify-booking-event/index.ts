@@ -5,7 +5,13 @@
 //   booking_cancelled | booking_completed | booking_no_show
 //
 // Chamado pelo frontend (cliente e painel admin). Best-effort: nunca quebra
-// o fluxo principal. Toda a lógica de canal (Flow/Direct) é resolvida pelo
+// o fluxo principal. Nos eventos de criação/confirmação, inclui a
+// SENHA DE ATENDIMENTO do cliente (chegada + saída): o texto vindo
+// do navegador só é usado se conferir com o hash no banco (RPC
+// booking_attendance_code_issue_for_service, service_role); se o
+// agendamento ainda não tem senha, ela é gerada aqui e vai na
+// mensagem. Se já existe e o texto não veio, a mensagem sai sem
+// repetir a senha (ela já foi entregue na tela/e-mail). Toda a lógica de canal (Flow/Direct) é resolvida pelo
 // helper sendWhatsApp (inlined, pois o deploy via Dashboard não empacota
 // pastas _shared).
 // ============================================================================
@@ -172,7 +178,7 @@ serve(async (req) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "",
     );
 
-    const { booking_id, event_key } = await req.json();
+    const { booking_id, event_key, attendance_code } = await req.json();
     if (!booking_id || !event_key || !ALLOWED_EVENTS.has(event_key)) {
       return new Response(JSON.stringify({ error: "invalid_input" }), {
         status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -271,8 +277,31 @@ serve(async (req) => {
       new_booking_url: `https://booking.zailom.com/${encodeURIComponent(String(c.company?.slug ?? ""))}/agendar`,
     };
 
+    // Senha de atendimento nos eventos em que o cliente ainda vai
+    // comparecer. Nunca confiar no texto do navegador: a RPC só
+    // devolve a senha se ela conferir com o hash, ou gera uma nova
+    // se o agendamento ainda não tem.
+    let attendanceCode: string | null = null;
+    if (["booking_created", "booking_pending", "booking_confirmed",
+         "booking_reminder", "booking_rescheduled", "booking_reallocated"]
+        .includes(event_key)) {
+      try {
+        const { data: resolved } = await supabase.rpc(
+          "booking_attendance_code_issue_for_service",
+          { p_booking_id: booking_id, p_code: attendance_code ?? null },
+        );
+        attendanceCode = typeof resolved === "string" && resolved ? resolved : null;
+      } catch (e) {
+        console.warn("[notify-booking-event] attendance code failed:", e);
+      }
+    }
+    (vars as Record<string, string>).attendance_code = attendanceCode ?? "";
+
     const tpl = await loadWhatsAppTemplate(supabase, c.company_id, event_key);
     let text = tpl ? renderTemplate(tpl, vars) : defaultMessage(event_key, vars);
+    if (attendanceCode && !text.includes(attendanceCode)) {
+      text += `\n\n🎫 Sua senha de atendimento: *${attendanceCode}*\nInforme na chegada e na saída. Sem a senha, a equipe localiza você pelo nome ou CPF.`;
+    }
     // A expiração sempre precisa oferecer as duas saídas, inclusive quando a
     // empresa possui um template personalizado que não contém os links.
     if (event_key === "booking_expired") {

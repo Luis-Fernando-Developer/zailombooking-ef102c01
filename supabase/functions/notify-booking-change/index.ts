@@ -1,5 +1,10 @@
 // Edge Function: notify-booking-change
-// Notifica o cliente (e a equipe) quando um agendamento é realocado/reagendado.
+// Notifica o cliente (e a equipe) quando um agendamento é realocado/reagendado,
+// e também o aviso de atraso por conflito intervalo x atendimento
+// (change_type "delay_notice", 2296): a mensagem já vem renderizada
+// pelo front a partir do template configurável da empresa, e o
+// retorno traz o resultado por canal para o alerta registrar
+// quando/canal sem reenviar.
 // verify_jwt = false (validamos manualmente; aceita chamadas autenticadas do app)
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 
@@ -103,16 +108,22 @@ async function sendWhatsApp(admin: any, companyId: string, to: string, message: 
 
 interface Payload {
   booking_id: string;
-  change_type: "reallocation" | "reschedule" | "cancellation";
+  change_type: "reallocation" | "reschedule" | "cancellation" | "delay_notice";
   reason?: string;
   previous?: Record<string, unknown>;
   current?: Record<string, unknown>;
+  // delay_notice: mensagem pronta (template da empresa já com os
+  // campos preenchidos) e canais desejados. Sem channels, mantém o
+  // comportamento antigo (só WhatsApp).
+  message?: string;
+  channels?: Array<"whatsapp" | "email">;
 }
 
 const whatsappEventByChangeType: Record<Payload["change_type"], string> = {
   reallocation: "booking_reallocated",
   reschedule: "booking_rescheduled",
   cancellation: "booking_cancelled",
+  delay_notice: "booking_delay_notice",
 };
 
 function toDateBR(value: unknown): string {
@@ -157,7 +168,7 @@ Deno.serve(async (req) => {
       .select(`
         id, company_id, client_id, employee_id, service_id,
         booking_date, start_time,
-        client:clients(id, name, phone, user_id),
+        client:clients(id, name, phone, email, user_id),
         employee:employees(id, name),
         service:services(id, name),
         company:companies(id, name, slug)
@@ -171,7 +182,7 @@ Deno.serve(async (req) => {
     let previous = body.previous ?? null;
     let current = body.current ?? null;
 
-    if (!previous || !current) {
+    if (body.change_type !== "delay_notice" && (!previous || !current)) {
       const historyType = body.change_type === "reschedule"
         ? "reschedule"
         : body.change_type === "cancellation"
@@ -219,6 +230,7 @@ Deno.serve(async (req) => {
       reallocation: "Um agendamento foi realocado",
       reschedule:   "Um agendamento foi reagendado pelo cliente",
       cancellation: "Um agendamento foi cancelado",
+      delay_notice: "Aviso de atraso no seu horário",
     };
     const title = titleByType[body.change_type] ?? "Atualização no seu agendamento";
     const clientName = c.client?.name ?? "Cliente";
@@ -226,7 +238,10 @@ Deno.serve(async (req) => {
       (previousBooking as any)?.service?.name ??
       (await nameById(admin, "services", (previousBooking as any)?.service_id)) ??
       serviceName;
-    const message = body.change_type === "cancellation"
+    const message = body.change_type === "delay_notice"
+      ? (body.message?.trim() ||
+        `Olá, ${clientName}! O atendimento anterior de ${currentEmployeeName} atrasou e ele(a) ainda estará em intervalo no seu horário das ${currentTime} em ${c.company?.name ?? "nossa empresa"}. Fale com a recepção para esperar, remarcar ou passar para outro profissional livre.`)
+      : body.change_type === "cancellation"
       ? `Agendamento cancelado: ${serviceName} — ${currentEmployeeName} — ${currentDate} às ${currentTime}.` +
         (body.reason ? ` Motivo: ${body.reason}` : "")
       : body.change_type === "reschedule"
@@ -273,9 +288,15 @@ Deno.serve(async (req) => {
     }
 
     // 3) Notificação WhatsApp (Flow ou Evolution direta) — best-effort
+    const channels = body.channels?.length ? body.channels : ["whatsapp"];
+    let whatsappResult: unknown = { via: "none", ok: false, error: "channel_not_requested" };
     try {
       const clientPhone: string | null = c.client?.phone ?? null;
-      if (clientPhone) {
+      if (!channels.includes("whatsapp")) {
+        // canal não pedido nesta chamada
+      } else if (!clientPhone) {
+        whatsappResult = { via: "none", ok: false, error: "no_client_phone" };
+      } else {
         const eventKey = whatsappEventByChangeType[body.change_type];
         const tpl = await loadWhatsAppTemplate(admin, c.company_id, eventKey);
         const vars = {
@@ -290,15 +311,50 @@ Deno.serve(async (req) => {
           time: currentTime,
           reason: body.reason ?? "",
         };
-        const text = tpl ? renderTemplate(tpl, vars) : `${title}\n${message}`;
+        // delay_notice: a mensagem configurável da empresa (2296)
+        // manda; template de WhatsApp é só fallback sem message.
+        const text = body.message?.trim()
+          ? body.message
+          : tpl ? renderTemplate(tpl, vars) : `${title}\n${message}`;
         const wa = await sendWhatsApp(admin, c.company_id, clientPhone, text);
+        whatsappResult = wa;
         console.log("[notify-booking-change] whatsapp:", wa);
       }
     } catch (waErr) {
       console.error("[notify-booking-change] whatsapp error (ignored):", waErr);
     }
 
-    return json({ ok: true });
+    // 4) E-mail (Resend, mesmo remetente do send-client-confirmation)
+    // — best-effort, só quando pedido em channels (delay_notice).
+    let emailResult: unknown = { via: "none", ok: false, error: "channel_not_requested" };
+    if (channels.includes("email")) {
+      const clientEmail: string | null = c.client?.email ?? null;
+      const resendKey = (Deno.env.get("RESEND_API_KEY") ?? "").trim();
+      if (!clientEmail) {
+        emailResult = { via: "email", ok: false, error: "no_client_email" };
+      } else if (!resendKey) {
+        emailResult = { via: "email", ok: false, error: "resend_not_configured" };
+      } else {
+        try {
+          const emailRes = await fetch("https://api.resend.com/emails", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "Authorization": `Bearer ${resendKey}` },
+            body: JSON.stringify({
+              from: "Zailom Booking <atendimento@suport-mail.booking.zailom.com>",
+              to: [clientEmail],
+              subject: `${title} — ${c.company?.name ?? "Zailom Booking"}`,
+              text: message,
+            }),
+          });
+          emailResult = { via: "email", ok: emailRes.ok, status: emailRes.status };
+        } catch (emailErr: any) {
+          console.error("[notify-booking-change] email error (ignored):", emailErr);
+          emailResult = { via: "email", ok: false, error: emailErr?.message || "email_failed" };
+        }
+      }
+    }
+
+    return json({ ok: true, whatsapp: whatsappResult, email: emailResult });
 
   } catch (e: any) {
     console.error("notify-booking-change failed:", e);

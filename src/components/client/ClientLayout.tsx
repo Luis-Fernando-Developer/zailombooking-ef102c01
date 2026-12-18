@@ -17,6 +17,8 @@ import {
 import { ClientRescheduleDialog } from "./ClientRescheduleDialog";
 import { ClientCancelDialog } from "./ClientCancelDialog";
 import { ClientNotificationsBell } from "./ClientNotificationsBell";
+import { Textarea } from "../ui/textarea";
+import { confirmationLabel } from "@/lib/completionConfirmation";
 
 interface Booking {
   id: string;
@@ -101,6 +103,12 @@ export default function ClientLayout() {
   
   const [rescheduleBooking, setRescheduleBooking] = useState<Booking | null>(null);
   const [cancelBooking, setCancelBooking] = useState<Booking | null>(null);
+  const [confirmations, setConfirmations] = useState<Record<string, any>>({});
+  const [contestReasons, setContestReasons] = useState<Record<string, string>>({});
+  const [showContest, setShowContest] = useState<Record<string, boolean>>({});
+  const [confirmationBusy, setConfirmationBusy] = useState<string | null>(null);
+  const [attendanceCodes, setAttendanceCodes] = useState<Record<string, any>>({});
+  const [issuedCodes, setIssuedCodes] = useState<Record<string, string>>({});
 
   useEffect(() => {
     fetchCompany();
@@ -178,6 +186,22 @@ export default function ClientLayout() {
       if (bookingsError) throw bookingsError;
 
       setBookings(bookingsData || []);
+      await supabase.rpc('completion_process_due', { p_company: company?.id });
+      const { data: confRows } = await supabase
+        .from('booking_completion_confirmations')
+        .select('*')
+        .in('booking_id', (bookingsData || []).map((b: any) => b.id));
+      const map: Record<string, any> = {};
+      for (const row of confRows || []) map[row.booking_id] = row;
+      setConfirmations(map);
+      // Só metadados da senha de atendimento (existe/quando).
+      const { data: codeRows } = await supabase
+        .from('booking_attendance_codes')
+        .select('booking_id, company_id, issued_at, updated_at')
+        .in('booking_id', (bookingsData || []).map((b: any) => b.id));
+      const codeMap: Record<string, any> = {};
+      for (const row of codeRows || []) codeMap[row.booking_id] = row;
+      setAttendanceCodes(codeMap);
     } catch (error) {
       console.error("Erro ao buscar dados do cliente/agendamentos:", error);
       toast({
@@ -221,6 +245,53 @@ export default function ClientLayout() {
         variant: "destructive"
       });
     }
+  };
+
+  const actOnConfirmation = async (bookingId: string, action: 'confirm' | 'contest') => {
+    if (confirmationBusy) return;
+    const reason = (contestReasons[bookingId] || '').trim();
+    if (action === 'contest' && !reason) {
+      toast({ title: 'Conte o que aconteceu para contestar.', variant: 'destructive' });
+      return;
+    }
+    setConfirmationBusy(bookingId);
+    const { error } = await supabase.rpc('completion_act_by_client', {
+      p_booking_id: bookingId, p_action: action,
+      p_reason: action === 'contest' ? reason : null,
+    });
+    setConfirmationBusy(null);
+    if (error) {
+      toast({ title: 'Não foi possível registrar', description: error.message, variant: 'destructive' });
+      return;
+    }
+    toast({ title: action === 'confirm' ? 'Procedimento confirmado. Obrigado!' : 'Contestação registrada' });
+    fetchClientAndBookings();
+  };
+
+  // Senha de atendimento: gerar (agendamento antigo sem senha) ou
+  // gerar nova se perdeu a anterior (a antiga para de valer).
+  const issueAttendanceCode = async (bookingId: string, regenerate: boolean) => {
+    if (confirmationBusy) return;
+    setConfirmationBusy(bookingId);
+    const { data, error } = await supabase.rpc('booking_attendance_code_issue', {
+      p_booking_id: bookingId,
+      p_regenerate: regenerate,
+    });
+    setConfirmationBusy(null);
+    if (error || !data?.length) {
+      toast({ title: 'Não foi possível gerar a senha', description: error?.message, variant: 'destructive' });
+      return;
+    }
+    if (data[0].code) {
+      setIssuedCodes(prev => ({ ...prev, [bookingId]: data[0].code }));
+      toast({
+        title: regenerate ? 'Nova senha gerada' : 'Senha de atendimento gerada',
+        description: regenerate
+          ? 'A senha anterior parou de valer. Use a nova na chegada e na saída.'
+          : 'Informe a senha na chegada e na saída.',
+      });
+    }
+    fetchClientAndBookings();
   };
 
   const handleRescheduleSuccess = () => {
@@ -426,6 +497,101 @@ export default function ClientLayout() {
                           </DropdownMenu>
                         </div>
                       </div>
+
+
+                      {['pending', 'confirmed'].includes(booking.booking_status) && (
+                        <div className="mt-6 space-y-3 rounded-xl border border-primary/20 p-4">
+                          <p className="text-sm font-medium">Senha de atendimento</p>
+                          {issuedCodes[booking.id] ? (
+                            <>
+                              <p className="text-3xl font-bold tracking-[0.3em]">
+                                {issuedCodes[booking.id]}
+                              </p>
+                              <p className="text-sm text-muted-foreground">
+                                Informe esta senha na chegada e na saída.
+                              </p>
+                            </>
+                          ) : attendanceCodes[booking.id] ? (
+                            <>
+                              <p className="text-sm text-muted-foreground">
+                                Sua senha foi enviada no agendamento (tela, e-mail
+                                e WhatsApp, quando disponíveis). Informe na
+                                chegada e na saída; sem ela, a equipe localiza
+                                você pelo nome ou CPF.
+                              </p>
+                              <Button variant="outline" className="min-h-[44px]"
+                                disabled={confirmationBusy === booking.id}
+                                onClick={() => issueAttendanceCode(booking.id, true)}>
+                                {confirmationBusy === booking.id ? 'Gerando...' : 'Perdi a senha: gerar nova'}
+                              </Button>
+                            </>
+                          ) : (
+                            <>
+                              <p className="text-sm text-muted-foreground">
+                                Gere sua senha de atendimento para informar na
+                                chegada e na saída.
+                              </p>
+                              <Button className="min-h-[44px]"
+                                disabled={confirmationBusy === booking.id}
+                                onClick={() => issueAttendanceCode(booking.id, false)}>
+                                {confirmationBusy === booking.id ? 'Gerando...' : 'Gerar senha de atendimento'}
+                              </Button>
+                            </>
+                          )}
+                          {(booking as any).checked_in_at && (
+                            <Badge variant="secondary">Chegada registrada</Badge>
+                          )}
+                        </div>
+                      )}
+
+                      {booking.booking_status === 'completed' && confirmations[booking.id] && (() => {
+                        const conf = confirmations[booking.id];
+                        const busy = confirmationBusy === booking.id;
+                        return (
+                          <div className="mt-6 space-y-3 rounded-xl border border-primary/20 p-4">
+                            <Badge variant={conf.status === 'confirmed' ? 'default' : conf.status === 'contested' ? 'destructive' : 'secondary'}>
+                              {confirmationLabel(conf)}
+                            </Badge>
+                            {['awaiting', 'expired_no_presence'].includes(conf.status) && (
+                              <>
+                                <p className="text-sm text-muted-foreground">
+                                  O procedimento foi realizado? Confirme para a empresa
+                                  registrar a conclusão, ou conteste se houve problema.
+                                </p>
+                                <div className="flex flex-wrap gap-2">
+                                  <Button className="min-h-[44px]" disabled={busy}
+                                    onClick={() => actOnConfirmation(booking.id, 'confirm')}>
+                                    {busy ? 'Registrando...' : 'Sim, foi realizado'}
+                                  </Button>
+                                  {conf.status === 'awaiting' && (
+                                    <Button variant="outline" className="min-h-[44px]" disabled={busy}
+                                      onClick={() => setShowContest(prev => ({ ...prev, [booking.id]: true }))}>
+                                      Não foi realizado / houve problema
+                                    </Button>
+                                  )}
+                                </div>
+                                {showContest[booking.id] && (
+                                  <div className="space-y-2">
+                                    <Textarea aria-label="Motivo da contestação"
+                                      placeholder="Conte o que aconteceu"
+                                      value={contestReasons[booking.id] || ''}
+                                      onChange={(e) => setContestReasons(prev => ({ ...prev, [booking.id]: e.target.value }))} />
+                                    <Button variant="destructive" className="min-h-[44px]" disabled={busy}
+                                      onClick={() => actOnConfirmation(booking.id, 'contest')}>
+                                      Enviar contestação
+                                    </Button>
+                                  </div>
+                                )}
+                              </>
+                            )}
+                            {conf.status === 'contested' && (
+                              <p className="text-sm text-muted-foreground">
+                                Motivo: {conf.contest_reason}. A empresa vai analisar.
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {booking.notes && (
                         <div className="mt-6 p-4 bg-muted/10 border-l-2 border-primary/40 rounded-r-xl text-sm italic text-muted-foreground">

@@ -75,6 +75,8 @@ import ClientProfile from "./pages/client/Profile";
 import ClientDashboard from "./pages/client/Dashboard";
 import ClientRewards from "./pages/client/Rewards";
 import ConfirmLink from "./pages/client/ConfirmLink";
+import ConfirmProcedure from "./pages/client/ConfirmProcedure";
+import CallPanel from "./pages/business/CallPanel";
 import SetPassword from "./pages/client/SetPassword";
 import ConfirmOwnerCompany from "./pages/business/ConfirmOwnerCompany";
 import NotFound from "./pages/NotFound";
@@ -118,6 +120,7 @@ const App = () => (
             <Route path="/super-admin/add-company" element={<RequireSuperAdmin><CreateCompany /></RequireSuperAdmin>} />
             <Route path="/:slug/admin/dashboard" element={<RequireBusinessAuth><BusinessDashboard /></RequireBusinessAuth>} />
             <Route path="/:slug/admin/agendamentos" element={<RequireBusinessAuth><BusinessBookings /></RequireBusinessAuth>} />
+            <Route path="/:slug/admin/painel-chamadas" element={<RequireBusinessAuth><CallPanel /></RequireBusinessAuth>} />
             <Route path="/:slug/admin/clientes" element={<RequireBusinessAuth><BusinessClients /></RequireBusinessAuth>} />
             <Route path="/:slug/admin/relatorios" element={<RequireBusinessAuth><BusinessReports /></RequireBusinessAuth>} />
             <Route path="/:slug/admin/financeiro" element={<RequireBusinessAuth><BusinessFinance /></RequireBusinessAuth>} />
@@ -179,6 +182,7 @@ const App = () => (
             <Route path="/:slug/cadastro" element={<ClientSignup />} />
             <Route path="/:slug/agendamentos" element={<ClientBookings />} />
             <Route path="/confirmar-vincular" element={<ConfirmLink />} />
+            <Route path="/:slug/confirmar-procedimento/:token" element={<ConfirmProcedure />} />
             <Route path="/confirmar-empresa" element={<ConfirmOwnerCompany />} />
             <Route path="/:slug/criar-senha" element={<SetPassword />} />
             <Route path="/:slug/client/dashboard" element={<ClientDashboard />} />

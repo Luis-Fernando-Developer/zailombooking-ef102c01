@@ -511,6 +511,7 @@ export default function HrPayrollSettings() {
   const loadEmployees = async (companyId: string) => {
     const now = new Date();
     const monthStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+    await supabase.rpc("completion_process_due", { p_company: companyId });
     const { data: commissionRows } = await supabase
       .from("hr_service_commissions")
       .select("employee_id,service_date,amount,status,mode,rule_value")

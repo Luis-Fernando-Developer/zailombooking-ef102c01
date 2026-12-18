@@ -475,6 +475,8 @@ export default function HrPayrollRuns() {
       const compStartISO = `${year}-${String(month).padStart(2, "0")}-01`;
       const compEndISO = toISODate(new Date(year, month, 0));
       const avgStart = new Date(year, month - 12, 1);
+      // Confirmações vencidas viram automáticas antes de somar.
+      await supabase.rpc("completion_process_due", { p_company: company.id });
       const { data: commissionRows } = await supabase
         .from("hr_service_commissions")
         .select("employee_id,service_date,amount,status,mode,rule_value")

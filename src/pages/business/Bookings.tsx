@@ -34,6 +34,15 @@ import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 import { ReallocateDialog } from "@/components/business/ReallocateDialog";
 import { usePermissions } from "@/hooks/use-permissions";
+import {
+  confirmationLabel,
+  paymentAttendanceLabel,
+  attendanceCodeResultMessage,
+  isAttendanceCode,
+  normalizeAttendanceCode,
+} from "@/lib/completionConfirmation";
+import { EmployeeServicePointPicker } from "@/components/business/EmployeeServicePointPicker";
+import { IntervalConflictAlerts } from "@/components/business/IntervalConflictAlerts";
 
 
 const statusConfig = {
@@ -49,13 +58,6 @@ const paymentConfig = {
   confirmed: { label: "Pago", color: "bg-green-500" },
   cancelled: { label: "Cancelado", color: "bg-red-500" },
   free: { label: "Isento", color: "bg-blue-500" }
-};
-
-const paymentMethodConfig: Record<string, { label: string; color: string }> = {
-  online:  { label: "Pago online",     color: "bg-green-500" },
-  local:   { label: "Pagar no local",  color: "bg-yellow-500" },
-  pending: { label: "Método pendente", color: "bg-gray-500" },
-  reward:  { label: "Brinde",           color: "bg-blue-500" },
 };
 
 const FINAL_LOCKED_STATUSES = new Set(["cancelled", "completed"]);
@@ -91,6 +93,17 @@ export default function BusinessBookings() {
     search: ""
   });
   const [reallocateBooking, setReallocateBooking] = useState<any>(null);
+  const [confirmations, setConfirmations] = useState<Record<string, any>>({});
+  const [attendanceCodes, setAttendanceCodes] = useState<Record<string, any>>({});
+  const [issuedCodes, setIssuedCodes] = useState<Record<string, string>>({});
+  const [issued, setIssued] = useState<Record<string, { link: string }>>({});
+  const [attendanceSearch, setAttendanceSearch] = useState("");
+  const [attendanceResults, setAttendanceResults] = useState<any[] | null>(null);
+  const [attendanceSearchBusy, setAttendanceSearchBusy] = useState(false);
+  const [codeInputs, setCodeInputs] = useState<Record<string, string>>({});
+  const [reasonInputs, setReasonInputs] = useState<Record<string, string>>({});
+  const [confirmationBusy, setConfirmationBusy] = useState<string | null>(null);
+  const [autoHours, setAutoHours] = useState<string>("48");
   const [reallocateMode, setReallocateMode] = useState<"swap" | "reschedule" | "cancel">("swap");
   const { toast } = useToast();
   const { hasPermission, loading: permissionsLoading } = usePermissions(company?.id, currentUser);
@@ -232,6 +245,25 @@ export default function BusinessBookings() {
 
       console.log('bookingsData fetched:', bookingsData);
       setBookings(bookingsData || []);
+      // Prazo vencido confirma automaticamente antes de mostrar.
+      await supabase.rpc('completion_process_due', { p_company: companyId });
+      const [{ data: confRows }, { data: settingsRow }, { data: codeRows }] = await Promise.all([
+        supabase.from('booking_completion_confirmations')
+          .select('*').eq('company_id', companyId),
+        supabase.from('company_completion_confirmation_settings')
+          .select('auto_confirm_hours').eq('company_id', companyId).maybeSingle(),
+        // Só metadados da senha (existe/quando); o hash não é exposto.
+        supabase.from('booking_attendance_codes')
+          .select('booking_id, company_id, issued_at, updated_at')
+          .eq('company_id', companyId),
+      ]);
+      const map: Record<string, any> = {};
+      for (const row of confRows || []) map[row.booking_id] = row;
+      setConfirmations(map);
+      const codeMap: Record<string, any> = {};
+      for (const row of codeRows || []) codeMap[row.booking_id] = row;
+      setAttendanceCodes(codeMap);
+      if (settingsRow?.auto_confirm_hours) setAutoHours(String(settingsRow.auto_confirm_hours));
     } catch (err) {
       console.error('Unexpected error fetching bookings:', err);
     }
@@ -254,8 +286,11 @@ export default function BusinessBookings() {
 
     if (filters.search) {
       const searchLower = filters.search.toLowerCase();
-      filtered = filtered.filter(booking => 
+      const searchDigits = filters.search.replace(/\D/g, '');
+      filtered = filtered.filter(booking =>
         booking.client?.name?.toLowerCase().includes(searchLower) ||
+        (searchDigits.length >= 3 &&
+          String(booking.client?.cpf ?? '').replace(/\D/g, '').includes(searchDigits)) ||
         booking.service?.name?.toLowerCase().includes(searchLower) ||
         booking.combo?.name?.toLowerCase().includes(searchLower) ||
         booking.employee?.name?.toLowerCase().includes(searchLower)
@@ -338,9 +373,12 @@ export default function BusinessBookings() {
       }
 
       toast({
-        title: "Status atualizado",
-        description: "O status do agendamento foi atualizado com sucesso.",
+        title: status === 'completed' ? "Concluído, aguardando confirmação do cliente" : "Status atualizado",
+        description: status === 'completed'
+          ? "A comissão só nasce com a saída confirmada pela senha do cliente, confirmação dele por link/área, do gestor ou do prazo automático com presença."
+          : "O status do agendamento foi atualizado com sucesso.",
       });
+      if (company?.id) await fetchBookings(company.id);
       
       // Opcional: recarregar do banco apenas para confirmar
       // if (company?.id) await fetchBookings(company.id);
@@ -355,6 +393,208 @@ export default function BusinessBookings() {
         variant: "destructive",
       });
     }
+  };
+
+  const issueConfirmation = async (bookingId: string) => {
+    if (confirmationBusy) return;
+    setConfirmationBusy(bookingId);
+    const { data, error } = await supabase.rpc('completion_confirmation_issue', {
+      p_booking_id: bookingId,
+    });
+    setConfirmationBusy(null);
+    if (error || !data?.length || !data[0].token) {
+      toast({ title: "Não foi possível gerar o link", description: error?.message, variant: "destructive" });
+      return;
+    }
+    const link = `${window.location.origin}/${slug}/confirmar-procedimento/${data[0].token}`;
+    setIssued(prev => ({ ...prev, [bookingId]: { link } }));
+    toast({ title: "Link gerado para o cliente", description: "Envie o link ao cliente para ele confirmar no celular dele." });
+  };
+
+  const issueAttendanceCode = async (bookingId: string, regenerate = false) => {
+    if (confirmationBusy) return;
+    setConfirmationBusy(bookingId);
+    const { data, error } = await supabase.rpc('booking_attendance_code_issue', {
+      p_booking_id: bookingId,
+      p_regenerate: regenerate,
+    });
+    setConfirmationBusy(null);
+    if (error || !data?.length) {
+      toast({ title: "Não foi possível gerar a senha", description: error?.message, variant: "destructive" });
+      return;
+    }
+    if (data[0].code) {
+      setIssuedCodes(prev => ({ ...prev, [bookingId]: data[0].code }));
+      toast({
+        title: regenerate ? "Nova senha gerada" : "Senha de atendimento gerada",
+        description: regenerate
+          ? "A senha anterior parou de valer. Informe a nova ao cliente."
+          : "Informe a senha ao cliente: ela vale na chegada e na saída.",
+      });
+    } else {
+      toast({
+        title: "Este agendamento já tem senha",
+        description: "Ela foi enviada ao cliente no agendamento. Se ele perdeu, gere uma nova (a anterior para de valer).",
+      });
+    }
+    await refreshAfterAttendance();
+  };
+
+  // Retornos de senha das RPCs (wrong_code etc.) não são erro de
+  // transporte: mostram a orientação e mantêm a tela como está.
+  const codeResultFailed = (result: unknown): boolean => {
+    const message = attendanceCodeResultMessage(String(result ?? ""));
+    if (!message) return false;
+    toast({ title: "Senha não confirmada", description: message, variant: "destructive" });
+    return true;
+  };
+
+  const refreshAfterAttendance = async () => {
+    if (company?.id) await fetchBookings(company.id);
+    if (attendanceResults !== null && attendanceSearch.trim()) {
+      await runAttendanceSearch(attendanceSearch, true);
+    }
+  };
+
+  const confirmCheckout = async (bookingId: string, withCode: boolean) => {
+    if (confirmationBusy) return;
+    const code = normalizeAttendanceCode(codeInputs[bookingId]);
+    if (withCode && code.length !== 6) {
+      toast({ title: "Digite a senha de 6 dígitos informada pelo cliente", variant: "destructive" });
+      return;
+    }
+    setConfirmationBusy(bookingId);
+    const { data, error } = await supabase.rpc('booking_confirm_checkout', {
+      p_booking_id: bookingId,
+      p_code: withCode ? code : null,
+    });
+    setConfirmationBusy(null);
+    if (error) {
+      toast({ title: "Não foi possível confirmar a saída", description: error.message, variant: "destructive" });
+      return;
+    }
+    if (codeResultFailed(data)) return;
+    toast({
+      title: data === 'confirmed'
+        ? "Saída confirmada com a senha do cliente"
+        : "Saída registrada, aguardando confirmação do cliente",
+      description: data === 'confirmed'
+        ? "Presença e saída comprovadas: a comissão foi liberada."
+        : "Sem a senha, a comissão só nasce com a confirmação do cliente, do gestor ou do prazo automático (presença registrada).",
+    });
+    await refreshAfterAttendance();
+  };
+
+  const managerDecide = async (bookingId: string, approve: boolean) => {
+    if (confirmationBusy) return;
+    const reason = (reasonInputs[bookingId] || '').trim();
+    if (!reason) {
+      toast({ title: "Registre o motivo da decisão", variant: "destructive" });
+      return;
+    }
+    setConfirmationBusy(bookingId);
+    const { error } = await supabase.rpc('completion_manager_decide', {
+      p_booking_id: bookingId, p_approve: approve, p_reason: reason,
+    });
+    setConfirmationBusy(null);
+    if (error) {
+      toast({ title: "Não foi possível decidir", description: error.message, variant: "destructive" });
+      return;
+    }
+    toast({ title: approve ? "Confirmado pelo gestor" : "Comprovação recusada" });
+    if (company?.id) await fetchBookings(company.id);
+  };
+
+  const registerCheckin = async (bookingId: string, withCode = false) => {
+    if (confirmationBusy) return;
+    const code = normalizeAttendanceCode(codeInputs[bookingId]);
+    if (withCode && code.length !== 6) {
+      toast({ title: "Digite a senha de 6 dígitos informada pelo cliente", variant: "destructive" });
+      return;
+    }
+    setConfirmationBusy(bookingId);
+    const { data, error } = await supabase.rpc('booking_register_checkin', {
+      p_booking_id: bookingId,
+      p_code: withCode ? code : null,
+    });
+    setConfirmationBusy(null);
+    if (error) {
+      toast({ title: "Não foi possível registrar a chegada", description: error.message, variant: "destructive" });
+      return;
+    }
+    if (codeResultFailed(data)) return;
+    toast({ title: "Cliente compareceu: chegada registrada" });
+    await refreshAfterAttendance();
+  };
+
+  const runAttendanceSearch = async (query: string, silent = false) => {
+    if (!company?.id || attendanceSearchBusy) return;
+    if (query.trim().length < 2) {
+      toast({ title: "Digite a senha, o CPF ou o nome do cliente", variant: "destructive" });
+      return;
+    }
+    setAttendanceSearchBusy(true);
+    const { data, error } = await supabase.rpc('booking_attendance_search', {
+      p_company: company.id,
+      p_query: query.trim(),
+    });
+    setAttendanceSearchBusy(false);
+    if (error) {
+      if (!silent) {
+        toast({ title: "Não foi possível buscar", description: error.message, variant: "destructive" });
+      }
+      return;
+    }
+    setAttendanceResults(data || []);
+    // Buscou pela senha: já deixa a senha preenchida nos resultados
+    // para marcar compareceu / confirmar saída sem redigitar.
+    if (isAttendanceCode(query)) {
+      const code = normalizeAttendanceCode(query);
+      setCodeInputs(prev => {
+        const next = { ...prev };
+        for (const row of data || []) next[row.booking_id] = code;
+        return next;
+      });
+    }
+  };
+
+  const managerNoShow = async (bookingId: string) => {
+    if (confirmationBusy) return;
+    const reason = (reasonInputs[bookingId] || '').trim();
+    if (!reason) {
+      toast({ title: "Registre o motivo da falta", variant: "destructive" });
+      return;
+    }
+    setConfirmationBusy(bookingId);
+    const { error } = await supabase.rpc('completion_manager_no_show', {
+      p_booking_id: bookingId, p_reason: reason,
+    });
+    setConfirmationBusy(null);
+    if (error) {
+      toast({ title: "Não foi possível marcar a falta", description: error.message, variant: "destructive" });
+      return;
+    }
+    toast({ title: "Falta do cliente registrada", description: "Encerrado sem comissão." });
+    if (company?.id) await fetchBookings(company.id);
+  };
+
+  const saveAutoHours = async () => {
+    if (!company?.id || confirmationBusy) return;
+    const hours = Number(autoHours);
+    if (!Number.isInteger(hours) || hours < 1 || hours > 720) {
+      toast({ title: "Prazo inválido", description: "Use de 1 a 720 horas.", variant: "destructive" });
+      return;
+    }
+    setConfirmationBusy('settings');
+    const { error } = await supabase
+      .from('company_completion_confirmation_settings')
+      .upsert({ company_id: company.id, auto_confirm_hours: hours, updated_at: new Date().toISOString() });
+    setConfirmationBusy(null);
+    if (error) {
+      toast({ title: "Não foi possível salvar o prazo", description: error.message, variant: "destructive" });
+      return;
+    }
+    toast({ title: "Prazo de confirmação automática salvo", description: `Sem resposta do cliente, confirma em ${hours}h.` });
   };
 
   const formatDate = (date: string) => {
@@ -561,6 +801,206 @@ export default function BusinessBookings() {
           </CardContent>
         </Card>
 
+        {employee?.id && (
+          <div className="w-full">
+            <EmployeeServicePointPicker companyId={company.id} employeeId={employee.id} />
+          </div>
+        )}
+
+        <div className="w-full">
+          <IntervalConflictAlerts companyId={company.id} slug={company.slug} />
+        </div>
+
+        {/* Chegada e saída: busca por senha, CPF ou nome */}
+        {(canManageAllBookings || canManageOwnBookings || isCompanyOwner) && (
+          <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20 w-full">
+            <CardHeader>
+              <CardTitle>Chegada e saída do cliente</CardTitle>
+              <CardDescription>
+                Busque pela senha de atendimento que o cliente recebeu ao
+                agendar, pelo CPF ou pelo nome. Na chegada, marque
+                compareceu; na saída, confirme com a mesma senha.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="flex flex-wrap gap-2">
+                <Input
+                  aria-label="Buscar por senha, CPF ou nome do cliente"
+                  placeholder="Senha de atendimento, CPF ou nome"
+                  className="min-h-[44px] flex-1 min-w-[220px]"
+                  value={attendanceSearch}
+                  onChange={(e) => setAttendanceSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') runAttendanceSearch(attendanceSearch);
+                  }}
+                />
+                <Button className="min-h-[44px]" disabled={attendanceSearchBusy}
+                  onClick={() => runAttendanceSearch(attendanceSearch)}>
+                  {attendanceSearchBusy ? 'Buscando...' : 'Buscar'}
+                </Button>
+              </div>
+              {attendanceResults !== null && attendanceResults.length === 0 && (
+                <p className="text-sm text-muted-foreground">
+                  Nenhum agendamento encontrado. Confira a senha ou busque
+                  pelo nome/CPF do cliente.
+                </p>
+              )}
+              {(attendanceResults || []).map((row) => {
+                const busy = confirmationBusy === row.booking_id;
+                const open = ['pending', 'confirmed'].includes(row.booking_status);
+                return (
+                  <div key={row.booking_id} className="rounded-md border border-primary/30 p-3 space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <strong>{row.client_name || 'Cliente'}</strong>
+                      <Badge variant="outline">
+                        {paymentAttendanceLabel({
+                          paymentMethod: row.payment_method,
+                          paymentStatus: row.payment_status,
+                        })}
+                      </Badge>
+                      <Badge variant="secondary">
+                        {statusConfig[row.booking_status as keyof typeof statusConfig]?.label || row.booking_status}
+                      </Badge>
+                      {row.checked_in_at && <Badge variant="secondary">Compareceu</Badge>}
+                      {row.checked_out_at && <Badge variant="secondary">Saída registrada</Badge>}
+                      {row.confirmation_status && (
+                        <Badge variant={row.confirmation_status === 'confirmed' ? 'default' : 'secondary'}>
+                          {confirmationLabel({ status: row.confirmation_status })}
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="text-sm text-muted-foreground">
+                      {row.service_name}
+                      {row.employee_name ? ` com ${row.employee_name}` : ''}
+                      {' · '}
+                      {row.booking_date ? formatDate(row.booking_date) : ''}
+                      {row.booking_time ? ` às ${formatTime(row.booking_time)}` : ''}
+                      {row.client_cpf ? ` · CPF ${row.client_cpf}` : ''}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <Input
+                        aria-label="Senha de atendimento informada pelo cliente"
+                        inputMode="numeric"
+                        placeholder="Senha do cliente"
+                        className="min-h-[44px] w-40"
+                        value={codeInputs[row.booking_id] || ''}
+                        onChange={(e) => setCodeInputs(prev => ({ ...prev, [row.booking_id]: e.target.value }))}
+                      />
+                      {open && !row.checked_in_at && (
+                        <>
+                          <Button size="sm" className="min-h-[44px]" disabled={busy}
+                            onClick={() => registerCheckin(row.booking_id, true)}>
+                            {busy ? 'Registrando...' : 'Compareceu (com senha)'}
+                          </Button>
+                          <Button size="sm" variant="outline" className="min-h-[44px]" disabled={busy}
+                            onClick={() => registerCheckin(row.booking_id, false)}>
+                            Compareceu (sem senha)
+                          </Button>
+                        </>
+                      )}
+                      {(open || row.booking_status === 'completed') &&
+                        row.confirmation_status !== 'confirmed' && (
+                        <>
+                          <Button size="sm" className="min-h-[44px]" disabled={busy}
+                            onClick={() => confirmCheckout(row.booking_id, true)}>
+                            {busy ? 'Confirmando...' : 'Confirmar saída com senha'}
+                          </Button>
+                          {row.checked_in_at && !row.checked_out_at && (
+                            <Button size="sm" variant="outline" className="min-h-[44px]" disabled={busy}
+                              onClick={() => confirmCheckout(row.booking_id, false)}>
+                              Registrar saída sem senha
+                            </Button>
+                          )}
+                        </>
+                      )}
+                      {!row.has_attendance_code && open && (
+                        <Button size="sm" variant="outline" className="min-h-[44px]" disabled={busy}
+                          onClick={() => issueAttendanceCode(row.booking_id)}>
+                          Gerar senha para o cliente
+                        </Button>
+                      )}
+                    </div>
+                    {issuedCodes[row.booking_id] && (
+                      <p className="text-sm">
+                        Senha do cliente: <strong>{issuedCodes[row.booking_id]}</strong>
+                        {' '}(informe a ele; vale na chegada e na saída)
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </CardContent>
+          </Card>
+        )}
+
+        {/* Comprovação do cliente: contestações e prazo automático */}
+        {(canManageAllBookings || isCompanyOwner) && (
+          <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20 w-full">
+            <CardHeader>
+              <CardTitle>Comprovação de procedimento concluído</CardTitle>
+              <CardDescription>
+                A comissão do funcionário fixo só nasce com a confirmação do
+                cliente, do gestor ou automática depois do prazo.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="flex flex-wrap items-end gap-2">
+                <div>
+                  <label className="text-sm text-muted-foreground" htmlFor="auto-hours">
+                    Confirmação automática após (horas sem resposta, só com presença: check-in ou pagamento)
+                  </label>
+                  <Input id="auto-hours" inputMode="numeric" className="w-28 min-h-[44px]"
+                    value={autoHours} onChange={(e) => setAutoHours(e.target.value)} />
+                </div>
+                <Button className="min-h-[44px]" disabled={confirmationBusy === 'settings'}
+                  onClick={saveAutoHours}>
+                  {confirmationBusy === 'settings' ? 'Salvando...' : 'Salvar prazo'}
+                </Button>
+              </div>
+              {bookings.filter(b => ['contested','expired_no_presence'].includes(confirmations[b.id]?.status)).length === 0 ? (
+                <p className="text-sm text-muted-foreground">Nenhuma contestação ou prazo vencido sem presença pendente.</p>
+              ) : (
+                bookings.filter(b => ['contested','expired_no_presence'].includes(confirmations[b.id]?.status)).map(b => (
+                  <div key={b.id} className="rounded-md border border-destructive/40 p-3 space-y-2">
+                    <p className="text-sm">
+                      <strong>{b.client?.name || 'Cliente'}</strong>{' '}
+                      {confirmations[b.id].status === 'contested'
+                        ? 'contestou'
+                        : 'não confirmou e não há sinal de presença (sem check-in e sem pagamento) em'}{' '}
+                      {b.combo_id ? b.combo?.name : b.service?.name} com {b.employee?.name || 'profissional'}.
+                    </p>
+                    {confirmations[b.id].contest_reason && (
+                      <p className="text-sm text-muted-foreground">
+                        Motivo: {confirmations[b.id].contest_reason}
+                      </p>
+                    )}
+                    <Input aria-label="Motivo da decisão do gestor" placeholder="Motivo da decisão"
+                      className="min-h-[44px]"
+                      value={reasonInputs[b.id] || ''}
+                      onChange={(e) => setReasonInputs(prev => ({ ...prev, [b.id]: e.target.value }))} />
+                    <div className="flex flex-wrap gap-2">
+                      <Button size="sm" className="min-h-[44px]" disabled={confirmationBusy === b.id}
+                        onClick={() => managerDecide(b.id, true)}>
+                        Confirmar procedimento
+                      </Button>
+                      <Button size="sm" variant="destructive" className="min-h-[44px]"
+                        disabled={confirmationBusy === b.id}
+                        onClick={() => managerDecide(b.id, false)}>
+                        Recusar (sem comissão)
+                      </Button>
+                      <Button size="sm" variant="outline" className="min-h-[44px]"
+                        disabled={confirmationBusy === b.id}
+                        onClick={() => managerNoShow(b.id)}>
+                        Marcar falta do cliente
+                      </Button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </CardContent>
+          </Card>
+        )}
+
         {/* Bookings List */}
         <div className="flex flex-col lg:grid lg:grid-cols-3 w-full  justify-center gap-6 ">
           {filteredBookings.length === 0 ? (
@@ -603,16 +1043,12 @@ export default function BusinessBookings() {
                           <div className={`w-2 h-2 rounded-full ${paymentConfig[booking.payment_status as keyof typeof paymentConfig].color} mr-1`}></div>
                           {paymentConfig[booking.payment_status as keyof typeof paymentConfig].label}
                         </Badge>
-                        {(() => {
-                          const pm = (booking as any).payment_method ?? "local";
-                          const cfg = paymentMethodConfig[pm] ?? paymentMethodConfig.local;
-                          return (
-                            <Badge variant="outline">
-                              <div className={`w-2 h-2 rounded-full ${cfg.color} mr-1`}></div>
-                              {cfg.label}
-                            </Badge>
-                          );
-                        })()}
+                        <Badge variant="outline">
+                          {paymentAttendanceLabel({
+                            paymentMethod: booking.payment_method,
+                            paymentStatus: booking.payment_status,
+                          })}
+                        </Badge>
                       </div>
 
                       {/* Service & Price */}
@@ -731,6 +1167,188 @@ export default function BusinessBookings() {
                       </div>
                     )}
                   </div>
+
+
+                      {canAct && ['pending', 'confirmed'].includes(booking.booking_status) && (
+                        <div className="mt-4 space-y-2 rounded-lg border border-primary/30 p-3">
+                          <div className="flex flex-wrap gap-2">
+                            <Badge variant="outline">
+                              {paymentAttendanceLabel({
+                                paymentMethod: booking.payment_method,
+                                paymentStatus: booking.payment_status,
+                              })}
+                            </Badge>
+                            {attendanceCodes[booking.id] ? (
+                              <Badge variant="secondary">Senha de atendimento enviada ao cliente</Badge>
+                            ) : (
+                              <Badge variant="secondary">Sem senha de atendimento</Badge>
+                            )}
+                            {booking.checked_in_at && (
+                              <Badge variant="secondary">
+                                Compareceu em {new Date(booking.checked_in_at).toLocaleString('pt-BR')}
+                              </Badge>
+                            )}
+                            {booking.checked_out_at && (
+                              <Badge variant="secondary">
+                                Saída registrada em {new Date(booking.checked_out_at).toLocaleString('pt-BR')}
+                              </Badge>
+                            )}
+                          </div>
+                          {issuedCodes[booking.id] && (
+                            <p className="text-sm">
+                              Senha do cliente: <strong>{issuedCodes[booking.id]}</strong>
+                              {' '}(informe a ele; vale na chegada e na saída)
+                            </p>
+                          )}
+                          <Input
+                            aria-label="Senha de atendimento informada pelo cliente"
+                            inputMode="numeric"
+                            placeholder="Senha informada pelo cliente"
+                            className="min-h-[44px]"
+                            value={codeInputs[booking.id] || ''}
+                            onChange={(e) => setCodeInputs(prev => ({ ...prev, [booking.id]: e.target.value }))}
+                          />
+                          <div className="flex flex-wrap gap-2">
+                            {!booking.checked_in_at && (
+                              <>
+                                <Button size="sm" className="min-h-[44px]"
+                                  disabled={confirmationBusy === booking.id}
+                                  onClick={() => registerCheckin(booking.id, true)}>
+                                  {confirmationBusy === booking.id ? 'Registrando...' : 'Compareceu (com senha)'}
+                                </Button>
+                                <Button size="sm" variant="outline" className="min-h-[44px]"
+                                  disabled={confirmationBusy === booking.id}
+                                  onClick={() => registerCheckin(booking.id, false)}>
+                                  Compareceu (sem senha)
+                                </Button>
+                              </>
+                            )}
+                            <Button size="sm" className="min-h-[44px]"
+                              disabled={confirmationBusy === booking.id}
+                              onClick={() => confirmCheckout(booking.id, true)}>
+                              {confirmationBusy === booking.id ? 'Confirmando...' : 'Confirmar saída com senha'}
+                            </Button>
+                            {booking.checked_in_at && !booking.checked_out_at && (
+                              <Button size="sm" variant="outline" className="min-h-[44px]"
+                                disabled={confirmationBusy === booking.id}
+                                onClick={() => confirmCheckout(booking.id, false)}>
+                                Registrar saída sem senha
+                              </Button>
+                            )}
+                            {!attendanceCodes[booking.id] && (
+                              <Button size="sm" variant="outline" className="min-h-[44px]"
+                                disabled={confirmationBusy === booking.id}
+                                onClick={() => issueAttendanceCode(booking.id)}>
+                                Gerar senha para o cliente
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                      {booking.booking_status === 'completed' && confirmations[booking.id] && (() => {
+                        const conf = confirmations[booking.id];
+                        const busy = confirmationBusy === booking.id;
+                        const canDecide = canManageAllBookings || isCompanyOwner;
+                        return (
+                          <div className="mt-4 space-y-2 rounded-lg border border-primary/30 p-3">
+                            <Badge variant={conf.status === 'confirmed' ? 'default' : conf.status === 'contested' ? 'destructive' : 'secondary'}>
+                              {confirmationLabel(conf)}
+                            </Badge>
+                            {conf.status === 'awaiting' && (
+                              <p className="text-xs text-muted-foreground">
+                                {conf.presence_signal
+                                  ? `Presença registrada (${conf.presence_signal === 'check_in' ? 'check-in' : 'pagamento'}). Sem resposta, confirma automaticamente em ${new Date(conf.deadline_at).toLocaleString('pt-BR')}.`
+                                  : `Sem sinal de presença (sem check-in e sem pagamento): se o cliente não confirmar até ${new Date(conf.deadline_at).toLocaleString('pt-BR')}, vence sem comissão e vai para o gestor.`}
+                              </p>
+                            )}
+                            {conf.status === 'expired_no_presence' && (
+                              <p className="text-xs text-muted-foreground">
+                                Prazo vencido sem confirmação e sem presença: sem comissão.
+                                O gestor pode confirmar com motivo ou marcar falta do cliente.
+                              </p>
+                            )}
+                            {conf.status === 'contested' && (
+                              <p className="text-xs text-muted-foreground">
+                                Motivo: {conf.contest_reason}. Aguardando decisão do gestor.
+                              </p>
+                            )}
+                            {conf.status === 'confirmed' && conf.confirmed_at && (
+                              <p className="text-xs text-muted-foreground">
+                                {new Date(conf.confirmed_at).toLocaleString('pt-BR')}
+                                {conf.decision_reason ? ` · ${conf.decision_reason}` : ''}
+                              </p>
+                            )}
+                            {['awaiting', 'expired_no_presence'].includes(conf.status) && canAct && (
+                              <div className="space-y-2">
+                                <div className="flex gap-2">
+                                  <Input aria-label="Senha de atendimento informada pelo cliente" inputMode="numeric"
+                                    placeholder="Senha do cliente" className="min-h-[44px]"
+                                    value={codeInputs[booking.id] || ''}
+                                    onChange={(e) => setCodeInputs(prev => ({ ...prev, [booking.id]: e.target.value }))} />
+                                  <Button size="sm" className="min-h-[44px]" disabled={busy}
+                                    onClick={() => confirmCheckout(booking.id, true)}>
+                                    {busy ? 'Confirmando...' : 'Confirmar saída com senha'}
+                                  </Button>
+                                </div>
+                                {booking.checked_in_at && !booking.checked_out_at && (
+                                  <Button size="sm" variant="outline" className="min-h-[44px] w-full"
+                                    disabled={busy} onClick={() => confirmCheckout(booking.id, false)}>
+                                    Registrar saída sem senha
+                                  </Button>
+                                )}
+                                {!attendanceCodes[booking.id] && (
+                                  <Button size="sm" variant="outline" className="min-h-[44px] w-full"
+                                    disabled={busy} onClick={() => issueAttendanceCode(booking.id)}>
+                                    Gerar senha para o cliente
+                                  </Button>
+                                )}
+                                {issuedCodes[booking.id] && (
+                                  <p className="text-sm">
+                                    Senha do cliente: <strong>{issuedCodes[booking.id]}</strong>
+                                  </p>
+                                )}
+                                <Button size="sm" variant="outline" className="min-h-[44px] w-full"
+                                  disabled={busy} onClick={() => issueConfirmation(booking.id)}>
+                                  {busy ? 'Gerando...' : 'Gerar link de confirmação para o cliente'}
+                                </Button>
+                                {issued[booking.id] && (
+                                  <div className="space-y-1 text-sm">
+                                    <p className="break-all text-xs text-muted-foreground">{issued[booking.id].link}</p>
+                                    <Button size="sm" variant="ghost" className="min-h-[44px]"
+                                      onClick={() => navigator.clipboard?.writeText(issued[booking.id].link)}>
+                                      Copiar link
+                                    </Button>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                            {canDecide && ['awaiting', 'contested', 'expired_no_presence'].includes(conf.status) && (
+                              <div className="space-y-2">
+                                <Input aria-label="Motivo da decisão do gestor" placeholder="Motivo (ex.: cliente sem celular)"
+                                  className="min-h-[44px]"
+                                  value={reasonInputs[booking.id] || ''}
+                                  onChange={(e) => setReasonInputs(prev => ({ ...prev, [booking.id]: e.target.value }))} />
+                                <div className="flex flex-wrap gap-2">
+                                  <Button size="sm" className="min-h-[44px]" disabled={busy}
+                                    onClick={() => managerDecide(booking.id, true)}>
+                                    Gestor confirma
+                                  </Button>
+                                  {conf.status !== 'awaiting' && (
+                                    <Button size="sm" variant="destructive" className="min-h-[44px]" disabled={busy}
+                                      onClick={() => managerDecide(booking.id, false)}>
+                                      Gestor recusa
+                                    </Button>
+                                  )}
+                                  <Button size="sm" variant="outline" className="min-h-[44px]" disabled={busy}
+                                    onClick={() => managerNoShow(booking.id)}>
+                                    Marcar falta do cliente
+                                  </Button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                   {booking.notes && (
                     <div className="mt-4 p-3 bg-background/50 rounded-lg">

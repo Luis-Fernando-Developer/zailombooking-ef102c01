@@ -70,6 +70,7 @@ export default function MyPayslips() {
   >(null);
   const [myVacations, setMyVacations] = useState<MyVacation[]>([]);
   const [myCommissions, setMyCommissions] = useState<CommissionEntry[]>([]);
+  const [myConfirmations, setMyConfirmations] = useState<any[]>([]);
   const [vacDraft, setVacDraft] = useState(
     { start_date: "", days: "30", sold_days: "0", advance_thirteenth: false },
   );
@@ -147,6 +148,14 @@ export default function MyPayslips() {
           ...c, amount: Number(c.amount),
           rule_value: c.rule_value == null ? null : Number(c.rule_value),
         })));
+        await supabase.rpc("completion_process_due", { p_company: companyData.id });
+        const { data: confRows } = await supabase
+          .from("booking_completion_confirmations")
+          .select("status,confirmed_channel,deadline_at,contest_reason,requested_at")
+          .eq("company_id", companyData.id).eq("employee_id", employee.id)
+          .in("status", ["awaiting", "contested", "expired_no_presence"])
+          .order("requested_at", { ascending: false });
+        setMyConfirmations(confRows || []);
       }
       const isOwner = String(companyData.owner_email ?? "").trim().toLowerCase() ===
         String(authData.user.email ?? "").trim().toLowerCase();
@@ -299,7 +308,7 @@ export default function MyPayslips() {
             Só aparecem os holerites que o RH já disponibilizou, e só os seus.
           </p>
         </div>
-        {myCommissions.length > 0 && (() => {
+        {(myCommissions.length > 0 || myConfirmations.length > 0) && (() => {
           const summary = summarizeCommissions(myCommissions);
           return (
             <Card className="print:hidden">
@@ -317,6 +326,18 @@ export default function MyPayslips() {
                   <div key={i} className="flex justify-between gap-2">
                     <span className="text-muted-foreground">Serviço em {formatDateBR(c.service_date)}</span>
                     <span>{formatBRL(Number(c.amount))}</span>
+                  </div>
+                ))}
+                {myConfirmations.map((c, i) => (
+                  <div key={`conf-${i}`} className="flex justify-between gap-2">
+                    <span className={c.status === "contested" ? "text-destructive" : "text-muted-foreground"}>
+                      {c.status === "contested"
+                        ? `Contestado pelo cliente: ${c.contest_reason || ""}`
+                        : c.status === "expired_no_presence"
+                          ? "Prazo vencido sem presença do cliente: aguardando o gestor, sem comissão por enquanto"
+                          : `Aguardando confirmação do cliente (prazo ${new Date(c.deadline_at).toLocaleString("pt-BR")}; automática só com presença)`}
+                    </span>
+                    <span className="text-muted-foreground">ainda não conta</span>
                   </div>
                 ))}
                 {myCommissions.length > 10 && (

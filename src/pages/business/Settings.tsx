@@ -13,6 +13,7 @@ import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 import { LandingPageCustomizer } from "@/components/business/LandingPageCustomizer";
 import { PaymentSettings } from "@/components/business/PaymentSettings";
+import { ServicePointsManager } from "@/components/business/ServicePointsManager";
 import { usePermissions } from "@/hooks/use-permissions";
 import type { User } from "@supabase/supabase-js";
 
@@ -396,6 +397,10 @@ export default function BusinessSettings() {
             <CardContent><PaymentSettings companyId={company.id} companyName={company.name} canManage={canManageSettings} showOnlinePayment={false} showAutonomousShare={false} showPaymentMethods /></CardContent>
           </Card>
         )}
+
+        <div className="flex w-full flex-col">
+          <ServicePointsManager companyId={company.id} />
+        </div>
 
         {canViewPlan && (
           <Card className="flex w-full flex-col">

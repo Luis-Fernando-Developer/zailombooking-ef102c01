@@ -17,6 +17,92 @@ serve(async (req) => {
     const supabaseClient = createClient(supabaseUrl, supabaseServiceKey);
 
     const body = await req.json();
+
+    // ─────────────────────────────────────────────
+    // MODO SENHA DE ATENDIMENTO: e-mail com a senha do
+    // agendamento (chegada + saída), chamado pela tela de sucesso
+    // do cliente. Best-effort. A senha vinda do navegador só é
+    // enviada se conferir com o hash no banco; se o agendamento
+    // ainda não tem senha, ela é gerada aqui. Se já existe e o
+    // texto não veio, não envia e-mail sem a senha.
+    // ─────────────────────────────────────────────
+    if (body?.booking_attendance_code === true) {
+      const bookingId = body.booking_id;
+      if (!bookingId || typeof bookingId !== "string") {
+        return new Response(JSON.stringify({ ok: false, skipped: "booking_id_missing" }), {
+          status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      const { data: bk } = await supabaseClient
+        .from("bookings")
+        .select(`
+          id, company_id, booking_date, booking_time, booking_status,
+          payment_status, payment_method,
+          client:clients(name, email),
+          company:companies(name),
+          service:services(name),
+          employee:employees(name)
+        `)
+        .eq("id", bookingId)
+        .maybeSingle();
+      const booking: any = bk;
+      const clientEmail = booking?.client?.email;
+      if (!booking || !clientEmail) {
+        return new Response(JSON.stringify({ ok: false, skipped: "no_client_email" }), {
+          status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      const { data: resolved } = await supabaseClient.rpc(
+        "booking_attendance_code_issue_for_service",
+        { p_booking_id: bookingId, p_code: body.attendance_code ?? null },
+      );
+      const attendanceCode = typeof resolved === "string" && resolved ? resolved : null;
+      if (!attendanceCode) {
+        return new Response(JSON.stringify({ ok: false, skipped: "code_unavailable" }), {
+          status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      const resendKey = Deno.env.get("RESEND_API_KEY");
+      if (!resendKey) {
+        return new Response(JSON.stringify({ ok: false, skipped: "email_not_configured" }), {
+          status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      const esc = (v: unknown) => String(v ?? "")
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+      const [y, m, d] = String(booking.booking_date ?? "").split("-");
+      const dateBR = y && m && d ? `${d}/${m}/${y}` : String(booking.booking_date ?? "");
+      const timeStr = String(booking.booking_time ?? "").slice(0, 5);
+      const paymentLine = String(booking.payment_status ?? "").toLowerCase() === "confirmed"
+        ? "Pagamento confirmado."
+        : String(booking.payment_method ?? "").toLowerCase() === "online"
+          ? "Pagamento online pendente."
+          : "Pagamento no local, na hora do atendimento.";
+      const emailRes = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${resendKey}` },
+        body: JSON.stringify({
+          from: "Zailom Booking <atendimento@suport-mail.booking.zailom.com>",
+          to: [clientEmail],
+          subject: `Sua senha de atendimento em ${booking.company?.name ?? "Zailom Booking"}: ${attendanceCode}`,
+          html: `<div style="font-family: sans-serif; padding: 20px;">
+            <h2>Olá ${esc(booking.client?.name)}!</h2>
+            <p>Seu agendamento em <strong>${esc(booking.company?.name)}</strong> foi registrado.</p>
+            <p>${esc(booking.service?.name)}${booking.employee?.name ? ` com ${esc(booking.employee.name)}` : ""}<br>
+            ${esc(dateBR)}${timeStr ? ` às ${esc(timeStr)}` : ""}<br>${esc(paymentLine)}</p>
+            <p style="font-size: 16px;">Sua senha de atendimento:</p>
+            <p style="font-size: 36px; font-weight: bold; letter-spacing: 6px; margin: 8px 0;">${esc(attendanceCode)}</p>
+            <p>Informe esta senha <strong>na chegada</strong> e <strong>na saída</strong>.
+            Sem a senha, a equipe localiza você pelo nome ou CPF.</p>
+          </div>`,
+        }),
+      });
+      return new Response(JSON.stringify({ ok: emailRes.ok, email_sent: emailRes.ok }), {
+        status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
     const { user_id, company_id, name, email, phone, cpf, password, signup_flow, redirectTo, returnTo } = body;
     const normalizedEmail = String(email ?? "").trim().toLowerCase();
 
