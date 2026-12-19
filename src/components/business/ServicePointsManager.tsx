@@ -78,9 +78,11 @@ export function ServicePointsManager({ companyId }: Props) {
         db
           .from("service_point_employees")
           .select(
-            "company_id,employee_id,service_point_id,employee:employees(name)",
+            "company_id,employee_id,service_point_id,work_date,status,employee:employees(name)",
           )
-          .eq("company_id", companyId),
+          .eq("company_id", companyId)
+          .eq("work_date", today)
+          .eq("status", "active"),
         db
           .from("employee_temporary_pauses")
           .select(
@@ -109,8 +111,8 @@ export function ServicePointsManager({ companyId }: Props) {
         employee_id: row.employee_id,
         service_point_id: row.service_point_id,
         service_point_name: pointName.get(row.service_point_id) ?? "",
-        work_date: today,
-        status: "active" as const,
+        work_date: row.work_date,
+        status: row.status,
         claimed_at: "",
         released_at: null,
         release_reason: null,
