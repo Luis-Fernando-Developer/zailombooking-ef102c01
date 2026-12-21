@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   Trash2,
   Users,
+  Info,
 } from "lucide-react";
 import { BusinessLayout } from "@/components/business/BusinessLayout";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -22,6 +23,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -64,6 +67,12 @@ import {
   type EsocialEventType,
   type TerminationType,
 } from "@/lib/esocial";
+import {
+  TP_JORNADA_LABEL, TP_JORNADA_MANUAL_CODES, journeyDescription, journeyWarnings,
+} from "@/lib/esocialJourney";
+import {
+  loadJourneyRows, queueJourneyEvents, type JourneyRow,
+} from "@/lib/esocialJourneyQueue";
 
 /**
  * eSocial (fundação, 16/12/2026): configuração do empregador, dados
@@ -298,6 +307,11 @@ export default function HrEsocial() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [typeFilter, setTypeFilter] = useState("all");
   const [markingId, setMarkingId] = useState<string | null>(null);
+  const [journeyRows, setJourneyRows] = useState<JourneyRow[]>([]);
+  const [journeySelected, setJourneySelected] = useState<Set<string>>(new Set());
+  const [journeyBusy, setJourneyBusy] = useState<string | null>(null);
+  const [journeyInfoOpen, setJourneyInfoOpen] = useState(false);
+  const [overrideDraft, setOverrideDraft] = useState<Record<string, { code: string; reason: string }>>({});
   const [markingBatch, setMarkingBatch] = useState(false);
 
   const { hasPermission, loading: permissionLoading, userRole } =
@@ -421,6 +435,81 @@ export default function HrEsocial() {
       });
     }
     setEvents(eventRows.data ?? []);
+    try {
+      const rows = await loadJourneyRows(companyId);
+      setJourneyRows(rows);
+      setJourneySelected(new Set(
+        rows.filter((r) => r.derived.code && !r.alreadyUpdated)
+          .map((r) => r.employee.id),
+      ));
+    } catch {
+      setJourneyRows([]);
+    }
+  }
+
+  async function saveJourneyOverride(row: JourneyRow) {
+    if (!company || journeyBusy) return;
+    const draft = overrideDraft[row.employee.id];
+    const code = draft?.code ? Number(draft.code) : null;
+    setJourneyBusy(`override-${row.employee.id}`);
+    try {
+      const { error } = await supabase.from("employee_esocial_journey").upsert({
+        company_id: company.id, employee_id: row.employee.id,
+        tp_jornada_override: code,
+        override_reason: code ? (draft?.reason || null) : null,
+        override_by: code ? user?.id ?? null : null,
+        override_at: code ? new Date().toISOString() : null,
+        updated_at: new Date().toISOString(),
+      }, { onConflict: "company_id,employee_id" });
+      if (error) throw error;
+      const queued = await queueJourneyEvents({
+        companyId: company.id, userId: user?.id ?? null,
+        changeDate: new Date().toISOString().slice(0, 10),
+        description: code
+          ? `Ajuste manual do código de jornada${draft?.reason ? `: ${draft.reason}` : ""}`
+          : "Remoção do ajuste manual do código de jornada",
+        employeeIds: [row.employee.id], force: true,
+      });
+      toast({
+        title: code ? "Código ajustado manualmente" : "Ajuste manual removido",
+        description: queued.queued
+          ? "S-2206 gerado na fila de eventos para conferir e transmitir."
+          : queued.warnings[0] ?? "Nenhum evento novo necessário.",
+      });
+      await loadCompanyData(company.id);
+    } catch (e: any) {
+      toast({ title: "Não foi possível salvar o ajuste", description: e.message, variant: "destructive" });
+    } finally {
+      setJourneyBusy(null);
+    }
+  }
+
+  async function generateJourneyMass() {
+    if (!company || journeyBusy) return;
+    if (!savedSettings) {
+      toast({ title: "Salve a configuração primeiro", variant: "destructive" });
+      return;
+    }
+    setJourneyBusy("mass");
+    try {
+      const result = await queueJourneyEvents({
+        companyId: company.id, userId: user?.id ?? null,
+        changeDate: "2026-12-16",
+        description: "Emenda Constitucional 141/2026",
+        employeeIds: [...journeySelected], force: true,
+      });
+      toast({
+        title: `${result.queued} S-2206 gerado(s) na fila`,
+        description:
+          `${result.pending} com pendência explicada. Transmita até 15/01/2027 pelo botão de transmitir eventos validados.` +
+          (result.warnings.length ? ` Avisos: ${result.warnings.slice(0, 2).join(" ")}` : ""),
+      });
+      await loadCompanyData(company.id);
+    } catch (e: any) {
+      toast({ title: "Não foi possível gerar os S-2206", description: e.message, variant: "destructive" });
+    } finally {
+      setJourneyBusy(null);
+    }
   }
 
   const selectedEmployee = useMemo(
@@ -780,7 +869,7 @@ export default function HrEsocial() {
         Boolean(date && date >= periodStart && date <= periodEnd);
       const employeeById = new Map(employees.map((e) => [e.id, e]));
 
-      const [terminations, vacations, absences, runs, existing] = await Promise.all([
+      const [terminations, vacations, absences, runs, existing, patSegments, patLeaves] = await Promise.all([
         supabase.from("employee_terminations").select("*")
           .eq("company_id", company.id).neq("status", "cancelled"),
         supabase.from("employee_vacations").select("*")
@@ -792,6 +881,10 @@ export default function HrEsocial() {
           .in("status", ["calculated", "published", "paid"]),
         supabase.from("esocial_events")
           .select("reference_key,status").eq("company_id", company.id),
+        supabase.from("employee_paternity_leave_segments").select("*")
+          .eq("company_id", company.id),
+        supabase.from("employee_paternity_leaves").select("id,status,absence_id")
+          .eq("company_id", company.id),
       ]);
       for (const r of [terminations, vacations, absences, runs, existing])
         if (r.error) throw r.error;
@@ -851,12 +944,25 @@ export default function HrEsocial() {
         if (!latestGross.has(slip.employee_id))
           latestGross.set(slip.employee_id, Number(slip.gross_total));
 
-      // S-2200 — admissões do período
+      // S-2200 — admissões do período, já com a jornada derivada
+      // da escala (horContratual). Sem jornada derivável, o evento
+      // entra com erro explicado em vez de sair sem jornada.
+      const journeyByEmployee = new Map(
+        journeyRows.map((r) => [r.employee.id, r]),
+      );
       for (const employee of employees) {
         if (!inPeriod(employee.admission_date)) continue;
+        const jrow = journeyByEmployee.get(employee.id);
         const input = {
           employee,
           fixedSalary: latestGross.get(employee.id) ?? null,
+          journey: jrow ? {
+            tpJornada: jrow.derived.code,
+            weeklyHours: jrow.derived.weeklyHours,
+            description: journeyDescription(jrow.input, employee.admission_date ?? ""),
+            night: jrow.derived.night,
+            pendingReason: jrow.derived.pendingReason,
+          } : null,
         };
         push("S-2200", `S-2200:${employee.id}`, employee.id,
           validateS2200(settings, input),
@@ -897,10 +1003,35 @@ export default function HrEsocial() {
           () => buildS2230Xml(settings, input, opts()),
           "employee_vacations", v.id);
       }
+      // S-2230 da licença-paternidade: um evento por trecho, com o
+      // motivo 46–52 do trecho. A ausência espelhada não duplica.
+      const activeLeaveIds = new Set(
+        (patLeaves.data ?? []).filter((l: Row) => l.status !== "cancelled")
+          .map((l: Row) => l.id),
+      );
+      const paternityAbsenceIds = new Set(
+        (patLeaves.data ?? []).map((l: Row) => l.absence_id).filter(Boolean),
+      );
+      for (const seg of patSegments.data ?? []) {
+        const employee = employeeById.get(seg.employee_id);
+        if (!employee || !inPeriod(seg.start_date)) continue;
+        if (!activeLeaveIds.has(seg.leave_id)) continue;
+        if (!seg.reason_code) continue; // regra antiga: sem S-2230 obrigatório
+        const input = {
+          employee, absenceType: "paternity_leave",
+          startDate: seg.start_date, endDate: seg.end_date,
+          reason: seg.label ?? null, reasonCode: String(seg.reason_code),
+        };
+        push("S-2230", `S-2230:paternity:${seg.id}`, employee.id,
+          validateS2230(settings, input),
+          () => buildS2230Xml(settings, input, opts()),
+          "employee_paternity_leave_segments", seg.id);
+      }
       for (const a of absences.data ?? []) {
         const employee = employeeById.get(a.employee_id);
         if (!employee || !inPeriod(a.start_date)) continue;
         if (vacationAbsenceIds.has(a.id)) continue;
+        if (paternityAbsenceIds.has(a.id)) continue;
         if (!["vacation", "sick_leave", "leave"].includes(a.absence_type)) continue;
         const input = {
           employee, absenceType: a.absence_type as string,
@@ -1218,6 +1349,7 @@ export default function HrEsocial() {
           <TabsList>
             <TabsTrigger value="configuracao">Configuração</TabsTrigger>
             <TabsTrigger value="funcionarios">Dados dos funcionários</TabsTrigger>
+            <TabsTrigger value="jornada">Jornada dos vínculos</TabsTrigger>
             <TabsTrigger value="eventos">Eventos</TabsTrigger>
           </TabsList>
 
@@ -1750,13 +1882,146 @@ export default function HrEsocial() {
             )}
           </TabsContent>
 
+
+          <TabsContent value="jornada" className="space-y-6">
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  Jornada dos vínculos (EC 141/2026)
+                  <Popover open={journeyInfoOpen} onOpenChange={setJourneyInfoOpen}>
+                    <PopoverTrigger asChild>
+                      <button type="button" aria-label="O que significam os códigos de jornada"
+                        className="text-muted-foreground hover:text-foreground"
+                        onMouseEnter={() => setJourneyInfoOpen(true)}
+                        onMouseLeave={() => setJourneyInfoOpen(false)}>
+                        <Info className="h-4 w-4" />
+                      </button>
+                    </PopoverTrigger>
+                    <PopoverContent className="w-[min(92vw,28rem)] max-h-[70vh] overflow-y-auto text-sm space-y-2"
+                      onMouseEnter={() => setJourneyInfoOpen(true)}
+                      onMouseLeave={() => setJourneyInfoOpen(false)}>
+                      <p>O código traduz o padrão de folgas da escala para o eSocial.
+                        Confira a frase de cada funcionário; se a prática da empresa
+                        for outra, ajuste manualmente — o ajuste fica gravado.</p>
+                      {TP_JORNADA_MANUAL_CODES.map((code) => (
+                        <p key={code}><strong>{code}:</strong> {TP_JORNADA_LABEL[code]}</p>
+                      ))}
+                    </PopoverContent>
+                  </Popover>
+                </CardTitle>
+                <CardDescription>
+                  Atualização em massa pelo S-2206 com data de alteração
+                  16/12/2026, para transmitir até 15/01/2027. O código vem da
+                  escala 5x2/12x36 e da jornada configurada; quem não tiver
+                  jornada configurada fica pendente, sem código chutado.
+                  Desmarque só quem o contador confirmar que já está certo
+                  no eSocial (exceção do código 2/7/9 com até 42h).
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <Button disabled={journeyBusy !== null || !journeySelected.size}
+                  onClick={() => void generateJourneyMass()}>
+                  {journeyBusy === "mass"
+                    ? "Gerando..."
+                    : `Gerar S-2206 dos selecionados (${journeySelected.size})`}
+                </Button>
+                {journeyRows.length === 0 && (
+                  <p className="text-sm text-muted-foreground">
+                    Nenhum funcionário fixo ativo, ou as tabelas da jornada
+                    ainda não foram aplicadas no banco.
+                  </p>
+                )}
+                {journeyRows.map((row) => {
+                  const draft = overrideDraft[row.employee.id] ?? {
+                    code: row.input.overrideCode ? String(row.input.overrideCode) : "",
+                    reason: row.overrideReason ?? "",
+                  };
+                  const warnings = journeyWarnings(row.derived, "2026-12-16");
+                  return (
+                    <div key={row.employee.id} className="border rounded-md p-3 space-y-2">
+                      <div className="flex flex-wrap items-start gap-3">
+                        <Checkbox
+                          className="mt-1 h-5 w-5"
+                          checked={journeySelected.has(row.employee.id)}
+                          disabled={!row.derived.code}
+                          onCheckedChange={(checked) => setJourneySelected((prev) => {
+                            const next = new Set(prev);
+                            if (checked) next.add(row.employee.id);
+                            else next.delete(row.employee.id);
+                            return next;
+                          })}
+                          aria-label={`Selecionar ${row.employee.name}`}
+                        />
+                        <div className="flex-1 min-w-[220px] text-sm space-y-1">
+                          <p className="font-medium">
+                            {row.employee.name}
+                            {row.employee.registration_number
+                              ? ` · matrícula ${String(row.employee.registration_number).padStart(4, "0")}` : ""}
+                            {row.employee.sectorName ? ` · ${row.employee.sectorName}` : ""}
+                          </p>
+                          {row.derived.code ? (
+                            <p className="text-muted-foreground">
+                              Código <strong>{row.derived.code}</strong> — {TP_JORNADA_LABEL[row.derived.code]} ·{" "}
+                              {String(row.derived.weeklyHours).replace(".", ",")}h/semana ·{" "}
+                              {row.input.model ?? "modelo manual"}
+                              {row.derived.source === "manual" && " · ajustado manualmente"}
+                              {row.alreadyUpdated && " · já atualizado"}
+                            </p>
+                          ) : (
+                            <p className="font-medium text-destructive">
+                              Pendente: {row.derived.pendingReason}
+                            </p>
+                          )}
+                          {warnings.map((w) => (
+                            <p key={w} className="font-medium text-amber-600 dark:text-amber-400">{w}</p>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-end gap-2 pl-8">
+                        <Field label="Ajuste manual do código">
+                          <Select value={draft.code || NONE}
+                            onValueChange={(v) => setOverrideDraft((d) => ({
+                              ...d,
+                              [row.employee.id]: { ...draft, code: v === NONE ? "" : v },
+                            }))}>
+                            <SelectTrigger className="w-64"><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value={NONE}>Automático pela escala</SelectItem>
+                              {TP_JORNADA_MANUAL_CODES.map((code) => (
+                                <SelectItem key={code} value={String(code)}>
+                                  {code} · {TP_JORNADA_LABEL[code]}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </Field>
+                        <Field label="Motivo do ajuste">
+                          <Input className="w-56" value={draft.reason}
+                            onChange={(e) => setOverrideDraft((d) => ({
+                              ...d, [row.employee.id]: { ...draft, reason: e.target.value },
+                            }))} />
+                        </Field>
+                        <Button variant="outline"
+                          disabled={journeyBusy !== null}
+                          onClick={() => void saveJourneyOverride(row)}>
+                          {journeyBusy === `override-${row.employee.id}` ? "Salvando..." : "Salvar ajuste"}
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </CardContent>
+            </Card>
+          </TabsContent>
+
           <TabsContent value="eventos" className="space-y-6">
             <Card>
               <CardHeader>
                 <CardTitle>Gerar eventos do período</CardTitle>
                 <CardDescription>
-                  S-1000 da empresa; S-2200 das admissões, S-2299 dos
-                  desligamentos e S-2230 das férias/afastamentos com início
+                  S-1000 da empresa; S-2200 das admissões (já com jornada),
+                  S-2299 dos desligamentos e S-2230 das férias,
+                  afastamentos e trechos de licença-paternidade com início
                   na competência; S-1200 da folha mensal calculada,
                   disponibilizada ou paga; S-1210 da folha paga. Quem não
                   passar na validação entra na fila com a lista do que

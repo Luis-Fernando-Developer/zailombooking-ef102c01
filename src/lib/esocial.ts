@@ -30,7 +30,7 @@ export const ESOCIAL_VER_PROC = "ZailomBooking-1.0";
 
 export type EsocialEnvironment = "restricted" | "production";
 export type EsocialEventType =
-  | "S-1000" | "S-2200" | "S-2299" | "S-2230" | "S-1200" | "S-1210";
+  | "S-1000" | "S-2200" | "S-2206" | "S-2299" | "S-2230" | "S-1200" | "S-1210";
 export type EsocialEventStatus =
   | "pending" | "validated" | "validation_error" | "exported" | "transmitted";
 
@@ -241,6 +241,7 @@ function eventId(
 const NAMESPACES: Record<EsocialEventType, string> = {
   "S-1000": "evtInfoEmpregador",
   "S-2200": "evtAdmissao",
+  "S-2206": "evtAltContratual",
   "S-2299": "evtDesligamento",
   "S-2230": "evtAfastTemp",
   "S-1200": "evtRemun",
@@ -378,6 +379,15 @@ export function validateS1000(
   return errors;
 }
 
+/** Jornada contratual (horContratual) derivada da escala (EC 141/2026). */
+export interface EsocialJourneyInput {
+  tpJornada: number | null;
+  weeklyHours: number | null;
+  description: string;
+  night: boolean;
+  pendingReason?: string | null;
+}
+
 export interface S2200Input {
   employee: EsocialEmployee;
   /** Salário fixo mensal (vrSalFx); sem ele o S-2200 fica incompleto. */
@@ -385,6 +395,8 @@ export interface S2200Input {
   /** codCateg; padrão conservador 101 (empregado geral CLT). */
   categoryCode?: string;
   jobTitle?: string | null;
+  /** Jornada derivada da escala; obrigatória na admissão nova. */
+  journey?: EsocialJourneyInput | null;
 }
 
 export function validateS2200(
@@ -399,6 +411,60 @@ export function validateS2200(
     errors.push(
       `Salário fixo de ${input.employee.name} desconhecido (sem holerite calculado para usar como referência)`,
     );
+  errors.push(...journeyErrors(input.journey, input.employee.admission_date ?? ""));
+  return errors;
+}
+
+/** Validação do tpJornada na data do fato (NT S-1.3 08/2026). */
+export function journeyErrors(
+  journey: EsocialJourneyInput | null | undefined,
+  changeDate: string,
+): string[] {
+  if (!journey || !journey.tpJornada) {
+    return [
+      journey?.pendingReason ??
+        "Jornada não derivável da escala: configure a jornada/escala do setor ou ajuste o código manualmente em RH → eSocial → Jornada dos vínculos.",
+    ];
+  }
+  const errors: string[] = [];
+  if (changeDate && changeDate < "2026-12-01" && journey.tpJornada >= 13) {
+    errors.push("Códigos de jornada 13–19 só valem a partir de 01/12/2026.");
+  }
+  if (changeDate >= "2026-12-16" && ![2, 7, 9].includes(journey.tpJornada) && journey.tpJornada < 13) {
+    errors.push("A partir de 16/12/2026 os códigos antigos 3–6 não são aceitos (EC 141/2026).");
+  }
+  if (!journey.weeklyHours || journey.weeklyHours <= 0) {
+    errors.push("Horas semanais da jornada (qtdHrsSem) não informadas.");
+  }
+  return errors;
+}
+
+export interface S2206Input {
+  employee: EsocialEmployee;
+  /** dtAlteracao (AAAA-MM-DD). */
+  changeDate: string;
+  /** dscAlt: descrição da alteração. */
+  description: string;
+  journey: EsocialJourneyInput | null;
+  categoryCode?: string;
+  jobTitle?: string | null;
+  terminationDate?: string | null;
+}
+
+export function validateS2206(
+  settings: EmployerEsocialSettings | null,
+  input: S2206Input,
+): string[] {
+  const errors = [
+    ...missingEmployer(settings),
+    ...missingEmployeeBasics(input.employee),
+    ...journeyErrors(input.journey, input.changeDate),
+  ];
+  if (!input.changeDate) errors.push("Data da alteração não informada");
+  if (input.employee.admission_date && input.changeDate < input.employee.admission_date)
+    errors.push("Data da alteração anterior à admissão");
+  if (input.terminationDate && input.changeDate > input.terminationDate)
+    errors.push("Data da alteração posterior ao desligamento");
   return errors;
 }
 
@@ -457,15 +523,19 @@ export const ABSENCE_REASON_CODES: Record<string, string> = {
   vacation: "15", // gozo de férias
   sick_leave: "03", // doença/acidente não relacionado ao trabalho
   leave: "05", // afastamento/licença (genérico — detalhar antes de transmitir)
+  // paternity_leave não tem código fixo: o motivo (46–52) vem do
+  // trecho da licença (employee_paternity_leave_segments).
 };
 
 export interface S2230Input {
   employee: EsocialEmployee;
-  /** vacation | sick_leave | leave (absence_type do Booking). */
+  /** vacation | sick_leave | leave | paternity_leave. */
   absenceType: string;
   startDate: string;
   endDate: string | null;
   reason?: string | null;
+  /** codMotAfast explícito (trecho de paternidade 46–52). */
+  reasonCode?: string | null;
 }
 
 export function validateS2230(
@@ -476,10 +546,18 @@ export function validateS2230(
     ...missingEmployer(settings),
     ...missingEmployeeBasics(input.employee),
   ];
-  if (!ABSENCE_REASON_CODES[input.absenceType])
+  const reasonCode = input.reasonCode ?? ABSENCE_REASON_CODES[input.absenceType];
+  if (!reasonCode)
     errors.push(
       `Tipo de ausência "${input.absenceType}" não gera S-2230 (falta/folga não é afastamento)`,
     );
+  if (input.absenceType === "paternity_leave") {
+    const code = Number(reasonCode);
+    if (!(code >= 46 && code <= 52))
+      errors.push("Licença-paternidade exige motivo Tabela 18 entre 46 e 52 (53 é maternidade).");
+    if (input.startDate && input.startDate < "2027-01-01")
+      errors.push("Motivos 46–52 só valem a partir de 01/01/2027; antes disso a licença é falta justificada sem S-2230 obrigatório.");
+  }
   if (!input.startDate) errors.push("Data de início do afastamento não informada");
   if (input.endDate && input.endDate < input.startDate)
     errors.push("Data de término do afastamento anterior ao início");
@@ -678,7 +756,8 @@ export function buildS2200Xml(
               el("undSalFixo", 5, 6), // 5 = mensal
             5,
           ) +
-          block("duracao", el("tpContr", 1, 6), 5), // prazo indeterminado
+          block("duracao", el("tpContr", 1, 6), 5) + // prazo indeterminado
+          horContratual(input.journey, 5),
         4,
       ),
     3,
@@ -689,6 +768,48 @@ export function buildS2200Xml(
     trabalhador +
     vinculo;
   return wrapEvent("S-2200", settings, opts, inner);
+}
+
+function horContratual(
+  journey: EsocialJourneyInput | null | undefined, indent: number,
+): string {
+  if (!journey?.tpJornada) return "";
+  return block(
+    "horContratual",
+    el("qtdHrsSem",
+      journey.weeklyHours ? journey.weeklyHours.toFixed(2) : null, indent + 1) +
+      el("tpJornada", journey.tpJornada, indent + 1) +
+      // tmpParc 0 = não é tempo parcial (12x36 exige 0, NT 07/2026).
+      el("tmpParc", 0, indent + 1) +
+      el("horNoturno", journey.night ? "S" : "N", indent + 1) +
+      el("dscJorn", journey.description, indent + 1),
+    indent,
+  );
+}
+
+export function buildS2206Xml(
+  settings: EmployerEsocialSettings,
+  input: S2206Input,
+  opts: EsocialBuildOptions = {},
+): string {
+  const inner =
+    ideEvento(settings, opts) +
+    ideEmpregador(settings) +
+    ideVinculo(input.employee) +
+    block(
+      "altContratual",
+      el("dtAlteracao", input.changeDate, 3) +
+        el("dscAlt", input.description, 3) +
+        block(
+          "infoContrato",
+          el("nmCargo", input.jobTitle ?? null, 4) +
+            el("codCateg", input.categoryCode ?? "101", 4) +
+            horContratual(input.journey, 4),
+          3,
+        ),
+      2,
+    );
+  return wrapEvent("S-2206", settings, opts, inner);
 }
 
 export function buildS2299Xml(
@@ -730,7 +851,7 @@ export function buildS2230Xml(
       block(
         "iniAfastamento",
         el("dtIniAfast", input.startDate, 4) +
-          el("codMotAfast", ABSENCE_REASON_CODES[input.absenceType], 4) +
+          el("codMotAfast", input.reasonCode ?? ABSENCE_REASON_CODES[input.absenceType], 4) +
           el("observacao", input.reason ?? null, 4),
         3,
       ) +
@@ -833,6 +954,7 @@ export function buildS1210Xml(
 export const ESOCIAL_EVENT_LABELS: Record<EsocialEventType, string> = {
   "S-1000": "S-1000 · Informações do empregador",
   "S-2200": "S-2200 · Admissão",
+  "S-2206": "S-2206 · Alteração contratual (jornada)",
   "S-2299": "S-2299 · Desligamento",
   "S-2230": "S-2230 · Afastamento temporário",
   "S-1200": "S-1200 · Remuneração",

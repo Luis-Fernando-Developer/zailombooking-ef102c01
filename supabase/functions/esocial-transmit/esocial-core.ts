@@ -689,6 +689,7 @@ export async function decryptSecret(
 export const EVENT_GROUPS: Record<string, number> = {
   "S-1000": 1, // tabelas
   "S-2200": 2, // não periódicos
+  "S-2206": 2,
   "S-2299": 2,
   "S-2230": 2,
   "S-1200": 3, // periódicos

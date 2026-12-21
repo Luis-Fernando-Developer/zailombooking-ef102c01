@@ -15,6 +15,7 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { supabase } from "@/lib/supabaseClient";
+import { queueJourneyEvents } from "@/lib/esocialJourneyQueue";
 import { useToast } from "@/hooks/use-toast";
 import { formatBRL, formatRegistration } from "@/lib/hrSalary";
 
@@ -411,6 +412,19 @@ export default function OrganizationalStructure() {
     if (error) {
       toast({ title: "Movimentação não permitida", description: error.message, variant: "destructive" });
       return false;
+    }
+    // Mudou de setor/escala: S-2206 na fila se código/horas mudarem.
+    const queued = await queueJourneyEvents({
+      companyId: company.id, userId: null,
+      changeDate: new Date().toISOString().slice(0, 10),
+      description: "Mudança de setor/categoria do funcionário",
+      employeeIds: [employeeId],
+    }).catch(() => null);
+    if (queued?.queued) {
+      toast({
+        title: "Jornada atualizada no eSocial",
+        description: "S-2206 gerado na fila de eventos para conferir e transmitir.",
+      });
     }
     return true;
   }

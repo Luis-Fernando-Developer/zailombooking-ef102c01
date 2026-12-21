@@ -20,6 +20,7 @@ import {
   RotateCcw,
   Trash2,
   UserMinus,
+  Baby,
 } from "lucide-react";
 import { BusinessLayout } from "@/components/business/BusinessLayout";
 import { Badge } from "@/components/ui/badge";
@@ -75,8 +76,14 @@ import {
   salaryBreakdown,
 } from "@/lib/hrSalary";
 import {
+  PATERNITY_EVENT_LABEL, PATERNITY_REASON_LABEL, addMonthsISO,
+  overlapDays, paternityPlan, paternityStabilityWarning,
+  type PaternityEventType,
+} from "@/lib/paternityLeave";
+import {
   PAYROLL_KIND_LABEL,
   addDays,
+  anticipateToBankDay,
   apurationPeriod,
   currentIrrfBrackets,
   currentIrrfSettings,
@@ -187,6 +194,19 @@ const VACATION_STATUS_LABEL: Record<string, string> = {
   rejected: "Recusada",
   cancelled: "Cancelada",
 };
+interface PaternityLeave {
+  id: string; employee_id: string; absence_id: string | null;
+  event_type: string; event_date: string; start_date: string; end_date: string;
+  child_disability: boolean; empresa_cidada: boolean;
+  hospitalization_days: number; medical_extension_days: number;
+  equivalence_reason: number | null; status: string; notes: string | null;
+  cancel_reason: string | null;
+}
+interface PaternitySegmentRow {
+  id: string; leave_id: string; employee_id: string; segment_type: string;
+  reason_code: number | null; start_date: string; end_date: string;
+  days: number; reimbursable: boolean; label: string;
+}
 interface Termination {
   id: string; employee_id: string; termination_type: string; last_work_date: string;
   notice_type: string; notice_days: number; fgts_balance: number | null;
@@ -216,6 +236,12 @@ const TERMINATION_INFO: Array<[string, string]> = [
   ["Acordo (art. 484-A)", "os dois concordam em encerrar. Aviso e multa pela metade, saca 80% do FGTS, sem seguro-desemprego."],
   ["Fim de contrato", "contrato com prazo certo que acabou. Sem aviso e sem multa, mas recebe férias e 13º proporcionais."],
 ];
+const PATERNITY_INFO: Array<[string, string]> = [
+  ["Duração", "10 dias corridos em 2027, 15 em 2028 e 20 em 2029 (este último depende da meta fiscal). Antes de 01/01/2027 valem os 5 dias atuais, pagos pela empresa."],
+  ["Quem paga", "a empresa paga a remuneração integral na folha, numa rubrica separada, e é reembolsada pela Previdência, igual ao salário-maternidade. O holerite mostra o valor a reembolsar fora do líquido."],
+  ["Prorrogações", "criança com deficiência soma 1/3 (arredondado para cima); internação prorroga pelo tempo internado; Empresa Cidadã soma 15 dias pagos pela empresa, sem reembolso."],
+  ["Estabilidade", "não pode dispensar sem justa causa do início da licença até 1 mês depois do fim. O sistema avisa no desligamento."],
+];
 const VACATION_INFO: Array<[string, string]> = [
   ["Férias completas", "os 30 dias do período de uma vez. Quem vende dias (abono) descansa 30 menos os vendidos: vender 10 = 20 dias descansando e 10 vendidos."],
   ["Férias fracionadas", "dividir em até 3 partes: uma parte com pelo menos 14 dias corridos e as demais com pelo menos 5 dias cada (CLT art. 134). A tela é um simulador: Parte 1 e Parte 2 aparecem de início, o botão + adiciona a terceira, e o vender dias mostra quanto ainda pode vender pelo saldo. Ex.: 14 + 6 de descanso e 10 vendidos, ou 14 + 6 + 9 e vender o 1 dia que sobra."],
@@ -240,6 +266,15 @@ export default function HrPayrollRuns() {
   const [variables, setVariables] = useState<VariableItem[]>([]);
   const [vacations, setVacations] = useState<Vacation[]>([]);
   const [terminations, setTerminations] = useState<Termination[]>([]);
+  const [paternityLeaves, setPaternityLeaves] = useState<PaternityLeave[]>([]);
+  const [paternitySegments, setPaternitySegments] = useState<PaternitySegmentRow[]>([]);
+  const [patInfoOpen, setPatInfoOpen] = useState(false);
+  const [patDraft, setPatDraft] = useState({
+    employee_id: "", event_type: "birth" as PaternityEventType, event_date: "",
+    start_date: "", child_disability: false, empresa_cidada: false,
+    hospitalization_days: "0", medical_extension_days: "0",
+    equivalence_days: "", equivalence_reason: "52", notes: "",
+  });
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<{ title: string; description: string; action: () => Promise<void> } | null>(null);
@@ -299,7 +334,7 @@ export default function HrPayrollRuns() {
   const canView = canManage || hasPermission("hr.view");
 
   const loadAll = useCallback(async (companyId: string) => {
-    const [empRes, runRes, vacRes, termRes] = await Promise.all([
+    const [empRes, runRes, vacRes, termRes, patRes, patSegRes] = await Promise.all([
       supabase.from("employees")
         .select("id,name,employee_type,is_active,termination_effective_date,org_group_id,org_position_id,org_function_id,base_salary_override,overtime_hour_value_override,registration_number,admission_date,created_at,dependents_count,uses_transport_voucher,fgts_balance_reported")
         .eq("company_id", companyId).eq("employee_type", "fixo").order("name"),
@@ -307,11 +342,15 @@ export default function HrPayrollRuns() {
         .order("competence_year", { ascending: false }).order("competence_month", { ascending: false }).order("created_at", { ascending: false }),
       supabase.from("employee_vacations").select("*").eq("company_id", companyId).order("start_date", { ascending: false }),
       supabase.from("employee_terminations").select("*").eq("company_id", companyId).order("last_work_date", { ascending: false }),
+      supabase.from("employee_paternity_leaves").select("*").eq("company_id", companyId).order("start_date", { ascending: false }),
+      supabase.from("employee_paternity_leave_segments").select("*").eq("company_id", companyId).order("start_date"),
     ]);
     if (!empRes.error) setEmployees((empRes.data || []) as Employee[]);
     if (!runRes.error) setRuns((runRes.data || []) as Run[]);
     if (!vacRes.error) setVacations((vacRes.data || []) as Vacation[]);
     if (!termRes.error) setTerminations((termRes.data || []) as Termination[]);
+    if (!patRes.error) setPaternityLeaves((patRes.data || []) as PaternityLeave[]);
+    if (!patSegRes.error) setPaternitySegments((patSegRes.data || []) as PaternitySegmentRow[]);
   }, []);
 
   useEffect(() => {
@@ -411,9 +450,19 @@ export default function HrPayrollRuns() {
       const day = settings.advance_day ?? 20;
       paymentDate = toISODate(new Date(year, month - 1, Math.min(day, 28)));
     } else if (kind === "thirteenth_first") {
-      paymentDate = toISODate(new Date(year, settings.thirteenth_first_month - 1, settings.thirteenth_first_day));
+      // Prazo legal (30/11 e 20/12 nos padrões): se cair em sábado,
+      // domingo ou feriado, antecipa para o dia útil bancário
+      // anterior, igual à folha mensal. Ex.: 20/12/2026 é domingo
+      // → 18/12, sexta. Folhas já criadas não são alteradas.
+      paymentDate = toISODate(anticipateToBankDay(
+        new Date(year, settings.thirteenth_first_month - 1, settings.thirteenth_first_day),
+        municipalHolidays,
+      ));
     } else if (kind === "thirteenth_second") {
-      paymentDate = toISODate(new Date(year, settings.thirteenth_second_month - 1, settings.thirteenth_second_day));
+      paymentDate = toISODate(anticipateToBankDay(
+        new Date(year, settings.thirteenth_second_month - 1, settings.thirteenth_second_day),
+        municipalHolidays,
+      ));
     }
     setBusy(`create-${kind}`);
     const { data, error } = await supabase.from("payroll_runs").insert({
@@ -611,7 +660,24 @@ export default function HrPayrollRuns() {
             const to = parseISODate(v.end_date) < compEnd ? parseISODate(v.end_date) : compEnd;
             if (to >= from) vacationDays += Math.floor((to.getTime() - from.getTime()) / 86400000) + 1;
           }
-          const paidDays = Math.max(0, days - Math.min(vacationDays, days));
+          // Licença-paternidade: dias saem do salário proporcional e
+          // entram em rubrica própria (empresa paga, Previdência
+          // reembolsa), fechando o bruto sem pagar o dia duas vezes.
+          // Regra antiga (pré-2027) continua salário normal.
+          const activeLeaveIds = new Set(
+            paternityLeaves.filter((l) => l.status !== "cancelled").map((l) => l.id),
+          );
+          const patSegments = paternitySegments.filter(
+            (seg) => seg.employee_id === e.id && activeLeaveIds.has(seg.leave_id) &&
+              seg.segment_type !== "legacy",
+          ).map((seg) => ({
+            ...seg,
+            daysInMonth: overlapDays(seg.start_date, seg.end_date, compStartISO, compEndISO),
+          })).filter((seg) => seg.daysInMonth > 0);
+          const paternityDays = patSegments.reduce((sum, seg) => sum + seg.daysInMonth, 0);
+          const paidDays = Math.max(
+            0, days - Math.min(vacationDays, days) - Math.min(paternityDays, days),
+          );
           const basePay = proportional(fullBase, paidDays);
           calcItems.push({
             kind: "earning", code: "salary_base", name: "Salário base",
@@ -622,6 +688,45 @@ export default function HrPayrollRuns() {
             const amount = proportional(add.value, paidDays);
             calcItems.push({ kind: "earning", code: `additional_${add.id}`, name: add.name, amount });
             taxable += amount;
+          }
+          const dayValuePat = fullGross / 30;
+          let reimbursablePat = 0;
+          for (const seg of patSegments) {
+            const amount = roundMoney(dayValuePat * seg.daysInMonth);
+            if (seg.segment_type === "maternity_equivalence") {
+              calcItems.push({
+                kind: "info", code: "paternity_equivalence",
+                name: "Equiparação à licença-maternidade",
+                reference: `${seg.daysInMonth} dia(s) no mês — pagamento manual com o contador`,
+                amount: 0,
+              });
+              alerts.push("Equiparação à maternidade: pagamento tratado manualmente com o contador");
+            } else if (seg.segment_type === "empresa_cidada") {
+              calcItems.push({
+                kind: "earning", code: "paternity_empresa_cidada",
+                name: "Prorrogação licença-paternidade (Empresa Cidadã)",
+                reference: `${seg.daysInMonth} dia(s) × ${formatBRL(roundMoney(dayValuePat))} · sem reembolso`,
+                amount,
+              });
+              taxable += amount;
+            } else {
+              calcItems.push({
+                kind: "earning", code: "paternity_salary",
+                name: "Salário-paternidade",
+                reference: `${seg.daysInMonth} dia(s) × ${formatBRL(roundMoney(dayValuePat))} · motivo eSocial ${seg.reason_code ?? "—"}`,
+                amount,
+              });
+              taxable += amount;
+              if (seg.reimbursable) reimbursablePat += amount;
+            }
+          }
+          if (reimbursablePat > 0) {
+            calcItems.push({
+              kind: "info", code: "paternity_reimbursement",
+              name: "Salário-paternidade a reembolsar pela Previdência",
+              reference: "fora do líquido do funcionário; acerto com o contador (regulamento pendente)",
+              amount: roundMoney(reimbursablePat),
+            });
           }
           // Ponto: hora extra em dinheiro, banco informativo, faltas/atrasos.
           const mine = summaries.filter((s) => s.employee_id === e.id);
@@ -664,11 +769,16 @@ export default function HrPayrollRuns() {
             });
             taxable += commission.total;
           }
-          const absentDays = mine.filter((s) => s.is_absent).length;
-          const justified = absences.some(
-            (a) => a.employee_id === e.id && a.absence_type !== "vacation",
+          // Falta é por dia: dia coberto por ausência justificada
+          // (paternidade, atestado, férias etc.) não desconta; falta
+          // de verdade em outro dia do mês continua descontando.
+          const justifiedOn = (date: string) => absences.some(
+            (a) => a.employee_id === e.id && a.start_date <= date && a.end_date >= date,
           );
-          if (absentDays > 0 && !justified) {
+          const absentDays = mine.filter(
+            (s) => s.is_absent && !justifiedOn(s.work_date),
+          ).length;
+          if (absentDays > 0) {
             const dayValue = roundMoney(fullGross / 30);
             calcItems.push({
               kind: "deduction", code: "absence", name: "Faltas injustificadas",
@@ -790,16 +900,44 @@ export default function HrPayrollRuns() {
             thirteenthAmount(fullGross, months) +
             (commissionAvg13 > 0 ? (commissionAvg13 / 12) * months : 0),
           );
+          // Parcela do 13º dos dias de licença vira rubrica própria
+          // (natureza 4053 / codIncCP 24 quando o S-1010 existir),
+          // proporcional aos dias reembolsáveis no ano.
+          const activeLeaveIds13 = new Set(
+            paternityLeaves.filter((l) => l.status !== "cancelled").map((l) => l.id),
+          );
+          const patDaysYear = paternitySegments
+            .filter((seg) => seg.employee_id === e.id && seg.reimbursable &&
+              activeLeaveIds13.has(seg.leave_id))
+            .reduce((sum, seg) => sum + overlapDays(
+              seg.start_date, seg.end_date, `${year}-01-01`, `${year}-12-31`,
+            ), 0);
+          const pat13Total = patDaysYear > 0
+            ? Math.min(total, roundMoney((total / 360) * patDaysYear)) : 0;
           if (run.kind === "thirteenth_first") {
             calcItems.push({
               kind: "earning", code: "thirteenth_first", name: "13º salário — 1ª parcela",
-              reference: `${months}/12 avos${commissionAvg13 > 0 ? ` · média de comissões ${formatBRL(commissionAvg13)}/mês incluída` : ""}`, amount: roundMoney(total / 2),
+              reference: `${months}/12 avos${commissionAvg13 > 0 ? ` · média de comissões ${formatBRL(commissionAvg13)}/mês incluída` : ""}`,
+              amount: roundMoney((total - pat13Total) / 2),
+            });
+            if (pat13Total > 0) calcItems.push({
+              kind: "earning", code: "paternity_thirteenth",
+              name: "Salário-paternidade – 13º salário (1ª parcela)",
+              reference: `${patDaysYear} dia(s) de licença no ano`,
+              amount: roundMoney(pat13Total / 2),
             });
             slips.push(finishSlip(e, calcItems, 0, 0, 0, alerts));
           } else {
             calcItems.push({
               kind: "earning", code: "thirteenth_total", name: "13º salário (total)",
-              reference: `${months}/12 avos${commissionAvg13 > 0 ? ` · média de comissões ${formatBRL(commissionAvg13)}/mês incluída` : ""}`, amount: total,
+              reference: `${months}/12 avos${commissionAvg13 > 0 ? ` · média de comissões ${formatBRL(commissionAvg13)}/mês incluída` : ""}`,
+              amount: roundMoney(total - pat13Total),
+            });
+            if (pat13Total > 0) calcItems.push({
+              kind: "earning", code: "paternity_thirteenth",
+              name: "Salário-paternidade – 13º salário",
+              reference: `${patDaysYear} dia(s) de licença no ano · a reembolsar pela Previdência`,
+              amount: pat13Total,
             });
             const first = thirteenthFirstByEmployee.get(e.id) ?? roundMoney(total / 2);
             const { irrfBase } = pushTaxes(total);
@@ -1628,11 +1766,27 @@ export default function HrPayrollRuns() {
     setVacConfigDraft(null);
   };
 
-  const createTermination = async (confirmedNoReduction = false) => {
+  const createTermination = async (confirmedNoReduction = false, confirmedStability = false) => {
     if (!company || busy) return;
     const employee = employeeById.get(termDraft.employee_id);
     if (!employee || !termDraft.last_work_date) {
       toast({ title: "Escolha o funcionário e o último dia trabalhado", variant: "destructive" });
+      return;
+    }
+    // Estabilidade da licença-paternidade: dispensa sem justa causa
+    // proibida do início da licença até 1 mês depois do fim.
+    // Avisa e exige confirmação forte; não decide pelo RH.
+    const stabilityWarning = paternityStabilityWarning({
+      terminationType: termDraft.termination_type,
+      lastWorkDate: termDraft.last_work_date,
+      leaves: paternityLeaves.filter((l) => l.employee_id === employee.id),
+    });
+    if (stabilityWarning && !confirmedStability) {
+      setConfirm({
+        title: "Funcionário em estabilidade de licença-paternidade",
+        description: stabilityWarning,
+        action: async () => { await createTermination(confirmedNoReduction, true); },
+      });
       return;
     }
     // Padrão legal por tipo de desligamento (proporcional só na
@@ -1673,7 +1827,7 @@ export default function HrPayrollRuns() {
           "A lei garante ao empregado, no aviso prévio trabalhado, reduzir 2 horas por dia ou " +
           "faltar os últimos 7 dias corridos, sem prejuízo do salário. Sem redução só vale com " +
           "a escolha registrada do empregado. A escolha manual ficará gravada no desligamento.",
-        action: async () => { await createTermination(true); },
+        action: async () => { await createTermination(true, confirmedStability); },
       });
       return;
     }
@@ -1746,6 +1900,115 @@ export default function HrPayrollRuns() {
       termination_id: (termination as Termination).id, employee_id: employee.id,
       competence_year: last.getFullYear(), competence_month: last.getMonth() + 1,
       payment_date: deadline,
+    });
+  };
+
+  // ------------------------------------------------ licença-paternidade
+  const patPlan = patDraft.event_date
+    ? paternityPlan({
+        eventType: patDraft.event_type,
+        eventDate: patDraft.event_date,
+        startDate: patDraft.start_date || null,
+        childDisability: patDraft.child_disability,
+        empresaCidada: hr.payrollSettings.empresa_cidada && patDraft.empresa_cidada,
+        hospitalizationDays: Number(patDraft.hospitalization_days) || 0,
+        medicalExtensionDays: Number(patDraft.medical_extension_days) || 0,
+        equivalenceDays: Number(patDraft.equivalence_days) || null,
+        equivalenceReason: Number(patDraft.equivalence_reason) === 51 ? 51 : 52,
+        twentyDays2029Enabled: hr.payrollSettings.paternity_2029_20_days_enabled,
+      })
+    : null;
+
+  const createPaternityLeave = async () => {
+    if (!company || busy || !patPlan) return;
+    const employee = employeeById.get(patDraft.employee_id);
+    if (!employee || !patDraft.event_date) {
+      toast({ title: "Escolha o funcionário e a data do fato gerador", variant: "destructive" });
+      return;
+    }
+    if (patPlan.totalDays <= 0) {
+      toast({
+        title: "Duração não informada",
+        description: patPlan.warnings[0] ?? "Confira os dados da licença.",
+        variant: "destructive",
+      });
+      return;
+    }
+    setBusy("paternity");
+    const { data: absence, error: absenceError } = await supabase
+      .from("employee_absences").insert({
+        company_id: company.id, employee_id: employee.id,
+        start_date: patPlan.startDate, end_date: patPlan.endDate,
+        absence_type: "paternity_leave",
+        reason: `Licença-paternidade (${PATERNITY_EVENT_LABEL[patDraft.event_type]})`,
+        created_by: currentUser?.id ?? null,
+      }).select("id").single();
+    if (absenceError) {
+      setBusy(null);
+      fail("Não foi possível registrar a ausência da licença", absenceError);
+      return;
+    }
+    const { data: leave, error: leaveError } = await supabase
+      .from("employee_paternity_leaves").insert({
+        company_id: company.id, employee_id: employee.id,
+        absence_id: absence.id,
+        event_type: patDraft.event_type, event_date: patDraft.event_date,
+        start_date: patPlan.startDate, end_date: patPlan.endDate,
+        child_disability: patDraft.child_disability,
+        empresa_cidada: hr.payrollSettings.empresa_cidada && patDraft.empresa_cidada,
+        hospitalization_days: Number(patDraft.hospitalization_days) || 0,
+        medical_extension_days: Number(patDraft.medical_extension_days) || 0,
+        equivalence_reason: patDraft.event_type === "maternity_equivalence"
+          ? Number(patDraft.equivalence_reason) : null,
+        notes: patDraft.notes || null,
+        created_by: currentUser?.id ?? null,
+      }).select("id").single();
+    if (leaveError) {
+      await supabase.from("employee_absences").delete().eq("id", absence.id);
+      setBusy(null);
+      fail("Não foi possível registrar a licença-paternidade", leaveError);
+      return;
+    }
+    const { error: segError } = await supabase
+      .from("employee_paternity_leave_segments").insert(
+        patPlan.segments.map((seg) => ({
+          leave_id: leave.id, company_id: company.id, employee_id: employee.id,
+          segment_type: seg.segmentType, reason_code: seg.reasonCode,
+          start_date: seg.startDate, end_date: seg.endDate, days: seg.days,
+          reimbursable: seg.reimbursable, label: seg.label,
+        })),
+      );
+    setBusy(null);
+    if (segError) { fail("Licença registrada, mas os trechos falharam", segError); return; }
+    toast({
+      title: "Licença-paternidade registrada",
+      description: `${patPlan.totalDays} dia(s), ${formatDateBR(patPlan.startDate)} a ${formatDateBR(patPlan.endDate)}, retorno ${formatDateBR(patPlan.returnDate)}.`,
+    });
+    await loadAll(company.id);
+  };
+
+  const cancelPaternityLeave = async (leave: PaternityLeave) => {
+    if (!company || busy) return;
+    setConfirm({
+      title: "Cancelar esta licença-paternidade?",
+      description:
+        "A ausência sai da escala/ponto/folha e o cancelamento fica registrado com motivo. " +
+        "Folhas já calculadas precisam ser recalculadas.",
+      action: async () => {
+        setBusy(`paternity-cancel-${leave.id}`);
+        if (leave.absence_id) {
+          await supabase.from("employee_absences").delete().eq("id", leave.absence_id);
+        }
+        const { error } = await supabase.from("employee_paternity_leaves")
+          .update({
+            status: "cancelled", absence_id: null,
+            cancel_reason: "Cancelada pelo RH na tela de licença-paternidade",
+            updated_at: new Date().toISOString(),
+          }).eq("id", leave.id);
+        setBusy(null);
+        if (error) fail("Não foi possível cancelar a licença", error);
+        else { toast({ title: "Licença cancelada" }); await loadAll(company.id); }
+      },
     });
   };
 
@@ -1925,6 +2188,7 @@ export default function HrPayrollRuns() {
           <TabsList className="flex-wrap">
             <TabsTrigger value="runs">Folhas e holerites</TabsTrigger>
             <TabsTrigger value="vacations">Férias</TabsTrigger>
+            <TabsTrigger value="paternity">Licença-paternidade</TabsTrigger>
             <TabsTrigger value="terminations">Desligamentos</TabsTrigger>
             <TabsTrigger value="config">Configuração</TabsTrigger>
           </TabsList>
@@ -2647,6 +2911,184 @@ export default function HrPayrollRuns() {
             </Card>
           </TabsContent>
 
+
+          <TabsContent value="paternity" className="space-y-4">
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <Baby className="h-5 w-5" /> Registrar licença-paternidade
+                  <Popover open={patInfoOpen} onOpenChange={setPatInfoOpen}>
+                    <PopoverTrigger asChild>
+                      <button type="button" aria-label="Como funciona a licença-paternidade"
+                        className="text-muted-foreground hover:text-foreground"
+                        onMouseEnter={() => setPatInfoOpen(true)}
+                        onMouseLeave={() => setPatInfoOpen(false)}>
+                        <Info className="h-4 w-4" />
+                      </button>
+                    </PopoverTrigger>
+                    <PopoverContent className="w-[min(92vw,28rem)] max-h-[70vh] overflow-y-auto text-sm space-y-2"
+                      onMouseEnter={() => setPatInfoOpen(true)}
+                      onMouseLeave={() => setPatInfoOpen(false)}>
+                      {PATERNITY_INFO.map(([title, text]) => (
+                        <p key={title}><strong>{title}:</strong> {text}</p>
+                      ))}
+                    </PopoverContent>
+                  </Popover>
+                </CardTitle>
+                <CardDescription>
+                  Simulador da Lei 15.371/2026: duração, trechos por motivo eSocial
+                  (46–52), retorno e estabilidade calculados ao vivo.
+                  {!settings.empresa_cidada &&
+                    " Empresa Cidadã está desligada na Configuração, então a prorrogação de 15 dias não aparece."}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className="space-y-1">
+                    <Label>Funcionário</Label>
+                    <Select value={patDraft.employee_id}
+                      onValueChange={(v) => setPatDraft((d) => ({ ...d, employee_id: v }))}>
+                      <SelectTrigger><SelectValue placeholder="Selecione" /></SelectTrigger>
+                      <SelectContent>
+                        {employees.filter((e) => e.is_active !== false).map((e) => (
+                          <SelectItem key={e.id} value={e.id}>
+                            {e.name} · {formatRegistration(e.registration_number)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Fato gerador</Label>
+                    <Select value={patDraft.event_type}
+                      onValueChange={(v) => setPatDraft((d) => ({ ...d, event_type: v as PaternityEventType }))}>
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {Object.entries(PATERNITY_EVENT_LABEL).map(([k, v]) => (
+                          <SelectItem key={k} value={k}>{v}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Data do fato (nascimento/adoção/guarda)</Label>
+                    <Input type="date" value={patDraft.event_date}
+                      onChange={(e) => setPatDraft((d) => ({ ...d, event_date: e.target.value }))} />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Início da licença (vazio = data do fato)</Label>
+                    <Input type="date" value={patDraft.start_date}
+                      onChange={(e) => setPatDraft((d) => ({ ...d, start_date: e.target.value }))} />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Dias de internação (mãe/recém-nascido)</Label>
+                    <Input type="number" min="0" value={patDraft.hospitalization_days}
+                      onChange={(e) => setPatDraft((d) => ({ ...d, hospitalization_days: e.target.value }))} />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Dias de atestado (antecipação/prorrogação)</Label>
+                    <Input type="number" min="0" value={patDraft.medical_extension_days}
+                      onChange={(e) => setPatDraft((d) => ({ ...d, medical_extension_days: e.target.value }))} />
+                  </div>
+                  {patDraft.event_type === "maternity_equivalence" && (
+                    <>
+                      <div className="space-y-1">
+                        <Label>Duração informada pelo RH (dias)</Label>
+                        <Input type="number" min="0" value={patDraft.equivalence_days}
+                          onChange={(e) => setPatDraft((d) => ({ ...d, equivalence_days: e.target.value }))} />
+                      </div>
+                      <div className="space-y-1">
+                        <Label>Motivo eSocial</Label>
+                        <Select value={patDraft.equivalence_reason}
+                          onValueChange={(v) => setPatDraft((d) => ({ ...d, equivalence_reason: v }))}>
+                          <SelectTrigger><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="51">51 · {PATERNITY_REASON_LABEL[51]}</SelectItem>
+                            <SelectItem value="52">52 · {PATERNITY_REASON_LABEL[52]}</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-4">
+                  <label className="flex items-center gap-2 text-sm">
+                    <Switch checked={patDraft.child_disability}
+                      onCheckedChange={(v) => setPatDraft((d) => ({ ...d, child_disability: v }))} />
+                    Criança/adolescente com deficiência (+1/3)
+                  </label>
+                  {settings.empresa_cidada && (
+                    <label className="flex items-center gap-2 text-sm">
+                      <Switch checked={patDraft.empresa_cidada}
+                        onCheckedChange={(v) => setPatDraft((d) => ({ ...d, empresa_cidada: v }))} />
+                      Prorrogação Empresa Cidadã (+15 dias)
+                    </label>
+                  )}
+                </div>
+                {patPlan && (
+                  <div className="rounded-md border p-3 space-y-1 text-sm">
+                    <p className="font-medium">
+                      {patPlan.totalDays} dia(s) · {formatDateBR(patPlan.startDate)} a{" "}
+                      {formatDateBR(patPlan.endDate)} · retorno {formatDateBR(patPlan.returnDate)} ·
+                      estabilidade até {formatDateBR(patPlan.stabilityEndDate)}
+                    </p>
+                    {patPlan.segments.map((seg) => (
+                      <p key={`${seg.segmentType}-${seg.startDate}`} className="text-muted-foreground">
+                        {seg.label}: {seg.days} dia(s), {formatDateBR(seg.startDate)} a{" "}
+                        {formatDateBR(seg.endDate)}
+                        {seg.reasonCode ? ` · motivo eSocial ${seg.reasonCode}` : " · sem S-2230 obrigatório"}
+                        {seg.reimbursable ? " · reembolsável pela Previdência" : ""}
+                      </p>
+                    ))}
+                    {patPlan.warnings.map((w) => (
+                      <p key={w} className="font-medium text-amber-600 dark:text-amber-400">{w}</p>
+                    ))}
+                  </div>
+                )}
+                <Button disabled={!canManage || busy !== null || !patPlan || patPlan.totalDays <= 0}
+                  onClick={() => void createPaternityLeave()}>
+                  {busy === "paternity" ? "Registrando..." : "Registrar licença"}
+                </Button>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader><CardTitle className="text-lg">Licenças registradas</CardTitle></CardHeader>
+              <CardContent className="space-y-2">
+                {paternityLeaves.length === 0 && (
+                  <p className="text-sm text-muted-foreground">Nenhuma licença-paternidade registrada.</p>
+                )}
+                {paternityLeaves.map((leave) => (
+                  <div key={leave.id} className="flex flex-wrap items-center justify-between gap-2 border rounded-md p-3">
+                    <div className="text-sm space-y-1">
+                      <p className="font-medium">
+                        {employeeById.get(leave.employee_id)?.name ?? "Funcionário"} ·{" "}
+                        {PATERNITY_EVENT_LABEL[leave.event_type as PaternityEventType] ?? leave.event_type}
+                        {leave.status === "cancelled" && " · cancelada"}
+                      </p>
+                      <p className="text-muted-foreground">
+                        {formatDateBR(leave.start_date)} a {formatDateBR(leave.end_date)} ·
+                        estabilidade até {formatDateBR(addMonthsISO(leave.end_date, 1))}
+                        {leave.cancel_reason ? ` · ${leave.cancel_reason}` : ""}
+                      </p>
+                      <p className="text-muted-foreground">
+                        {paternitySegments.filter((seg) => seg.leave_id === leave.id)
+                          .map((seg) => `${seg.days}d motivo ${seg.reason_code ?? "—"}`)
+                          .join(" + ")}
+                      </p>
+                    </div>
+                    {leave.status !== "cancelled" && (
+                      <Button variant="outline" size="sm"
+                        disabled={!canManage || busy !== null}
+                        onClick={() => void cancelPaternityLeave(leave)}>
+                        {busy === `paternity-cancel-${leave.id}` ? "Cancelando..." : "Cancelar"}
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          </TabsContent>
+
           <TabsContent value="terminations" className="space-y-4">
             <Card>
               <CardHeader>
@@ -2937,6 +3379,16 @@ export default function HrPayrollRuns() {
                     <Switch checked={settings.meal_voucher_in_net}
                       onCheckedChange={(v) => void saveSettings({ meal_voucher_in_net: v })} />
                     Vale Alimentação soma no líquido (dinheiro)
+                  </label>
+                  <label className="flex items-center gap-2 text-sm">
+                    <Switch checked={settings.empresa_cidada}
+                      onCheckedChange={(v) => void saveSettings({ empresa_cidada: v })} />
+                    Empresa aderiu ao Programa Empresa Cidadã (+15 dias de licença-paternidade)
+                  </label>
+                  <label className="flex items-center gap-2 text-sm">
+                    <Switch checked={settings.paternity_2029_20_days_enabled}
+                      onCheckedChange={(v) => void saveSettings({ paternity_2029_20_days_enabled: v })} />
+                    Licença-paternidade de 20 dias em 2029 (só ligar com a meta fiscal confirmada)
                   </label>
                 </div>
                 <p className="text-sm text-muted-foreground">

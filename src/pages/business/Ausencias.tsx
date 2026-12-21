@@ -28,6 +28,7 @@ const ABSENCE_TYPES: Record<string, { label: string; tone: string }> = {
   sick_leave: { label: "Atestado Médico", tone: "bg-amber-500/10 text-amber-500 border-amber-500/30" },
   suspension: { label: "Suspensão",       tone: "bg-red-500/10 text-red-500 border-red-500/30" },
   notice_reduction: { label: "Redução do aviso prévio", tone: "bg-amber-500/10 text-amber-500 border-amber-500/30" },
+  paternity_leave: { label: "Licença-paternidade", tone: "bg-sky-500/10 text-sky-600 border-sky-500/30" },
   other:      { label: "Outro",           tone: "bg-muted text-muted-foreground border-border" },
 };
 
@@ -317,12 +318,18 @@ function AddAbsenceDialog({
             <Select value={type} onValueChange={setType}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
-                {Object.entries(ABSENCE_TYPES).map(([k, v]) => (
+                {Object.entries(ABSENCE_TYPES)
+                  .filter(([k]) => k !== "paternity_leave")
+                  .map(([k, v]) => (
                   <SelectItem key={k} value={k}>{v.label}</SelectItem>
                 ))}
               </SelectContent>
             </Select>
           </div>
+          <p className="text-sm text-muted-foreground">
+            Licença-paternidade se registra completa em RH → Holerites →
+            Licença-paternidade (duração, rubrica e motivos eSocial), não por aqui.
+          </p>
           <div>
             <Label>Motivo (opcional)</Label>
             <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Ex: Férias programadas" />

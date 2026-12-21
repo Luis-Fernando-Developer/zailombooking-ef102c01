@@ -28,6 +28,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { supabase } from "@/lib/supabaseClient";
+import { queueJourneyEvents } from "@/lib/esocialJourneyQueue";
 import { useToast } from "@/hooks/use-toast";
 import { ENTRY_TYPE_COLOR, type EntryType } from "@/lib/api/schedules";
 import {
@@ -557,7 +558,18 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
         overtime_tolerance_minutes: intOrNull(journey.overtimeToleranceMinutes) ?? 0,
       }, { onConflict: "company_id" });
       if (error) throw error;
-      toast({ title: "Jornada salva", description: "Horas semanais, turno padrão e tolerância de hora extra atualizados." });
+      // Jornada mudou: quem depende dela ganha S-2206 na fila do
+      // eSocial (só entra se código/horas realmente mudaram).
+      const queued = await queueJourneyEvents({
+        companyId, userId: null,
+        changeDate: new Date().toISOString().slice(0, 10),
+        description: "Alteração da jornada da empresa",
+      }).catch(() => null);
+      toast({
+        title: "Jornada salva",
+        description: "Horas semanais, turno padrão e tolerância de hora extra atualizados." +
+          (queued?.queued ? ` ${queued.queued} S-2206 gerado(s) na fila do eSocial.` : ""),
+      });
     } catch (e: any) {
       toast({ title: "Erro ao salvar a jornada", description: e.message, variant: "destructive" });
     } finally { setSavingJourney(false); }
@@ -603,9 +615,16 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
         .upsert(limitRows, { onConflict: "config_id,day_of_week" });
       if (limitError) throw limitError;
 
+      const queued = await queueJourneyEvents({
+        companyId, userId: null,
+        changeDate: new Date().toISOString().slice(0, 10),
+        description: `Alteração da escala do setor ${selectedSector.name}`,
+        sectorId: selectedSector.id,
+      }).catch(() => null);
       toast({
         title: "Setor salvo",
-        description: `${selectedSector.name}: ${form.model}${form.active ? " ativo" : " inativo"}. Limites por dia da semana gravados.`,
+        description: `${selectedSector.name}: ${form.model}${form.active ? " ativo" : " inativo"}. Limites por dia da semana gravados.` +
+          (queued?.queued ? ` ${queued.queued} S-2206 gerado(s) na fila do eSocial.` : ""),
       });
       await load();
       if (form.active) setGenSectorId(selectedSector.id);

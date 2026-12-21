@@ -61,6 +61,10 @@ export interface HrPayrollSettings {
   vacation_release_days: number;
   /** Antecedência do alerta de férias próximas, em meses. */
   vacation_alert_months: number;
+  /** Programa Empresa Cidadã: +15 dias de licença-paternidade (2299). */
+  empresa_cidada: boolean;
+  /** 20 dias de paternidade em 2029, condicionado à meta fiscal. */
+  paternity_2029_20_days_enabled: boolean;
 }
 export interface HrCompanyHoliday {
   id: string;
@@ -85,6 +89,8 @@ export const DEFAULT_PAYROLL_SETTINGS: HrPayrollSettings = {
   vacation_release_months: 12,
   vacation_release_days: 0,
   vacation_alert_months: 2,
+  empresa_cidada: false,
+  paternity_2029_20_days_enabled: false,
 };
 export interface HrPayrollItemType {
   id: string;
@@ -290,6 +296,8 @@ export function useHrStructure(companyId: string | null): HrStructure {
           vacation_release_months: Math.max(12, Number(d.vacation_release_months ?? 12)),
           vacation_release_days: Number(d.vacation_release_days ?? 0),
           vacation_alert_months: Number(d.vacation_alert_months ?? 2),
+          empresa_cidada: Boolean(d.empresa_cidada ?? false),
+          paternity_2029_20_days_enabled: Boolean(d.paternity_2029_20_days_enabled ?? false),
         });
       }
       setItemTypes(
