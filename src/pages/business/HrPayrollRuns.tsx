@@ -421,8 +421,19 @@ export default function HrPayrollRuns() {
     });
   }, [groupById, hr.additionals]);
 
-  const fail = (title: string, error: { message: string }) =>
-    toast({ title, description: error.message, variant: "destructive" });
+  const fail = (title: string, error: { message: string; code?: string }) => {
+    // Erro cru de constraint nunca chega ao usuário: duplicidade vira
+    // português claro (a folha já existe; abrir a existente é o caminho).
+    const duplicate = error.code === "23505" ||
+      /duplicate key|unique constraint/i.test(error.message);
+    toast({
+      title,
+      description: duplicate
+        ? "Já existe um registro igual para esta competência. Abra o existente na lista em vez de criar outro."
+        : error.message,
+      variant: "destructive",
+    });
+  };
 
   // ---------------------------------------------------------- criar folha
   const createRun = async (kind: PayrollRunKind, extra?: Partial<Run>) => {
@@ -440,6 +451,33 @@ export default function HrPayrollRuns() {
       });
       return;
     }
+    // Folha mensal, adiantamento e cada parcela do 13º são únicas por
+    // competência (índices únicos da migration 2278: mensal/adiantamento
+    // por ano+mês, 13º por ano+parcela — 1ª e 2ª coexistem). Clicar de
+    // novo numa que já existe abre a existente, sem tentar criar outra
+    // e sem erro cru de banco. Reabrir não cria linha nova: sobe a
+    // versão da mesma folha, então não colide com o índice.
+    const findExisting = (list: Run[]) => {
+      if (extra) return undefined;
+      if (kind === "thirteenth_first" || kind === "thirteenth_second") {
+        return list.find((r) => r.kind === kind && r.competence_year === year);
+      }
+      if (kind === "monthly" || kind === "advance") {
+        return list.find((r) => r.kind === kind &&
+          r.competence_year === year && r.competence_month === month);
+      }
+      return undefined;
+    };
+    const openExisting = (existing: Run) => {
+      setSelectedRunId(existing.id);
+      toast({
+        title: "Essa folha já existe — abri ela pra você",
+        description: `${PAYROLL_KIND_LABEL[existing.kind]} de ${MONTHS[existing.competence_month - 1]}/${existing.competence_year}, estado: ${RUN_STATUS_LABEL[existing.status] ?? existing.status}. Para refazer, use Calcular ou Reabrir folha nela.`,
+      });
+      return existing;
+    };
+    const alreadyThere = findExisting(runs);
+    if (alreadyThere) return openExisting(alreadyThere);
     const settings = hr.payrollSettings;
     const period = apurationPeriod(year, month, settings.apuration_cut_day);
     let paymentDate: string | null = null;
@@ -480,7 +518,23 @@ export default function HrPayrollRuns() {
       created_by: currentUser?.id ?? null,
     }).select("*").single();
     setBusy(null);
-    if (error) { fail("Não foi possível criar a folha", error); return; }
+    if (error) {
+      // Corrida ou lista desatualizada: se foi duplicidade, busca a
+      // folha que já existe no banco e abre ela, em português claro.
+      const duplicate = (error as { code?: string }).code === "23505" ||
+        /duplicate key|unique constraint/i.test(error.message);
+      if (duplicate && !extra) {
+        const { data: fresh } = await supabase.from("payroll_runs").select("*")
+          .eq("company_id", company.id);
+        const existing = findExisting((fresh || []) as Run[]);
+        if (existing) {
+          await loadAll(company.id);
+          return openExisting(existing);
+        }
+      }
+      fail("Não foi possível criar a folha", error);
+      return;
+    }
     toast({ title: "Folha criada", description: `${PAYROLL_KIND_LABEL[kind]} de ${MONTHS[month - 1]}/${year}.` });
     await loadAll(company.id);
     setSelectedRunId((data as Run).id);
@@ -2230,10 +2284,10 @@ export default function HrPayrollRuns() {
                   {busy === "create-advance" ? "Criando..." : "Adiantamento"}
                 </Button>
                 <Button variant="outline" disabled={!canManage || busy !== null} onClick={() => void createRun("thirteenth_first")}>
-                  13º — 1ª parcela
+                  {busy === "create-thirteenth_first" ? "Criando..." : "13º — 1ª parcela"}
                 </Button>
                 <Button variant="outline" disabled={!canManage || busy !== null} onClick={() => void createRun("thirteenth_second")}>
-                  13º — 2ª parcela
+                  {busy === "create-thirteenth_second" ? "Criando..." : "13º — 2ª parcela"}
                 </Button>
               </CardContent>
             </Card>
