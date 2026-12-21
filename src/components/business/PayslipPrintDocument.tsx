@@ -34,8 +34,9 @@ export interface PayslipPrintData {
 const MONTHS = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho",
   "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
 
-// Altura útil de uma página A4 com margens de 12mm, em px CSS (96dpi):
-// (297 - 24)mm ≈ 1032px, menos o rodapé fixo.
+// Altura útil de uma página A4 em px CSS (96dpi): página com margem
+// zero e padding do documento de 12mm no topo e 24mm embaixo (rodapé),
+// ou seja (297 - 36)mm ≈ 986px de conteúdo.
 const PAGE_CONTENT_PX = 980;
 
 interface PrintJob extends PayslipPrintData {

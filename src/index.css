@@ -293,14 +293,18 @@ a[href*="lovable.dev"][target="_blank"] {
   position: fixed;
   left: -10000px;
   top: 0;
-  width: 186mm;
+  /* Largura cheia do A4: as margens visuais vêm do padding, porque a
+     página é impressa com margem zero (ver @page) para o navegador não
+     desenhar o cabeçalho/rodapé automáticos dele (URL e "1/1"). */
+  box-sizing: border-box;
+  width: 210mm;
   visibility: hidden;
   background: #fff;
   color: #000;
   font-family: Arial, Helvetica, sans-serif;
   font-size: 12px;
   line-height: 1.45;
-  padding-bottom: 14mm;
+  padding: 12mm 12mm 24mm;
 }
 .payslip-print-requested { text-align: right; font-size: 10px; color: #444; }
 .payslip-print-company { font-size: 16px; font-weight: 700; margin-top: 6mm; }
@@ -324,11 +328,15 @@ a[href*="lovable.dev"][target="_blank"] {
 }
 .payslip-print-info { margin-top: 4mm; color: #333; }
 .payslip-print-footer {
-  position: fixed; bottom: 0; left: 0; right: 0;
+  /* Dentro das margens visuais do documento, não colado na borda. */
+  position: fixed; bottom: 10mm; left: 12mm; right: 12mm;
   text-align: center; font-size: 10px; color: #444;
   border-top: 1px solid #999; padding-top: 2mm;
 }
-@page { size: A4; margin: 12mm; }
+/* Margem zero: sem espaço reservado, o Chrome não imprime o cabeçalho
+   e o rodapé automáticos dele (data/título no topo, URL e "1/1" embaixo).
+   As margens do documento são o padding de .payslip-print-root. */
+@page { size: A4; margin: 0; }
 @media print {
   body * { visibility: hidden; }
   .payslip-print-root, .payslip-print-root * { visibility: visible; }
