@@ -286,3 +286,54 @@ a[href*="lovable.dev"][target="_blank"] {
     animation-duration: 0.01ms !important;
   }
 }
+
+/* Documento de impressão do holerite (PayslipPrintDocument): fora da
+   tela no uso normal; na impressão, só ele aparece, em branco/preto. */
+.payslip-print-root {
+  position: fixed;
+  left: -10000px;
+  top: 0;
+  width: 186mm;
+  visibility: hidden;
+  background: #fff;
+  color: #000;
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: 12px;
+  line-height: 1.45;
+  padding-bottom: 14mm;
+}
+.payslip-print-requested { text-align: right; font-size: 10px; color: #444; }
+.payslip-print-company { font-size: 16px; font-weight: 700; margin-top: 6mm; }
+.payslip-print-title {
+  text-align: center; font-size: 22px; letter-spacing: 4px;
+  margin: 4mm 0 1mm; font-weight: 800;
+}
+.payslip-print-kind { text-align: center; font-size: 13px; margin-bottom: 5mm; }
+.payslip-print-employee {
+  border-top: 1.5px solid #000; border-bottom: 1px solid #999;
+  padding: 2.5mm 0; margin-bottom: 4mm;
+}
+.payslip-print-table { width: 100%; border-collapse: collapse; }
+.payslip-print-table td { padding: 1.4mm 0; border-bottom: 1px solid #ddd; vertical-align: top; }
+.payslip-print-amount { text-align: right; white-space: nowrap; width: 32mm; }
+.payslip-print-ref { color: #555; }
+.payslip-print-total td { border-top: 1.5px solid #000; font-weight: 700; }
+.payslip-print-net td {
+  border-top: 1.5px solid #000; border-bottom: 2.5px double #000;
+  font-size: 14px; font-weight: 800;
+}
+.payslip-print-info { margin-top: 4mm; color: #333; }
+.payslip-print-footer {
+  position: fixed; bottom: 0; left: 0; right: 0;
+  text-align: center; font-size: 10px; color: #444;
+  border-top: 1px solid #999; padding-top: 2mm;
+}
+@page { size: A4; margin: 12mm; }
+@media print {
+  body * { visibility: hidden; }
+  .payslip-print-root, .payslip-print-root * { visibility: visible; }
+  .payslip-print-root {
+    position: absolute; left: 0; top: 0; width: 100%;
+  }
+  .payslip-print-table tr { page-break-inside: avoid; }
+}

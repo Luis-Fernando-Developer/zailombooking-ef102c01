@@ -15,6 +15,7 @@ import {
   Info,
   Lock,
   Palmtree,
+  Printer,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -23,6 +24,7 @@ import {
   Baby,
 } from "lucide-react";
 import { BusinessLayout } from "@/components/business/BusinessLayout";
+import { usePayslipPrinter } from "@/components/business/PayslipPrintDocument";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -254,6 +256,7 @@ const MONTHS = ["Janeiro","Fevereiro","Março","Abril","Maio","Junho","Julho","A
 
 export default function HrPayrollRuns() {
   const { slug } = useParams<{ slug: string }>();
+  const payslipPrinter = usePayslipPrinter();
   const { toast } = useToast();
   const [company, setCompany] = useState<Company | null>(null);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -2390,7 +2393,33 @@ export default function HrPayrollRuns() {
                                 <TableCell>{formatBRL(Number(slip.deductions_total))}</TableCell>
                                 <TableCell className="font-medium">{formatBRL(Number(slip.net_total))}</TableCell>
                                 <TableCell>{slip.status === "published" ? `Disponibilizado v${slip.version}` : "Rascunho"}</TableCell>
-                                <TableCell>{slip.acknowledged_at ? formatDateBR(slip.acknowledged_at) : "—"}</TableCell>
+                                <TableCell>
+                                  {slip.acknowledged_at ? formatDateBR(slip.acknowledged_at) : "—"}
+                                  <div className="mt-1">
+                                    <Button size="sm" variant="outline" disabled={!selectedRun || !company}
+                                      onClick={() => selectedRun && company && payslipPrinter.print({
+                                        companyName: company.name,
+                                        kind: selectedRun.kind,
+                                        competenceMonth: selectedRun.competence_month,
+                                        competenceYear: selectedRun.competence_year,
+                                        employeeName: slip.employee_name,
+                                        registrationNumber: slip.registration_number,
+                                        chainLabel: slip.chain_label,
+                                        paymentDate: selectedRun.payment_date,
+                                        publishedAt: selectedRun.published_at,
+                                        version: slip.version,
+                                        items: items.filter((i) => i.payslip_id === slip.id),
+                                        grossTotal: Number(slip.gross_total),
+                                        deductionsTotal: Number(slip.deductions_total),
+                                        netTotal: Number(slip.net_total),
+                                        inssBase: Number(slip.inss_base),
+                                        irrfBase: Number(slip.irrf_base),
+                                        fgtsAmount: Number(slip.fgts_amount),
+                                      })}>
+                                      <Printer className="mr-1 h-3.5 w-3.5" /> Imprimir
+                                    </Button>
+                                  </div>
+                                </TableCell>
                               </TableRow>
                             ))}
                             {payslips.length === 0 && (
@@ -3597,6 +3626,7 @@ export default function HrPayrollRuns() {
           </DialogContent>
         </Dialog>
       </div>
+      {payslipPrinter.printElement}
     </BusinessLayout>
   );
 }

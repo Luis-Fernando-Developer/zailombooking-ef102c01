@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { Banknote, CheckCircle2, Palmtree, Printer, ReceiptText } from "lucide-react";
 import { BusinessLayout } from "@/components/business/BusinessLayout";
+import { usePayslipPrinter } from "@/components/business/PayslipPrintDocument";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -48,6 +49,7 @@ const MONTHS = ["Janeiro","Fevereiro","Março","Abril","Maio","Junho","Julho","A
 
 export default function MyPayslips() {
   const { slug } = useParams<{ slug: string }>();
+  const payslipPrinter = usePayslipPrinter();
   const { toast } = useToast();
   const [company, setCompany] = useState<Company | null>(null);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -341,7 +343,25 @@ export default function MyPayslips() {
                   </div>
                 )}
                 <div className="flex flex-wrap gap-2 pt-2 print:hidden">
-                  <Button variant="outline" onClick={() => window.print()}>
+                  <Button variant="outline" disabled={!selectedRun} onClick={() => selectedRun && payslipPrinter.print({
+                    companyName: company.name,
+                    kind: selectedRun.kind,
+                    competenceMonth: selectedRun.competence_month,
+                    competenceYear: selectedRun.competence_year,
+                    employeeName: selected.employee_name,
+                    registrationNumber: selected.registration_number,
+                    chainLabel: selected.chain_label,
+                    paymentDate: selectedRun.payment_date,
+                    publishedAt: selected.published_at,
+                    version: selected.version,
+                    items: selectedItems,
+                    grossTotal: Number(selected.gross_total),
+                    deductionsTotal: Number(selected.deductions_total),
+                    netTotal: Number(selected.net_total),
+                    inssBase: Number(selected.inss_base),
+                    irrfBase: Number(selected.irrf_base),
+                    fgtsAmount: Number(selected.fgts_amount),
+                  })}>
                     <Printer className="mr-2 h-4 w-4" /> Imprimir / salvar PDF
                   </Button>
                   {selected.acknowledged_at ? (
@@ -360,6 +380,7 @@ export default function MyPayslips() {
           )}
         </div>
       </div>
+      {payslipPrinter.printElement}
     </BusinessLayout>
   );
 }
