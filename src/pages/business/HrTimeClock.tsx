@@ -19,6 +19,7 @@ import {
   Unlock,
 } from "lucide-react";
 import { BusinessLayout } from "@/components/business/BusinessLayout";
+import { HrTabs } from "@/components/business/HrTabs";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -669,6 +670,7 @@ export default function HrTimeClock() {
       currentUser={currentUser as never}
     >
       <div className="w-full space-y-6 p-4 sm:p-6 sm:px-10">
+        <HrTabs companySlug={company.slug} companyId={company.id} currentUser={currentUser} isAdministrator={isAdministrator} />
         <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
           <div>
             <h1 className="text-3xl font-bold text-gradient">Ponto</h1>

@@ -21,6 +21,7 @@ import {
   Wallet,
 } from "lucide-react";
 import { BusinessLayout } from "@/components/business/BusinessLayout";
+import { HrTabs } from "@/components/business/HrTabs";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -1231,6 +1232,7 @@ export default function HrPayrollSettings() {
       currentUser={currentUser}
     >
       <div className="p-4 sm:p-6 sm:px-10 w-full space-y-6">
+        <HrTabs companySlug={company.slug} companyId={company.id} currentUser={currentUser} isAdministrator={isAdministrator} />
         <div>
           <h1 className="text-3xl font-bold text-gradient">Folha / Salários</h1>
           <p className="text-muted-foreground mt-1">

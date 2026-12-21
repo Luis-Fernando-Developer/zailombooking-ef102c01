@@ -24,6 +24,7 @@ import {
   Baby,
 } from "lucide-react";
 import { BusinessLayout } from "@/components/business/BusinessLayout";
+import { HrTabs } from "@/components/business/HrTabs";
 import { usePayslipPrinter } from "@/components/business/PayslipPrintDocument";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -2194,6 +2195,7 @@ export default function HrPayrollRuns() {
   return (
     <BusinessLayout companySlug={company.slug} companyName={company.name} companyId={company.id} userRole={userRole} currentUser={currentUser}>
       <div className="mx-auto w-full max-w-6xl space-y-4 p-4">
+        <HrTabs companySlug={company.slug} companyId={company.id} currentUser={currentUser} isAdministrator={isAdministrator} />
         <div>
           <h1 className="text-xl font-semibold">Folha de pagamento e holerites</h1>
           <p className="text-sm text-muted-foreground">

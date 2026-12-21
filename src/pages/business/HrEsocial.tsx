@@ -17,6 +17,7 @@ import {
   Info,
 } from "lucide-react";
 import { BusinessLayout } from "@/components/business/BusinessLayout";
+import { HrTabs } from "@/components/business/HrTabs";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -1304,6 +1305,7 @@ export default function HrEsocial() {
       currentUser={user}
     >
       <div className="p-4 sm:p-6 sm:px-10 space-y-6">
+        <HrTabs companySlug={company.slug} companyId={company.id} currentUser={user} isAdministrator={isAdministrator} />
         <div>
           <Button variant="ghost" asChild className="px-0 mb-2">
             <Link to={`/${company.slug}/admin/recursos-humanos`}>
