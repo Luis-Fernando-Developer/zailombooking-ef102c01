@@ -40,7 +40,7 @@ export async function loadJourneyRows(companyId: string): Promise<JourneyRow[]> 
         .eq("company_id", companyId).maybeSingle(),
       supabase.from("employee_esocial_journey").select("*").eq("company_id", companyId),
       supabase.from("esocial_events")
-        .select("employee_id,event_type,reference_key,status")
+        .select("employee_id,event_type,reference_key,status,xml")
         .eq("company_id", companyId).in("event_type", ["S-2206", "S-2200"]),
     ]);
   const dataRows = await supabase.from("employee_esocial_data")
@@ -67,8 +67,12 @@ export async function loadJourneyRows(companyId: string): Promise<JourneyRow[]> 
   for (const e of events.data ?? []) {
     if (!e.employee_id) continue;
     if (e.status === "transmitted" || e.status === "exported") {
-      // S-2206 transmitido ou S-2200 de admissão nova já com jornada.
-      if (e.event_type === "S-2206" || String(e.reference_key).startsWith("S-2200:")) {
+      // S-2206 transmitido, ou S-2200 cujo XML já leva horContratual.
+      // S-2200 antigo (antes do pacote) não conta: esse vínculo ainda
+      // precisa do S-2206 de atualização até 15/01/2027.
+      const s2200ComJornada =
+        e.event_type === "S-2200" && String(e.xml ?? "").includes("<horContratual");
+      if (e.event_type === "S-2206" || s2200ComJornada) {
         updatedEmployees.add(e.employee_id);
       }
     }
