@@ -124,8 +124,13 @@ export default function OrganizationalStructure() {
     }));
   }
 
-  async function load() {
-    setLoading(true);
+  // background: recarregamento depois de adicionar/editar/excluir/mover.
+  // Não troca a lista pela tela de carregamento (isso desabava a altura
+  // da página e jogava a rolagem pro topo); atualiza os dados mantendo
+  // a estrutura visível e a posição onde a pessoa está.
+  async function load(options?: { background?: boolean }) {
+    const background = options?.background === true;
+    if (!background) setLoading(true);
     try {
       const { data: companyData, error: companyError } = await supabase.from("companies").select("id,name,slug").eq("slug", slug).single();
       if (companyError) throw companyError;
@@ -173,7 +178,7 @@ export default function OrganizationalStructure() {
       setEmployees(employeeData2.filter((e) => e.is_active !== false || (e.termination_effective_date && e.termination_effective_date > new Date().toISOString().slice(0, 10))));
     } catch (error: any) {
       toast({ title: "Erro ao carregar estrutura", description: error.message, variant: "destructive" });
-    } finally { setLoading(false); }
+    } finally { if (!background) setLoading(false); }
   }
 
   useEffect(() => { load(); }, [slug]);
@@ -202,7 +207,7 @@ export default function OrganizationalStructure() {
     const { error } = await supabase.rpc("org_upsert_sector", { _company_id: company.id, _sector_id: null, _name: newSector.trim(), _description: null });
     setBusyKey(null);
     if (error) return toast({ title: "Não foi possível criar o setor", description: error.message, variant: "destructive" });
-    setNewSector(""); await load();
+    setNewSector(""); await load({ background: true });
   }
 
   async function createGroup(sectorId: string) {
@@ -212,7 +217,7 @@ export default function OrganizationalStructure() {
     const { error } = await supabase.rpc("org_upsert_group", { _company_id: company.id, _sector_id: sectorId, _group_id: null, _name: name, _description: null });
     setBusyKey(null);
     if (error) return toast({ title: "Não foi possível criar a categoria", description: error.message, variant: "destructive" });
-    setNewGroups(prev => ({ ...prev, [sectorId]: "" })); await load();
+    setNewGroups(prev => ({ ...prev, [sectorId]: "" })); await load({ background: true });
   }
 
   async function renameSector(sector: Sector) {
@@ -223,7 +228,7 @@ export default function OrganizationalStructure() {
     const { error } = await supabase.rpc("org_upsert_sector", { _company_id: company.id, _sector_id: sector.id, _name: name.trim(), _description: sector.description });
     setBusyKey(null);
     if (error) toast({ title: "Erro ao renomear setor", description: error.message, variant: "destructive" });
-    else await load();
+    else await load({ background: true });
   }
 
   async function renameGroup(group: Group) {
@@ -234,7 +239,7 @@ export default function OrganizationalStructure() {
     const { error } = await supabase.rpc("org_upsert_group", { _company_id: company.id, _sector_id: group.sector_id, _group_id: group.id, _name: name.trim(), _description: group.description });
     setBusyKey(null);
     if (error) toast({ title: "Erro ao renomear categoria", description: error.message, variant: "destructive" });
-    else await load();
+    else await load({ background: true });
   }
 
   async function createPosition(groupId: string) {
@@ -245,7 +250,7 @@ export default function OrganizationalStructure() {
     setBusyKey(null);
     if (error) return toast({ title: "Erro ao criar cargo", description: error.message, variant: "destructive" });
     setNewPositions(prev => ({ ...prev, [groupId]: "" }));
-    await load();
+    await load({ background: true });
   }
 
   async function createFunction(positionId: string) {
@@ -261,7 +266,7 @@ export default function OrganizationalStructure() {
     if (error) return toast({ title: "Não foi possível criar a função", description: error.message, variant: "destructive" });
     setNewFunctions(prev => ({ ...prev, [positionId]: "" }));
     toast({ title: "Função criada", description: "Ela já aparece em Folha / Salários, onde ficam os adicionais dela." });
-    await load();
+    await load({ background: true });
   }
 
   async function renameFunction(fn: OrgFunction) {
@@ -276,7 +281,7 @@ export default function OrganizationalStructure() {
       .eq("company_id", company.id);
     setBusyKey(null);
     if (error) toast({ title: "Erro ao renomear função", description: error.message, variant: "destructive" });
-    else await load();
+    else await load({ background: true });
   }
 
   function askDeleteSector(sector: Sector) {
@@ -357,7 +362,7 @@ export default function OrganizationalStructure() {
       }
       toast({ title: `${DELETE_LABEL[deleteTarget.kind] === "categoria" ? "Categoria" : DELETE_LABEL[deleteTarget.kind] === "função" ? "Função" : deleteTarget.kind === "sector" ? "Setor" : "Cargo"} "${deleteTarget.name}" excluído(a)` });
       setDeleteTarget(null);
-      await load();
+      await load({ background: true });
     } finally {
       setDeleting(false);
     }
@@ -390,7 +395,7 @@ export default function OrganizationalStructure() {
       }
       toast({ title: moveTarget.kind === "group" ? `Categoria "${moveTarget.name}" movida` : `Cargo "${moveTarget.name}" movido` });
       setMoveTarget(null);
-      await load();
+      await load({ background: true });
     } finally {
       setMoving(false);
     }
@@ -449,7 +454,7 @@ export default function OrganizationalStructure() {
     if (!ok) return;
     toast({ title: `${moveEmployeeTarget.name} movimentado(a)`, description: "A mudança ficou registrada no histórico do colaborador." });
     setMoveEmployeeTarget(null);
-    await load();
+    await load({ background: true });
   }
 
   async function dropEmployee(
@@ -475,7 +480,7 @@ export default function OrganizationalStructure() {
     setBusyKey(null);
     if (ok) {
       toast({ title: "Colaborador movimentado" });
-      await load();
+      await load({ background: true });
     }
   }
 
@@ -566,11 +571,14 @@ export default function OrganizationalStructure() {
           {sectors.map(sector => (
             <Card key={sector.id} className="w-full min-w-0 lg:w-[380px] lg:min-w-[380px] border-primary/20">
               <CardHeader className="pb-3">
-                <div className="flex items-center justify-between gap-2">
-                  <CardTitle className="text-base flex items-center gap-2 min-w-0">
-                    <Building2 className="w-4 h-4 text-primary shrink-0" />
-                    <span className="truncate">{sector.name}</span>
-                  </CardTitle>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs text-muted-foreground">Setor</p>
+                    <CardTitle className="text-base flex items-center gap-2 min-w-0">
+                      <Building2 className="w-4 h-4 text-primary shrink-0" />
+                      <span className="truncate">{sector.name}</span>
+                    </CardTitle>
+                  </div>
                   {isAdmin && (
                     <div className="flex items-center shrink-0">
                       <Button size="icon" variant="ghost" disabled={busyKey !== null} onClick={() => renameSector(sector)} aria-label="Renomear setor"><Pencil className="w-4 h-4" /></Button>
