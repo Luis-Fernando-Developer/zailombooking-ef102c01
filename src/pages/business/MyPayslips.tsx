@@ -10,20 +10,13 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { supabase } from "@/lib/supabaseClient";
-import { fetchEmployeeRestDates } from "@/lib/api/schedules";
 import type { User } from "@supabase/supabase-js";
 import { useToast } from "@/hooks/use-toast";
 import { formatBRL, formatRegistration } from "@/lib/hrSalary";
 import { summarizeCommissions, type CommissionEntry } from "@/lib/serviceCommission";
 import {
-  PAYROLL_KIND_LABEL, addDays, formatDateBR, parseISODate, toISODate,
-  vacationConcessiveOverflow, vacationEntitlement, vacationNoticeWarning,
-  vacationPlanError, vacationStartDateError, vacationStartRuleError,
-  type PayrollRunKind,
+  PAYROLL_KIND_LABEL, formatDateBR, type PayrollRunKind,
 } from "@/lib/payroll";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
 
 interface Company { id: string; name: string; slug: string; owner_email: string | null }
 interface Payslip {
@@ -71,27 +64,23 @@ export default function MyPayslips() {
   const [myVacations, setMyVacations] = useState<MyVacation[]>([]);
   const [myCommissions, setMyCommissions] = useState<CommissionEntry[]>([]);
   const [myConfirmations, setMyConfirmations] = useState<any[]>([]);
-  const [vacDraft, setVacDraft] = useState(
-    { start_date: "", days: "30", sold_days: "0", advance_thirteenth: false },
-  );
-  const [overflowConfirmed, setOverflowConfirmed] = useState(false);
-  // Feriados municipais cadastrados e descanso semanal da própria
-  // escala, para a regra de início das férias (CLT art. 134 §3º).
-  // restDates null = sem escala no período, vale o domingo.
-  const [municipalHolidays, setMunicipalHolidays] = useState<Set<string>>(new Set());
-  const [restDates, setRestDates] = useState<Set<string> | null>(null);
 
-  const loadVacations = useCallback(async (companyId: string) => {
+  const loadVacations = useCallback(async (companyId: string, employeeId: string | null) => {
+    if (!employeeId) { setMyVacations([]); return; }
     const { data } = await supabase.from("employee_vacations")
       .select("id,start_date,end_date,days,sold_days,advance_thirteenth,status,decision_reason,acquisition_start,vacation_type,fraction_index")
-      .eq("company_id", companyId)
+      .eq("company_id", companyId).eq("employee_id", employeeId)
       .order("start_date", { ascending: false });
     setMyVacations((data || []) as MyVacation[]);
   }, []);
 
-  const load = useCallback(async (companyId: string) => {
+  // Meus Holerites mostra SOMENTE os holerites do funcionário vinculado
+  // ao login, mesmo para owner/RH (que na tela do RH veem todos). Sem
+  // funcionário vinculado, nenhum holerite aparece.
+  const load = useCallback(async (companyId: string, employeeId: string | null) => {
+    if (!employeeId) { setPayslips([]); setItems([]); setSelectedId(null); return; }
     const { data: slips } = await supabase.from("payslips").select("*")
-      .eq("company_id", companyId).eq("status", "published")
+      .eq("company_id", companyId).eq("employee_id", employeeId).eq("status", "published")
       .order("published_at", { ascending: false });
     const list = (slips || []) as Payslip[];
     setPayslips(list);
@@ -123,19 +112,6 @@ export default function MyPayslips() {
         .eq("company_id", companyData.id).eq("user_id", authData.user.id).maybeSingle();
       if (employee) {
         setMyEmployee(employee as typeof myEmployee);
-        const [{ data: holidayRows }, rest] = await Promise.all([
-          supabase.from("company_holidays").select("holiday_date")
-            .eq("company_id", companyData.id),
-          fetchEmployeeRestDates(
-            employee.id,
-            toISODate(addDays(new Date(), -2)),
-            toISODate(addDays(new Date(), 400)),
-          ),
-        ]);
-        setMunicipalHolidays(new Set(
-          (holidayRows || []).map((h) => String(h.holiday_date).slice(0, 10)),
-        ));
-        setRestDates(rest);
         const now = new Date();
         const monthStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
         const { data: commissionRows } = await supabase
@@ -160,8 +136,8 @@ export default function MyPayslips() {
       const isOwner = String(companyData.owner_email ?? "").trim().toLowerCase() ===
         String(authData.user.email ?? "").trim().toLowerCase();
       setUserRole(isOwner ? "owner" : employee?.role || "employee");
-      await load(companyData.id);
-      await loadVacations(companyData.id);
+      await load(companyData.id, employee?.id ?? null);
+      await loadVacations(companyData.id, employee?.id ?? null);
       setLoading(false);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -177,116 +153,9 @@ export default function MyPayslips() {
       return;
     }
     toast({ title: "Ciência registrada", description: "O RH consegue ver que você viu este holerite." });
-    if (company) await load(company.id);
+    if (company) await load(company.id, myEmployee?.id ?? null);
   };
 
-  const requestVacation = async () => {
-    if (!company || !myEmployee || busy) return;
-    if (!vacDraft.start_date) {
-      toast({ title: "Escolha a data de início das férias", variant: "destructive" });
-      return;
-    }
-    const startDateError = vacationStartDateError([vacDraft.start_date]);
-    if (startDateError) {
-      toast({ title: "Pedido não enviado", description: startDateError, variant: "destructive" });
-      return;
-    }
-    const startRuleError = vacationStartRuleError(
-      [vacDraft.start_date], { municipalHolidays, restDates },
-    );
-    if (startRuleError) {
-      toast({ title: "Pedido não enviado", description: startRuleError, variant: "destructive" });
-      return;
-    }
-    const admission = myEmployee.admission_date ?? myEmployee.created_at?.slice(0, 10);
-    if (!admission) {
-      toast({ title: "Sem data de admissão no cadastro", description: "Peça ao RH para cadastrar antes de pedir férias.", variant: "destructive" });
-      return;
-    }
-    const days = Number(vacDraft.days);
-    const soldDays = vacDraft.sold_days.trim() === "" ? 0 : Number(vacDraft.sold_days);
-    const start = parseISODate(vacDraft.start_date);
-    const entitlement = vacationEntitlement({ admissionDate: admission, referenceDate: start });
-    // Mesmo saldo do período que o RH enxerga: partes já pedidas ou
-    // efetivadas do mesmo período contam para a regra de fracionar
-    // (até 3 partes, uma >= 14, demais >= 5, abono <= 10 no total).
-    const periodRows = myVacations.filter((v) =>
-      v.acquisition_start === entitlement.acquisitionStart &&
-      ["pre_scheduled", "scheduled", "paid", "taken"].includes(v.status));
-    const type = periodRows.length === 0 && days + soldDays === 30
-      ? "complete" : "fractional";
-    const planError = vacationPlanError({
-      type, partDays: [days], soldDays,
-      existingPartDays: periodRows.map((v) => v.days),
-      existingSoldDays: periodRows.reduce((sum, v) => sum + v.sold_days, 0),
-    });
-    if (planError) {
-      toast({ title: "Pedido não enviado", description: planError, variant: "destructive" });
-      return;
-    }
-    const overflow = vacationConcessiveOverflow({
-      admissionDate: admission,
-      acquisitionStart: entitlement.acquisitionStart,
-      endDate: toISODate(addDays(start, days - 1)),
-    });
-    if (overflow.overflowDays > 0 && !overflowConfirmed) {
-      toast({
-        title: "Férias fora do prazo do concessivo",
-        description:
-          `Este período termina depois do fim do concessivo (${formatDateBR(overflow.concessiveEndDate)}): ` +
-          `${overflow.overflowDays} dia(s) seriam pagos em dobro. Confirme na tela se é isso mesmo.`,
-        variant: "destructive",
-      });
-      return;
-    }
-    setBusy("vacation-request");
-    const { error } = await supabase.from("employee_vacations").insert({
-      company_id: company.id, employee_id: myEmployee.id,
-      acquisition_start: entitlement.acquisitionStart,
-      acquisition_end: entitlement.acquisitionEnd,
-      start_date: vacDraft.start_date,
-      end_date: toISODate(addDays(start, days - 1)),
-      days, sold_days: soldDays,
-      advance_thirteenth: vacDraft.advance_thirteenth,
-      vacation_type: type,
-      fraction_group_id: type === "fractional" ? crypto.randomUUID() : null,
-      fraction_index: type === "fractional" ? periodRows.length + 1 : null,
-      status: "pre_scheduled",
-      requested_by: currentUser?.id ?? null,
-      created_by: currentUser?.id ?? null,
-    });
-    setBusy(null);
-    if (error) {
-      toast({ title: "Não foi possível enviar o pedido", description: error.message, variant: "destructive" });
-      return;
-    }
-    toast({
-      title: "Pedido de férias enviado",
-      description: "Fica pré-programado e só vale depois da aprovação do RH.",
-    });
-    setVacDraft({ start_date: "", days: "30", sold_days: "0", advance_thirteenth: false });
-    setOverflowConfirmed(false);
-    await loadVacations(company.id);
-  };
-
-  const cancelVacationRequest = async (id: string) => {
-    if (!company || busy) return;
-    setBusy(`vac-cancel-${id}`);
-    const { error } = await supabase.from("employee_vacations")
-      .update({ status: "cancelled", decision_reason: "Cancelado pelo funcionário" })
-      .eq("id", id).eq("status", "pre_scheduled");
-    setBusy(null);
-    if (error) {
-      toast({ title: "Não foi possível cancelar", description: error.message, variant: "destructive" });
-      return;
-    }
-    toast({ title: "Pedido cancelado" });
-    await loadVacations(company.id);
-  };
-
-  const vacStartError = vacationStartDateError([vacDraft.start_date]) ??
-    vacationStartRuleError([vacDraft.start_date], { municipalHolidays, restDates });
-  const vacNoticeWarning = vacationNoticeWarning([vacDraft.start_date]);
   const selected = payslips.find((p) => p.id === selectedId) ?? null;
   const selectedRun = selected ? runs.get(selected.run_id) : undefined;
   const selectedItems = selected ? items.filter((i) => i.payslip_id === selected.id) : [];
@@ -356,75 +225,15 @@ export default function MyPayslips() {
                 <Palmtree className="h-5 w-5" /> Minhas férias
               </CardTitle>
               <CardDescription>
-                Peça o período que você quer: fica pré-programado e só entra em
-                vigor depois da aprovação do RH.
+                Suas férias programadas pelo RH. Para pedir férias, fale
+                pessoalmente com o seu responsável, que repassa ao setor
+                responsável.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div className="flex flex-wrap items-end gap-2">
-                <div className="space-y-1">
-                  <Label>Início</Label>
-                  <Input type="date" min={toISODate(new Date())} value={vacDraft.start_date}
-                    onChange={(e) => setVacDraft((d) => ({ ...d, start_date: e.target.value }))} />
-                </div>
-                <div className="space-y-1">
-                  <Label>Dias</Label>
-                  <Input type="number" min="1" max="30" className="w-24" value={vacDraft.days}
-                    onChange={(e) => setVacDraft((d) => ({ ...d, days: e.target.value }))} />
-                </div>
-                <div className="space-y-1">
-                  <Label>Dias vendidos (abono)</Label>
-                  <Input type="number" min="0" max="10" className="w-28" value={vacDraft.sold_days}
-                    onChange={(e) => setVacDraft((d) => ({ ...d, sold_days: e.target.value }))} />
-                  <p className="max-w-56 text-xs text-muted-foreground">
-                    Abono: no máximo 10 dias no período inteiro. Fracionando, são até
-                    3 partes: uma com pelo menos 14 dias e as demais com pelo menos 5.
-                  </p>
-                </div>
-                <label className="flex items-center gap-2 text-sm">
-                  <Switch checked={vacDraft.advance_thirteenth}
-                    onCheckedChange={(v) => setVacDraft((d) => ({ ...d, advance_thirteenth: v }))} />
-                  Adiantamento de 50% do 13º
-                </label>
-                <Button disabled={busy !== null || vacStartError !== null}
-                  title={vacStartError ?? undefined}
-                  onClick={() => void requestVacation()}>
-                  {busy === "vacation-request" ? "Enviando..." : "Pedir férias"}
-                </Button>
-              </div>
-              {vacStartError && (
-                <p className="text-sm font-medium text-destructive">{vacStartError}</p>
-              )}
-              {vacNoticeWarning && (
-                <p className="text-sm font-medium text-amber-600 dark:text-amber-400">
-                  {vacNoticeWarning}
-                </p>
-              )}
-              {(() => {
-                const admission = myEmployee.admission_date ?? myEmployee.created_at?.slice(0, 10);
-                if (!admission || !vacDraft.start_date || !(Number(vacDraft.days) > 0)) return null;
-                const start = parseISODate(vacDraft.start_date);
-                const ent = vacationEntitlement({ admissionDate: admission, referenceDate: start });
-                const overflow = vacationConcessiveOverflow({
-                  admissionDate: admission,
-                  acquisitionStart: ent.acquisitionStart,
-                  endDate: toISODate(addDays(start, Number(vacDraft.days) - 1)),
-                });
-                if (overflow.overflowDays === 0) return null;
-                return (
-                  <label className="flex items-start gap-2 text-sm font-medium text-destructive">
-                    <input type="checkbox" className="mt-1"
-                      checked={overflowConfirmed}
-                      onChange={(e) => setOverflowConfirmed(e.target.checked)} />
-                    Este período termina depois do fim do concessivo
-                    ({formatDateBR(overflow.concessiveEndDate)}): {overflow.overflowDays} dia(s)
-                    pagos em dobro. Confirmo que quero pedir assim mesmo.
-                  </label>
-                );
-              })()}
               <div className="space-y-2">
                 {myVacations.length === 0 && (
-                  <p className="text-sm text-muted-foreground">Nenhum pedido ou férias registradas ainda.</p>
+                  <p className="text-sm text-muted-foreground">Nenhuma férias programada ainda.</p>
                 )}
                 {myVacations.map((v) => (
                   <div key={v.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-sm">
@@ -437,12 +246,6 @@ export default function MyPayslips() {
                     </span>
                     <span className="flex items-center gap-2">
                       <Badge variant="secondary">{VACATION_STATUS_LABEL[v.status] ?? v.status}</Badge>
-                      {v.status === "pre_scheduled" && (
-                        <Button size="sm" variant="ghost" disabled={busy !== null}
-                          onClick={() => void cancelVacationRequest(v.id)}>
-                          {busy === `vac-cancel-${v.id}` ? "Cancelando..." : "Cancelar pedido"}
-                        </Button>
-                      )}
                     </span>
                   </div>
                 ))}
@@ -450,7 +253,14 @@ export default function MyPayslips() {
             </CardContent>
           </Card>
         )}
-        {payslips.length === 0 && (
+        {!myEmployee && (
+          <Card><CardContent className="pt-6 text-sm text-muted-foreground">
+            Seu login ainda não está vinculado a um funcionário desta empresa,
+            por isso nenhum holerite aparece aqui. Peça ao RH para vincular
+            seu cadastro. (Na tela RH → Holerites, o RH continua vendo todos.)
+          </CardContent></Card>
+        )}
+        {myEmployee && payslips.length === 0 && (
           <Card><CardContent className="pt-6 text-sm text-muted-foreground">
             Nenhum holerite disponibilizado ainda. Quando o RH disponibilizar, ele aparece aqui antes do pagamento.
           </CardContent></Card>
