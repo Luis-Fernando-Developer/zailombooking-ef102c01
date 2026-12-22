@@ -1157,9 +1157,12 @@ export default function HrPayrollSettings() {
     });
     setSyncing(false);
     if (error) {
+      console.error("hr_sync_salary_reserves:", error);
       toast({
         title: "Não foi possível sincronizar",
-        description: error.message,
+        description: /permission|permiss/i.test(error.message)
+          ? "Sem permissão para sincronizar as reservas de salário."
+          : "A sincronização das reservas falhou no servidor. Tente de novo; se continuar, avise o suporte.",
         variant: "destructive",
       });
       return;

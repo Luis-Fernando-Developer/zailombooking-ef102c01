@@ -11,6 +11,11 @@ import { useToast } from "@/hooks/use-toast";
 import { composeFullName, sanitizeNoSpaces, splitFullName, validateNoSpaces } from "@/lib/employeeName";
 import { BriefcaseBusiness, Contact, Handshake, InfoIcon, Package2Icon, Plug, ShieldCheck, User2 } from "lucide-react";
 import { EmployeeTerminationSection } from "@/components/business/EmployeeTerminationSection";
+import { formatBRL, IRREDUCIBILITY_ADDITIONAL_NAME } from "@/lib/hrSalary";
+import {
+  applyIrreducibilityComplement, loadSalaryData, salaryMovePreview,
+  type SalaryData,
+} from "@/lib/hrIrreducibility";
 import {
   EMPTY_HR_CHAIN,
   HrChainSelector,
@@ -63,6 +68,7 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
   const [selectedPreset, setSelectedPreset] = useState("");
   const { toast } = useToast();
   const [hrChain, setHrChain] = useState<HrChainValue>(EMPTY_HR_CHAIN);
+  const [salaryData, setSalaryData] = useState<SalaryData | null>(null);
   const [formData, setFormData] = useState({ first_name: "", second_name: "", last_name: "", nickname: "", email: "", phone: "", role: "employee" as string, employee_type: "fixo" as string, is_active: true, services: [] as string[], system_profile_id: "", performs_client_service: true, admission_date: "", dependents_count: "0", uses_transport_voucher: true, fgts_balance_reported: "" });
 
   useEffect(() => {
@@ -79,6 +85,7 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
       });
       setFormData({ first_name: employee.first_name ?? fallback.first_name, second_name: employee.second_name ?? fallback.second_name, last_name: employee.last_name ?? fallback.last_name, nickname: employee.nickname ?? "", email: employee.email, phone: employee.phone || "", role: employee.role as any, employee_type: employee.employee_type as any, is_active: employee.is_active, services: [], system_profile_id: employee.system_profile_id || "", performs_client_service: employee.performs_client_service ?? true, admission_date: employee.admission_date || "", dependents_count: String(employee.dependents_count ?? 0), uses_transport_voucher: employee.uses_transport_voucher ?? true, fgts_balance_reported: employee.fgts_balance_reported != null ? String(employee.fgts_balance_reported) : "" });
       fetchServices(); fetchEmployeeServices(); fetchSystemProfiles(); fetchPermissions(); fetchEmployeePermissions();
+      loadSalaryData(companyId).then(setSalaryData).catch(() => setSalaryData(null));
     }
   }, [open, employee, companyId]);
 
@@ -112,6 +119,16 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
       formData.employee_type === "fixo" ? parseMoneyInput(hrChain.baseSalaryOverride) : null;
     const overtimeOverride =
       formData.employee_type === "fixo" ? parseMoneyInput(hrChain.overtimeHourValueOverride) : null;
+    // Irredutibilidade: conta antes de gravar; bruto nunca cai em
+    // troca interna (a trava definitiva é o trigger da 2307).
+    const salaryMove = employee && salaryData && formData.employee_type === "fixo"
+      ? salaryMovePreview(salaryData, employee.id,
+          { groupId: employee.org_group_id || null, positionId: employee.org_position_id || null,
+            functionId: employee.org_function_id || null,
+            baseSalaryOverride: employee.base_salary_override ?? null },
+          { groupId: hrChain.groupId || null, positionId: hrChain.positionId || null,
+            functionId: hrChain.functionId || null, baseSalaryOverride: baseOverride })
+      : null;
     try {
       const { error: employeeError } = await supabase
         .from("employees")
@@ -145,6 +162,17 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
         })
         .eq("id", employee.id);
       if (employeeError) throw employeeError;
+      if (salaryMove) {
+        const { error: complementError } = await applyIrreducibilityComplement(companyId, employee.id, salaryMove);
+        if (complementError) {
+          toast({ title: "Salvo, mas o complemento salarial não foi gravado",
+            description: `Sem ele o bruto cairia para ${formatBRL(salaryMove.newGrossWithoutComplement)}. Lance "${IRREDUCIBILITY_ADDITIONAL_NAME}" de ${formatBRL(salaryMove.complement)} em Folha / Salários.`,
+            variant: "destructive" });
+        } else if (salaryMove.complement > 0) {
+          toast({ title: "Salário mantido",
+            description: `Novo encaixe ${formatBRL(salaryMove.newGrossWithoutComplement)} + complemento por irredutibilidade ${formatBRL(salaryMove.complement)} = mantém ${formatBRL(salaryMove.finalGross)}.` });
+        }
+      }
       const { error: deleteError } = await supabase.from('employee_services').delete().eq('employee_id', employee.id); if (deleteError) throw deleteError;
       if (formData.services.length > 0) { const serviceInserts = formData.services.map(serviceId => ({ employee_id: employee.id, service_id: serviceId })); const { error: servicesError } = await supabase.from('employee_services').insert(serviceInserts); if (servicesError) throw servicesError; }
       const { error: permissionsError } = await supabase.rpc('update_employee_permissions', {
@@ -288,6 +316,25 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
                 onChange={setHrChain}
                 employeeType={formData.employee_type as "fixo" | "autonomo"}
               />
+              {(() => {
+                if (!employee || !salaryData || formData.employee_type !== "fixo") return null;
+                const preview = salaryMovePreview(salaryData, employee.id,
+                  { groupId: employee.org_group_id || null, positionId: employee.org_position_id || null,
+                    functionId: employee.org_function_id || null,
+                    baseSalaryOverride: employee.base_salary_override ?? null },
+                  { groupId: hrChain.groupId || null, positionId: hrChain.positionId || null,
+                    functionId: hrChain.functionId || null,
+                    baseSalaryOverride: parseMoneyInput(hrChain.baseSalaryOverride) });
+                if (!preview || preview.currentGross === preview.finalGross && preview.complement === 0) return null;
+                return (
+                  <p className="rounded-md border border-border bg-muted/40 p-2 text-xs">
+                    Salário bruto {formatBRL(preview.currentGross)} → {formatBRL(preview.finalGross)}
+                    {preview.complement > 0
+                      ? ` (novo encaixe ${formatBRL(preview.newGrossWithoutComplement)} + complemento por irredutibilidade ${formatBRL(preview.complement)}; salário não diminui em troca interna)`
+                      : " (complemento anterior absorvido, se havia)"}
+                  </p>
+                );
+              })()}
 
           {formData.employee_type === "fixo" && (
             <div className="grid gap-3 rounded-lg border p-3 sm:grid-cols-2">

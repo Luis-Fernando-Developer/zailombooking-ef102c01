@@ -24,6 +24,7 @@ import {
   formatBRL, formatRegistration, moveSalaryResult,
   IRREDUCIBILITY_ADDITIONAL_NAME, type MoveSalaryResult,
 } from "@/lib/hrSalary";
+import { applyIrreducibilityComplement } from "@/lib/hrIrreducibility";
 
 // Estrutura organizacional em árvore: setor > categoria (grupo) >
 // cargo > função > funcionários. Funcionário aparece em um lugar só:
@@ -488,36 +489,20 @@ export default function OrganizationalStructure() {
     // no holerite como verba própria e na reserva da carteira pela
     // mesma fórmula do bruto. Benefícios da empresa não são tocados.
     if (employee && salaryMove) {
-      const existing = additionals.find(a =>
-        a.scope === "employee" && a.scope_id === employeeId
-        && a.name === IRREDUCIBILITY_ADDITIONAL_NAME);
-      if (salaryMove.complement > 0) {
-        const payload = {
-          company_id: company.id, scope: "employee", scope_id: employeeId,
-          name: IRREDUCIBILITY_ADDITIONAL_NAME,
-          value: salaryMove.complement, active: true,
-        };
-        const { error: complementError } = existing?.id
-          ? await supabase.from("hr_salary_additionals")
-              .update({ value: salaryMove.complement, active: true, updated_at: new Date().toISOString() })
-              .eq("id", existing.id)
-          : await supabase.from("hr_salary_additionals").insert(payload);
-        if (complementError) {
-          toast({
-            title: "Movido, mas o complemento salarial não foi gravado",
-            description: `Sem ele o bruto cairia para ${formatBRL(salaryMove.newGrossWithoutComplement)}. Lance o adicional "${IRREDUCIBILITY_ADDITIONAL_NAME}" de ${formatBRL(salaryMove.complement)} em Folha / Salários.`,
-            variant: "destructive",
-          });
-        } else {
-          toast({
-            title: "Salário mantido",
-            description: `Novo encaixe ${formatBRL(salaryMove.newGrossWithoutComplement)} + complemento por irredutibilidade ${formatBRL(salaryMove.complement)} = mantém ${formatBRL(salaryMove.finalGross)}.`,
-          });
-        }
-      } else if (existing?.id && existing.active) {
-        await supabase.from("hr_salary_additionals")
-          .update({ value: 0, active: false, updated_at: new Date().toISOString() })
-          .eq("id", existing.id);
+      const { error: complementError } = await applyIrreducibilityComplement(
+        company.id, employeeId, salaryMove);
+      if (complementError) {
+        toast({
+          title: "Movido, mas o complemento salarial não foi gravado",
+          description: `Sem ele o bruto cairia para ${formatBRL(salaryMove.newGrossWithoutComplement)}. Lance o adicional "${IRREDUCIBILITY_ADDITIONAL_NAME}" de ${formatBRL(salaryMove.complement)} em Folha / Salários.`,
+          variant: "destructive",
+        });
+      } else if (salaryMove.complement > 0) {
+        toast({
+          title: "Salário mantido",
+          description: `Novo encaixe ${formatBRL(salaryMove.newGrossWithoutComplement)} + complemento por irredutibilidade ${formatBRL(salaryMove.complement)} = mantém ${formatBRL(salaryMove.finalGross)}.`,
+        });
+      } else if (salaryMove.finalGross !== salaryMove.currentGross) {
         toast({
           title: "Salário atualizado",
           description: `Bruto ${formatBRL(salaryMove.currentGross)} -> ${formatBRL(salaryMove.finalGross)}; complemento anterior absorvido.`,
