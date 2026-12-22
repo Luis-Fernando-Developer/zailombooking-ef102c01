@@ -180,7 +180,8 @@ export function AddBookingDialog({ companyId, companySlug, onBookingAdded }: Add
         .from('employees')
         .select('id, name')
         .in('id', eligibleEmployeeIds)
-        .eq('is_active', true);
+        .eq('is_active', true)
+        .eq('performs_client_service', true);
 
       setEmployees(employeesData || []);
     } catch (error) {

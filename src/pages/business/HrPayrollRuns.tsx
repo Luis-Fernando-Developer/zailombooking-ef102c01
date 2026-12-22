@@ -129,6 +129,11 @@ import {
   workedDaysInCompetence,
   type PayrollRunKind,
 } from "@/lib/payroll";
+import {
+  settlementExceedsLegalLimit,
+  settlementReleaseDate,
+  terminationStatusForDate,
+} from "@/lib/terminationFlow";
 
 interface Company { id: string; name: string; slug: string; owner_email: string | null }
 interface Employee {
@@ -219,6 +224,8 @@ interface Termination {
   notice_start_date: string | null;
   notice_reduction_absence_id: string | null;
   unemployment_previous_requests: number | null;
+  settlement_release_days: number | null;
+  settlement_release_date: string | null;
 }
 
 const RUN_STATUS_LABEL: Record<string, string> = {
@@ -301,7 +308,7 @@ export default function HrPayrollRuns() {
   const [termDraft, setTermDraft] = useState({
     employee_id: "", termination_type: "dismissal_without_cause", last_work_date: "",
     notice_type: "worked", notice_days: "", fgts_balance: "", reason: "",
-    notice_reduction_choice: "auto", unemployment_previous_requests: "0",
+    notice_reduction_choice: "auto", unemployment_previous_requests: "0", settlement_release_days: "10",
   });
   const [holidayDraft, setHolidayDraft] = useState({ holiday_date: "", name: "" });
   const [irrfYear, setIrrfYear] = useState<string | null>(null);
@@ -1869,7 +1876,8 @@ export default function HrPayrollRuns() {
     const noticeType = normalized.noticeType;
     // Prazo: 10 dias corridos do último dia trabalhado, sem somar a
     // projeção do aviso indenizado.
-    const deadline = terminationDeadline(termDraft.last_work_date);
+    const releaseDays = Math.max(0, Math.round(Number(termDraft.settlement_release_days) || 0));
+    const deadline = settlementReleaseDate(termDraft.last_work_date, releaseDays);
     // Redução do aviso trabalhado (CLT art. 488): só na dispensa sem
     // justa causa; manual do RH ou automática (2h/dia) quando nada
     // foi definido manualmente.
@@ -1917,7 +1925,12 @@ export default function HrPayrollRuns() {
       }
       absenceId = absence.id;
     }
-    const { data: termination, error } = await supabase.from("employee_terminations").insert({
+    // Desligamento programado no cadastro do colaborador é o mesmo
+    // registro: reaproveita em vez de duplicar.
+    const existingTermination = terminations.find(
+      (t) => t.employee_id === employee.id && (t.status === "scheduled" || t.status === "open"),
+    );
+    const terminationPayload = {
       company_id: company.id, employee_id: employee.id,
       termination_type: termDraft.termination_type,
       last_work_date: termDraft.last_work_date,
@@ -1929,8 +1942,17 @@ export default function HrPayrollRuns() {
       unemployment_previous_requests: Math.max(0, Math.floor(Number(termDraft.unemployment_previous_requests) || 0)),
       fgts_balance: termDraft.fgts_balance ? Number(termDraft.fgts_balance) : employee.fgts_balance_reported,
       payment_deadline: deadline, reason: termDraft.reason || null,
+      settlement_release_days: releaseDays,
+      settlement_release_date: deadline,
+      status: terminationStatusForDate(
+        termDraft.last_work_date, new Date().toLocaleDateString("en-CA")),
       created_by: currentUser?.id ?? null,
-    }).select("*").single();
+    };
+    const { data: termination, error } = existingTermination
+      ? await supabase.from("employee_terminations")
+          .update(terminationPayload).eq("id", existingTermination.id).select("*").single()
+      : await supabase.from("employee_terminations")
+          .insert(terminationPayload).select("*").single();
     if (error) {
       if (absenceId) await supabase.from("employee_absences").delete().eq("id", absenceId);
       setBusy(null);
@@ -1940,7 +1962,7 @@ export default function HrPayrollRuns() {
     await supabase.from("employees").update({
       termination_effective_date: termDraft.last_work_date,
       termination_reason: TERMINATION_LABEL[termDraft.termination_type],
-      is_active: false,
+      is_active: termDraft.last_work_date > new Date().toLocaleDateString("en-CA"),
     }).eq("id", employee.id);
     setBusy(null);
     toast({
@@ -3288,6 +3310,23 @@ export default function HrPayrollRuns() {
                       value={termDraft.unemployment_previous_requests}
                       onChange={(e) => setTermDraft((p) => ({ ...p, unemployment_previous_requests: e.target.value }))} />
                   </div>
+                  <div className="space-y-1">
+                    <Label>Fechamento: liberar valores (dias após)</Label>
+                    <Input type="number" min="0" max="90" className="w-32"
+                      value={termDraft.settlement_release_days}
+                      onChange={(e) => setTermDraft((p) => ({ ...p, settlement_release_days: e.target.value }))} />
+                    {settlementExceedsLegalLimit(Number(termDraft.settlement_release_days) || 0) && (
+                      <p className="max-w-56 text-xs font-medium text-destructive">
+                        Atenção: passa do prazo legal de 10 dias corridos (CLT art. 477) e gera multa.
+                      </p>
+                    )}
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Motivo</Label>
+                    <Input className="w-52" value={termDraft.reason}
+                      onChange={(e) => setTermDraft((p) => ({ ...p, reason: e.target.value }))}
+                      placeholder="Opcional" />
+                  </div>
                   <Button disabled={!canManage || busy !== null} onClick={() => void createTermination()}>
                     {busy === "termination" ? "Registrando..." : "Registrar desligamento"}
                   </Button>
@@ -3397,7 +3436,7 @@ export default function HrPayrollRuns() {
                           {t.notice_start_date && <> · aviso de {formatDateBR(t.notice_start_date)} a {formatDateBR(t.last_work_date)}</>}</>
                         )} ·
                         prazo {formatDateBR(t.payment_deadline)}</span>
-                      <Badge variant="secondary">{t.status}</Badge>
+                      <Badge variant="secondary">{{ scheduled: "Programado", open: "Aberto", paid: "Pago", cancelled: "Cancelado" }[t.status] || t.status}</Badge>
                     </div>
                   ))}
                 </div>

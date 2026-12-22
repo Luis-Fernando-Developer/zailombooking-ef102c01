@@ -872,7 +872,9 @@ export default function HrEsocial() {
 
       const [terminations, vacations, absences, runs, existing, patSegments, patLeaves] = await Promise.all([
         supabase.from("employee_terminations").select("*")
-          .eq("company_id", company.id).neq("status", "cancelled"),
+          .eq("company_id", company.id).neq("status", "cancelled")
+          // Programado ainda não desligou: S-2299 só quando efetivar.
+          .neq("status", "scheduled"),
         supabase.from("employee_vacations").select("*")
           .eq("company_id", company.id).neq("status", "cancelled"),
         supabase.from("employee_absences").select("*").eq("company_id", company.id),

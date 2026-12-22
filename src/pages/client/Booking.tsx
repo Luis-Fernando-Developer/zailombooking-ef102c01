@@ -570,7 +570,8 @@ export default function ClientBooking() {
           .select('id, name, avatar_url')
           .in('id', eligibleEmployeeIds)
           .eq('company_id', company.id)
-          .eq('is_active', true);
+          .eq('is_active', true)
+          .eq('performs_client_service', true);
 
         setEmployees(employeesData || []);
         return;
@@ -588,6 +589,7 @@ export default function ClientBooking() {
         `)
         .eq('company_id', company.id)
         .eq('is_active', true)
+        .eq('performs_client_service', true)
         .eq('employee_services.service_id', selectedService.id);
 
       if (error) throw error;

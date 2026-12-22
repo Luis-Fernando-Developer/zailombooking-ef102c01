@@ -136,6 +136,7 @@ export function ReallocateDialog({
           .in("id", ids)
           .eq("company_id", companyId)
           .eq("is_active", true)
+          .eq("performs_client_service", true)
           .order("name");
         setEligible((emps || []) as Employee[]);
       } finally {

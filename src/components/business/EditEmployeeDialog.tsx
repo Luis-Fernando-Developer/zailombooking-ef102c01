@@ -10,6 +10,7 @@ import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 import { composeFullName, sanitizeNoSpaces, splitFullName, validateNoSpaces } from "@/lib/employeeName";
 import { BriefcaseBusiness, Contact, Handshake, InfoIcon, Package2Icon, Plug, ShieldCheck, User2 } from "lucide-react";
+import { EmployeeTerminationSection } from "@/components/business/EmployeeTerminationSection";
 import {
   EMPTY_HR_CHAIN,
   HrChainSelector,
@@ -33,6 +34,7 @@ interface Employee {
   email: string; phone?: string; role: string; employee_type: string; is_active: boolean; avatar_url?: string;
   system_profile_id?: string | null; base_occupation_id?: string | null; internal_job_title?: string | null;
   termination_effective_date?: string | null; termination_reason?: string | null;
+  performs_client_service?: boolean | null;
   org_group_id?: string | null;
   org_position_id?: string | null;
   org_function_id?: string | null;
@@ -41,7 +43,6 @@ interface Employee {
   uses_transport_voucher?: boolean | null; fgts_balance_reported?: number | null;
 }
 interface SystemProfile { id: string; code: string; name: string; }
-interface BaseOccupation { id: string; name: string; company_id: string | null; }
 
 const MODULE_LABELS: Record<string, string> = {
   employees: "Funcionários", services: "Serviços", bookings: "Agendamentos", clients: "Clientes", reports: "Relatórios",
@@ -56,14 +57,13 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
   const [services, setServices] = useState<Service[]>([]);
   const [employeeServices, setEmployeeServices] = useState<string[]>([]);
   const [systemProfiles, setSystemProfiles] = useState<SystemProfile[]>([]);
-  const [occupations, setOccupations] = useState<BaseOccupation[]>([]);
   const [permissionsCatalog, setPermissionsCatalog] = useState<Permission[]>([]);
   const [permissionPresets, setPermissionPresets] = useState<PermissionPreset[]>([]);
   const [selectedPermissions, setSelectedPermissions] = useState<string[]>([]);
   const [selectedPreset, setSelectedPreset] = useState("");
   const { toast } = useToast();
   const [hrChain, setHrChain] = useState<HrChainValue>(EMPTY_HR_CHAIN);
-  const [formData, setFormData] = useState({ first_name: "", second_name: "", last_name: "", nickname: "", email: "", phone: "", role: "employee" as string, employee_type: "fixo" as string, is_active: true, services: [] as string[], system_profile_id: "", base_occupation_id: "", internal_job_title: "", termination_effective_date: "", termination_reason: "", admission_date: "", dependents_count: "0", uses_transport_voucher: true, fgts_balance_reported: "" });
+  const [formData, setFormData] = useState({ first_name: "", second_name: "", last_name: "", nickname: "", email: "", phone: "", role: "employee" as string, employee_type: "fixo" as string, is_active: true, services: [] as string[], system_profile_id: "", performs_client_service: true, admission_date: "", dependents_count: "0", uses_transport_voucher: true, fgts_balance_reported: "" });
 
   useEffect(() => {
     if (open && employee) {
@@ -77,13 +77,12 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
         baseSalaryOverride: moneyInput(employee.base_salary_override),
         overtimeHourValueOverride: moneyInput(employee.overtime_hour_value_override),
       });
-      setFormData({ first_name: employee.first_name ?? fallback.first_name, second_name: employee.second_name ?? fallback.second_name, last_name: employee.last_name ?? fallback.last_name, nickname: employee.nickname ?? "", email: employee.email, phone: employee.phone || "", role: employee.role as any, employee_type: employee.employee_type as any, is_active: employee.is_active, services: [], system_profile_id: employee.system_profile_id || "", base_occupation_id: employee.base_occupation_id || "", internal_job_title: employee.internal_job_title || "", termination_effective_date: employee.termination_effective_date || "", termination_reason: employee.termination_reason || "", admission_date: employee.admission_date || "", dependents_count: String(employee.dependents_count ?? 0), uses_transport_voucher: employee.uses_transport_voucher ?? true, fgts_balance_reported: employee.fgts_balance_reported != null ? String(employee.fgts_balance_reported) : "" });
-      fetchServices(); fetchEmployeeServices(); fetchSystemProfiles(); fetchOccupations(); fetchPermissions(); fetchEmployeePermissions();
+      setFormData({ first_name: employee.first_name ?? fallback.first_name, second_name: employee.second_name ?? fallback.second_name, last_name: employee.last_name ?? fallback.last_name, nickname: employee.nickname ?? "", email: employee.email, phone: employee.phone || "", role: employee.role as any, employee_type: employee.employee_type as any, is_active: employee.is_active, services: [], system_profile_id: employee.system_profile_id || "", performs_client_service: employee.performs_client_service ?? true, admission_date: employee.admission_date || "", dependents_count: String(employee.dependents_count ?? 0), uses_transport_voucher: employee.uses_transport_voucher ?? true, fgts_balance_reported: employee.fgts_balance_reported != null ? String(employee.fgts_balance_reported) : "" });
+      fetchServices(); fetchEmployeeServices(); fetchSystemProfiles(); fetchPermissions(); fetchEmployeePermissions();
     }
   }, [open, employee, companyId]);
 
   const fetchSystemProfiles = async () => { const { data } = await supabase.from('system_profiles').select('id, code, name').eq('is_active', true).order('sort_order'); setSystemProfiles(data || []); };
-  const fetchOccupations = async () => { const { data } = await supabase.from('base_occupations').select('id, name, company_id').eq('is_active', true).or(`company_id.is.null,company_id.eq.${companyId}`).order('name'); setOccupations(data || []); };
   const fetchServices = async () => { try { const { data } = await supabase.from('services').select('id, name').eq('company_id', companyId).eq('is_active', true); setServices(data || []); } catch (error) { console.error('Error fetching services:', error); } };
   const fetchEmployeeServices = async () => { if (!employee) return; try { const { data } = await supabase.from('employee_services').select('service_id').eq('employee_id', employee.id); const serviceIds = data?.map(es => es.service_id) || []; setEmployeeServices(serviceIds); setFormData(prev => ({ ...prev, services: serviceIds })); } catch (error) { console.error('Error fetching employee services:', error); } };
   const fetchPermissions = async () => {
@@ -126,11 +125,9 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
           phone: formData.phone,
           role: formData.role,
           employee_type: formData.employee_type,
-          is_active: formData.is_active,
-          system_profile_id: formData.system_profile_id || null,
-          base_occupation_id: formData.base_occupation_id || null,
-          internal_job_title: formData.internal_job_title || null,
-          termination_effective_date: formData.termination_effective_date || null,
+          // is_active não é mais editado aqui: ativo/desligado é
+          // consequência do fluxo de desligamento (seção Contrato).
+          performs_client_service: formData.performs_client_service,
           // Admissão vazia de funcionário fixo grava a data do cadastro
           // (hoje); preenchida manualmente, vale a data informada.
           admission_date: formData.employee_type === "fixo"
@@ -139,7 +136,6 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
           dependents_count: Number(formData.dependents_count) || 0,
           uses_transport_voucher: formData.uses_transport_voucher,
           fgts_balance_reported: formData.fgts_balance_reported ? Number(formData.fgts_balance_reported) : null,
-          termination_reason: formData.termination_reason || null,
           // Cadeia de RH (setor → categoria → cargo → função) + salário.
           org_group_id: hrChain.groupId || null,
           org_position_id: hrChain.positionId || null,
@@ -266,26 +262,10 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
             </div>
             <div className="flex space-x-2 items-center">
               <BriefcaseBusiness className="w-6 h-6 text-muted-foreground" />
-              <p className="text-lg font-semibold uppercase">Profissão</p>
+              <p className="text-lg font-semibold uppercase">Vínculo e acesso</p>
             </div>
             <div className="space-y-3 border border-border rounded-md p-3 bg-slate-400/10">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label htmlFor="role">Função</Label>
-                  <Select
-                    value={formData.role}
-                    onValueChange={(v) => setFormData((prev) => ({ ...prev, role: v }))}
-                  >
-                    <SelectTrigger id="role">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="employee">Colaborador</SelectItem>
-                      <SelectItem value="manager">Gerente</SelectItem>
-                      <SelectItem value="admin">Administrador</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
                 <div className="space-y-2">
                   <Label htmlFor="employee_type">Tipo de colaborador</Label>
                   <Select
@@ -300,60 +280,6 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
                       <SelectItem value="autonomo">Autônomo</SelectItem>
                     </SelectContent>
                   </Select>
-                </div>
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="system_profile">Perfil do Sistema</Label>
-                <Select
-                  value={formData.system_profile_id}
-                  onValueChange={(v) => setFormData((prev) => ({ ...prev, system_profile_id: v }))}
-                >
-                  <SelectTrigger id="system_profile">
-                    <SelectValue placeholder="Selecione o perfil" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {systemProfiles.map((sp) => (
-                      <SelectItem key={sp.id} value={sp.id}>
-                        {sp.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="base_occupation">Ocupação Base</Label>
-                <Select
-                  value={formData.base_occupation_id}
-                  onValueChange={(v) => setFormData((prev) => ({ ...prev, base_occupation_id: v }))}
-                >
-                  <SelectTrigger id="base_occupation">
-                    <SelectValue placeholder="Selecione a ocupação" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {occupations.map((o) => (
-                      <SelectItem key={o.id} value={o.id}>
-                        {o.name}
-                        {o.company_id === null ? "" : " (personalizada)"}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="internal_job_title">Cargo Interno</Label>
-                <Input
-                  id="internal_job_title"
-                  value={formData.internal_job_title}
-                  onChange={(e) =>
-                    setFormData((prev) => ({ ...prev, internal_job_title: e.target.value }))
-                  }
-                  placeholder="Ex: Barbeiro Master, Gerente Unidade Centro"
-                />
-                <div className="flex items-center space-x-2 text-muted-foreground text-sm">
-                  <InfoIcon className="w-5 h-5 text-muted-foreground" />
-                  <p className="text-xs text-muted-foreground">
-                    Campo livre — apenas organizacional/visual.
-                  </p>
                 </div>
               </div>
               <HrChainSelector
@@ -476,6 +402,25 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
               <p className="text-lg font-semibold uppercase">Vinculos</p>
             </div>
             <div className="space-y-3 border border-border rounded-md p-3 bg-slate-400/10">
+              <div className="space-y-2 rounded-md border p-3">
+                <div className="flex items-center space-x-2">
+                  <Switch
+                    id="performs_client_service"
+                    checked={formData.performs_client_service}
+                    onCheckedChange={(checked) =>
+                      setFormData((prev) => ({ ...prev, performs_client_service: checked }))
+                    }
+                  />
+                  <Label htmlFor="performs_client_service">Realiza atendimento ao cliente</Label>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Ligado: o colaborador realiza procedimentos de atendimento (faz a barba, corta o
+                  cabelo do cliente etc.) e aparece como opção de agendamento nos serviços
+                  vinculados abaixo. Desligado: ele trabalha na empresa, mas não atende cliente e
+                  não aparece para agendamento. Isto não é o mesmo que estar ativo ou desligado —
+                  isso fica na seção Contrato, pelo fluxo de desligamento.
+                </p>
+              </div>
               <div className="space-y-3">
                 <Label>Serviços Vinculados</Label>
                 <div className="space-y-2 max-h-32 overflow-y-auto">
@@ -514,52 +459,12 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
             </div>
 
             <div className="space-y-3 flex flex-col gap-3 border border-border rounded-md p-3 bg-slate-400/10">
-              <div className="space-y-3 rounded-md border border-destructive/30 p-3">
-                <div className=' gap-3 flex flex-col'>
-                  <Label htmlFor="termination_effective_date" className="text-destructive">
-                    Data de desligamento
-                  </Label>
-                  <div className='w-full'>
-                    <Input
-                      id="termination_effective_date"
-                      className=' bg-white/50 flexm max-w-[92.4%] placeholder:text-destructive text-red-600'
-                      placeholder="Selecione a data"
-                      type="date"
-                      value={formData.termination_effective_date}
-                      onChange={(e) =>
-                        setFormData((prev) => ({ ...prev, termination_effective_date: e.target.value }))
-                      }
-                    />
-                  </div>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    A partir desta data, todas as escalas futuras do colaborador serão marcadas como
-                    Desligado (D) e ele deixa de aparecer na disponibilidade.
-                  </p>
-                </div>
-                {formData.termination_effective_date && (
-                  <div>
-                    <Label htmlFor="termination_reason">Motivo (opcional)</Label>
-                    <Input
-                      id="termination_reason"
-                      value={formData.termination_reason}
-                      onChange={(e) =>
-                        setFormData((prev) => ({ ...prev, termination_reason: e.target.value }))
-                      }
-                      placeholder="Ex: Pedido de demissão, fim de contrato..."
-                    />
-                  </div>
-                )}
-              </div>
-              <div className="flex items-center space-x-2">
-                <Switch
-                  id="is_active"
-                  checked={formData.is_active}
-                  onCheckedChange={(checked) =>
-                    setFormData((prev) => ({ ...prev, is_active: checked }))
-                  }
-                />
-                <Label htmlFor="is_active">Colaborador ativo</Label>
-              </div>
+              <EmployeeTerminationSection
+                employeeId={employee.id}
+                companyId={companyId}
+                admissionDate={employee.admission_date}
+                onChanged={onEmployeeUpdated}
+              />
             </div>
             <div className="flex gap-4 pt-4 items-center">
               <Button

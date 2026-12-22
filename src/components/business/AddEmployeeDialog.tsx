@@ -47,25 +47,6 @@ interface PermissionPreset {
   sort_order: number;
 }
 
-const PROFILE_OCCUPATION_MAP: Record<string, string[] | "*"> = {
-  OWNER: "*",
-  GERENTE: "*",
-  ENCARREGADO: "*",
-  RH: ["Analista de RH", "Auxiliar Administrativo", "Gerente Administrativo"],
-  FINANCEIRO: ["Contador", "Auxiliar Administrativo"],
-  MARKETING: ["Consultor", "Auxiliar Administrativo"],
-  RECEPCIONISTA: ["Recepcionista", "Secretária"],
-  FAXINEIRO: ["Auxiliar de Limpeza"],
-  PROFISSIONAL: [
-    "Barbeiro","Cabeleireiro","Manicure","Pedicure","Designer de Sobrancelhas",
-    "Esteticista","Massoterapeuta","Médico","Dentista","Psicólogo",
-    "Nutricionista","Fisioterapeuta","Advogado","Contador","Consultor",
-    "Mentor","Veterinário","Banhista/Tosador","Técnico de Manutenção","Professor",
-  ],
-  SEGURANCA: [],
-  FISCAL: [],
-  DESIGNER_GRAFICO: [],
-};
 
 const MODULE_LABELS: Record<string, string> = {
   employees: "Funcionários",
@@ -95,7 +76,6 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
   const [loading, setLoading] = useState(false);
   const [services, setServices] = useState<Service[]>([]);
   const [systemProfiles, setSystemProfiles] = useState<SystemProfile[]>([]);
-  const [occupations, setOccupations] = useState<BaseOccupation[]>([]);
   const [permissionsCatalog, setPermissionsCatalog] = useState<Permission[]>([]);
   const [permissionPresets, setPermissionPresets] = useState<PermissionPreset[]>([]);
   const [selectedPermissions, setSelectedPermissions] = useState<string[]>([]);
@@ -115,10 +95,9 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
     role: "employee" as const,
     employee_type: "fixo" as "fixo" | "autonomo",
     is_active: true,
+    performs_client_service: true,
     services: [] as string[],
     system_profile_id: "",
-    base_occupation_id: "",
-    internal_job_title: "",
     admission_date: "",
     dependents_count: "0",
     uses_transport_voucher: true,
@@ -129,7 +108,6 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
     if (open) {
       fetchServices();
       fetchSystemProfiles();
-      fetchOccupations();
       fetchPermissions();
     }
   }, [open, companyId]);
@@ -143,15 +121,6 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
     setSystemProfiles(data || []);
   };
 
-  const fetchOccupations = async () => {
-    const { data } = await supabase
-      .from('base_occupations')
-      .select('id, name, company_id')
-      .eq('is_active', true)
-      .or(`company_id.is.null,company_id.eq.${companyId}`)
-      .order('name');
-    setOccupations(data || []);
-  };
 
   const fetchServices = async () => {
     try {
@@ -309,9 +278,7 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
           role: formData.role,
           employee_type: formData.employee_type,
           is_active: formData.is_active,
-          system_profile_id: formData.system_profile_id || null,
-          base_occupation_id: formData.base_occupation_id || null,
-          internal_job_title: formData.internal_job_title || null,
+          performs_client_service: formData.performs_client_service,
           // Cadeia de RH (setor → categoria → cargo → função) + salário.
           org_group_id: hrChain.groupId || null,
           org_position_id: hrChain.positionId || null,
@@ -411,10 +378,9 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
         role: "employee",
         employee_type: "fixo",
         is_active: true,
+        performs_client_service: true,
         services: [],
         system_profile_id: "",
-        base_occupation_id: "",
-        internal_job_title: "",
         admission_date: "",
         dependents_count: "0",
         uses_transport_voucher: true,
@@ -558,21 +524,6 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
             </p>
           </div>
 
-          <div className="space-y-2">
-            <Label htmlFor="role">Função *</Label>
-            <Select value={formData.role} onValueChange={(value: any) => setFormData(prev => ({ ...prev, role: value }))}>
-              <SelectTrigger>
-                <SelectValue placeholder="Selecione a função" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="employee">Colaborador</SelectItem>
-                <SelectItem value="receptionist">Recepcionista</SelectItem>
-                <SelectItem value="supervisor">Encarregado</SelectItem>
-                <SelectItem value="manager">Gerente</SelectItem>
-              </SelectContent>
-            </Select>
-            <p className="text-xs text-muted-foreground">A função é apenas um rótulo. As permissões abaixo definem o acesso.</p>
-          </div>
 
           <HrChainSelector
             companyId={companyId}
@@ -660,72 +611,20 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
             </div>
           </div>
 
-          <div className="space-y-2">
-            <Label htmlFor="system_profile">Perfil do Sistema</Label>
-            <Select
-              value={formData.system_profile_id}
-              onValueChange={(v) => {
-                const profile = systemProfiles.find(p => p.id === v);
-                const allowed = profile ? PROFILE_OCCUPATION_MAP[profile.code] : undefined;
-                const currentOcc = occupations.find(o => o.id === formData.base_occupation_id);
-                let keepOcc = formData.base_occupation_id;
-                if (currentOcc && allowed && allowed !== "*") {
-                  if (!allowed.includes(currentOcc.name)) keepOcc = "";
-                }
-                setFormData(prev => ({ ...prev, system_profile_id: v, base_occupation_id: keepOcc }));
-              }}
-            >
-              <SelectTrigger id="system_profile">
-                <SelectValue placeholder="Selecione o perfil" />
-              </SelectTrigger>
-              <SelectContent>
-                {systemProfiles.map((sp) => (
-                  <SelectItem key={sp.id} value={sp.id}>{sp.name}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <p className="text-xs text-muted-foreground">Perfil organizacional legado. Não define as permissões.</p>
-          </div>
-
-          <div className="space-y-2">
-            <Label htmlFor="base_occupation">Ocupação Base</Label>
-            <Select
-              value={formData.base_occupation_id}
-              onValueChange={(v) => setFormData(prev => ({ ...prev, base_occupation_id: v }))}
-            >
-              <SelectTrigger id="base_occupation">
-                <SelectValue placeholder="Selecione a ocupação" />
-              </SelectTrigger>
-              <SelectContent>
-                {(() => {
-                  const profile = systemProfiles.find(p => p.id === formData.system_profile_id);
-                  const allowed = profile ? PROFILE_OCCUPATION_MAP[profile.code] : undefined;
-                  const filtered = !allowed || allowed === "*"
-                    ? occupations
-                    : occupations.filter(o => allowed.includes(o.name) || o.company_id !== null);
-                  if (filtered.length === 0) {
-                    return <div className="px-2 py-1.5 text-sm text-muted-foreground">Nenhuma ocupação para este perfil</div>;
-                  }
-                  return filtered.map((o) => (
-                    <SelectItem key={o.id} value={o.id}>
-                      {o.name}{o.company_id === null ? "" : " (personalizada)"}
-                    </SelectItem>
-                  ));
-                })()}
-              </SelectContent>
-            </Select>
-            <p className="text-xs text-muted-foreground">Profissão ou ocupação principal.</p>
-          </div>
-
-          <div className="space-y-2">
-            <Label htmlFor="internal_job_title">Cargo Interno</Label>
-            <Input
-              id="internal_job_title"
-              value={formData.internal_job_title}
-              onChange={(e) => setFormData(prev => ({ ...prev, internal_job_title: e.target.value }))}
-              placeholder="Ex: Barbeiro Master, Gerente Unidade Centro"
-            />
-            <p className="text-xs text-muted-foreground">Campo livre — apenas organizacional/visual.</p>
+          <div className="space-y-2 rounded-md border p-3">
+            <div className="flex items-center space-x-2">
+              <Switch
+                id="performs_client_service"
+                checked={formData.performs_client_service}
+                onCheckedChange={(checked) => setFormData(prev => ({ ...prev, performs_client_service: checked }))}
+              />
+              <Label htmlFor="performs_client_service">Realiza atendimento ao cliente</Label>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Ligado: realiza procedimentos de atendimento (faz a barba, corta o cabelo do cliente
+              etc.) e aparece como opção de agendamento nos serviços vinculados abaixo. Desligado:
+              trabalha na empresa, mas não atende cliente e não aparece para agendamento.
+            </p>
           </div>
 
           <div className="space-y-3">
@@ -761,14 +660,6 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
             </div>
           </div>
 
-          <div className="flex items-center space-x-2">
-            <Switch
-              id="is_active"
-              checked={formData.is_active}
-              onCheckedChange={(checked) => setFormData(prev => ({ ...prev, is_active: checked }))}
-            />
-            <Label htmlFor="is_active">Colaborador ativo</Label>
-          </div>
 
           <div className="flex gap-4 pt-4">
             <Button
