@@ -72,6 +72,7 @@ interface JourneyForm {
   breakStart: string;
   breakEnd: string;
   overtimeToleranceMinutes: string;
+  lateToleranceMinutes: string;
 }
 
 interface DayLimitForm { maxOff: string; minOnDuty: string }
@@ -221,6 +222,7 @@ function friendlySaveError(e: any, contexto: string): string {
   console.error(`[${contexto}]`, e);
   const raw = String(e?.message ?? e ?? "");
   const code = String(e?.code ?? "");
+  if (raw.includes("late_tolerance")) return "A tolerância de atraso aceita é de 0 a 60 minutos. Corrija o campo e salve de novo.";
   if (raw.includes("overtime_tolerance")) return "A tolerância de hora extra aceita é de 0 a 60 minutos. Corrija o campo e salve de novo.";
   if (raw.includes("weekly_hours")) return "As horas semanais aceitas vão de mais de 0 até 60h. Corrija o campo e salve de novo.";
   if (raw.includes("sunday_max_interval")) return "O domingo de folga aceita de 1 a 52 semanas. Corrija o campo e salve de novo.";
@@ -387,10 +389,11 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
 
   const [journey, setJourney] = useState<JourneyForm>({
     weeklyHours: "40", shiftStart: "08:00", shiftEnd: "17:00",
-    breakStart: "12:00", breakEnd: "13:00", overtimeToleranceMinutes: "5",
+    breakStart: "12:00", breakEnd: "13:00", overtimeToleranceMinutes: "5", lateToleranceMinutes: "5",
   });
   const [savingJourney, setSavingJourney] = useState(false);
   const [tolInfoOpen, setTolInfoOpen] = useState(false);
+  const [lateTolInfoOpen, setLateTolInfoOpen] = useState(false);
 
   const [selectedSectorId, setSelectedSectorId] = useState<string>("");
   const [form, setForm] = useState<SectorForm | null>(null);
@@ -484,6 +487,9 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
             breakEnd: timeHHMM(j.default_break_end),
             overtimeToleranceMinutes: j.overtime_tolerance_minutes != null
               ? String(j.overtime_tolerance_minutes) : "5",
+            lateToleranceMinutes: j.late_tolerance_minutes != null
+              ? String(j.late_tolerance_minutes)
+              : (j.overtime_tolerance_minutes != null ? String(j.overtime_tolerance_minutes) : "5"),
           });
         }
         const configs: Record<string, any> = {};
@@ -598,7 +604,9 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
   const journeyWeeklyError = weeklyHoursError(journey.weeklyHours);
   const journeyToleranceError = toleranceError(journey.overtimeToleranceMinutes);
   const journeyToleranceValue = numOrNull(journey.overtimeToleranceMinutes);
-  const journeyError = journeyWeeklyError ?? journeyToleranceError
+  const journeyLateToleranceError = toleranceError(journey.lateToleranceMinutes);
+  const journeyLateToleranceValue = numOrNull(journey.lateToleranceMinutes);
+  const journeyError = journeyWeeklyError ?? journeyToleranceError ?? journeyLateToleranceError
     ?? (!journey.shiftStart || !journey.shiftEnd ? "Informe o turno padrão (início e fim)." : null);
 
   // Validações da configuração do setor (irmãos do mesmo formulário)
@@ -634,6 +642,7 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
         default_break_start: journey.breakStart || null,
         default_break_end: journey.breakEnd || null,
         overtime_tolerance_minutes: intOrNull(journey.overtimeToleranceMinutes) ?? 0,
+        late_tolerance_minutes: intOrNull(journey.lateToleranceMinutes) ?? 0,
       }, { onConflict: "company_id" });
       if (error) throw error;
       // Jornada mudou: quem depende dela ganha S-2206 na fila do
@@ -645,7 +654,7 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
       }).catch(() => null);
       toast({
         title: "Jornada salva",
-        description: "Horas semanais, turno padrão e tolerância de hora extra atualizados." +
+        description: "Horas semanais, turno padrão e tolerâncias de atraso e hora extra atualizados." +
           (queued?.queued ? ` ${queued.queued} S-2206 gerado(s) na fila do eSocial.` : ""),
       });
     } catch (e: any) {
@@ -1453,10 +1462,11 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
                     className="max-h-[70vh] w-[min(22rem,calc(100vw-2rem))] overflow-y-auto text-sm space-y-2">
                     <p className="font-medium">Tolerância de hora extra</p>
                     <p>
-                      É o tempo a mais (ou o atraso) que <strong>não conta</strong> como
-                      hora extra nem como atraso. Exemplo: tolerância de 5 min e o
-                      funcionário saiu 4 min depois do turno — não vira hora extra.
-                      Saiu 20 min depois — contam os 20 min.
+                      É o tempo além da jornada que <strong>não conta</strong> como
+                      hora extra. Exemplo: tolerância de 5 min e o funcionário saiu
+                      4 min depois do turno — não vira hora extra. Saiu 20 min
+                      depois — contam 15 min, o que passar da tolerância. Atraso
+                      tem tolerância própria, no campo ao lado.
                     </p>
                     <p>
                       A lei trabalha com <strong>5 min por marcação e 10 min por
@@ -1482,6 +1492,63 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
                 </p>
               ) : (
                 <p className="text-[11px] text-muted-foreground">Tempo a mais no ponto que não vira hora extra. Lei: 5 min por marcação, 10 min por dia.</p>
+              )}
+            </div>
+            <div className="space-y-1">
+              <Label className="flex items-center gap-1">
+                Tolerância de atraso (min)
+                <Popover open={lateTolInfoOpen} onOpenChange={setLateTolInfoOpen}>
+                  <PopoverTrigger asChild>
+                    <button type="button" aria-label="Explicação da tolerância de atraso"
+                      className="rounded-full p-0.5 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onMouseEnter={() => { if (window.matchMedia("(hover: hover)").matches) setLateTolInfoOpen(true); }}
+                      onMouseLeave={() => { if (window.matchMedia("(hover: hover)").matches) setLateTolInfoOpen(false); }}>
+                      <Info className="h-3.5 w-3.5" />
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent align="start"
+                    onMouseEnter={() => { if (window.matchMedia("(hover: hover)").matches) setLateTolInfoOpen(true); }}
+                    onMouseLeave={() => { if (window.matchMedia("(hover: hover)").matches) setLateTolInfoOpen(false); }}
+                    className="max-h-[70vh] w-[min(22rem,calc(100vw-2rem))] overflow-y-auto text-sm space-y-2">
+                    <p className="font-medium">Tolerância de atraso</p>
+                    <p>
+                      É o atraso que <strong>não conta</strong> como atraso: vale para a
+                      entrada, o retorno do intervalo e a saída antecipada. Exemplo:
+                      tolerância de 5 min e o funcionário chegou 4 min depois — sem
+                      atraso. Chegou 12 min depois — contam 7 min, o que passar da
+                      tolerância, e é esse excedente que a folha desconta.
+                    </p>
+                    <p>
+                      A lei trabalha com <strong>5 min por marcação e 10 min por
+                      dia</strong> somando entrada e saída. Tolerância maior significa
+                      atraso sem desconto — por isso o sistema avisa acima de 10 min
+                      e quando as duas tolerâncias somadas passam de 10, mas aceita
+                      até 60 min se a empresa decidir assim com o contador/convenção.
+                    </p>
+                  </PopoverContent>
+                </Popover>
+              </Label>
+              <Input type="number" min="0" max="60" step="1" inputMode="numeric"
+                aria-invalid={!!journeyLateToleranceError}
+                value={journey.lateToleranceMinutes}
+                onChange={(e) => setJourney({ ...journey, lateToleranceMinutes: e.target.value })} />
+              {journeyLateToleranceError ? (
+                <p className="text-[11px] text-destructive">{journeyLateToleranceError}</p>
+              ) : journeyLateToleranceValue !== null && journeyLateToleranceValue > 10 ? (
+                <p className="text-[11px] text-amber-600 flex items-start gap-1">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-px" />
+                  Acima dos 10 min/dia da lei: até {journeyLateToleranceValue} min de
+                  atraso por marcação não vão contar nem descontar na folha.
+                </p>
+              ) : journeyLateToleranceValue !== null && journeyToleranceValue !== null
+                  && journeyLateToleranceValue + journeyToleranceValue > 10 ? (
+                <p className="text-[11px] text-amber-600 flex items-start gap-1">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-px" />
+                  As duas tolerâncias somam {journeyLateToleranceValue + journeyToleranceValue} min,
+                  acima dos 10 min/dia da lei somando entrada e saída.
+                </p>
+              ) : (
+                <p className="text-[11px] text-muted-foreground">Atraso que não conta nem desconta. Lei: 5 min por marcação, 10 min por dia.</p>
               )}
             </div>
           </div>
