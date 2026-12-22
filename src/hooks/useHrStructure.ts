@@ -5,7 +5,7 @@
 // company_sectors, company_groups (categoria, dona da base salarial) e
 // company_group_positions (cargo); a função é o 4º nível. Cargo e
 // função não têm piso: só adicionais nomeados (hr_salary_additionals).
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
 import {
   DEFAULT_MONTHLY_HOURS,
@@ -180,13 +180,21 @@ export function useHrStructure(companyId: string | null): HrStructure {
   const [companyHolidays, setCompanyHolidays] = useState<HrCompanyHoliday[]>([]);
   const [salaryReady, setSalaryReady] = useState(false);
   const [loading, setLoading] = useState(true);
+  // Empresa cujos dados já foram carregados uma vez. Recarregamento
+  // depois de adicionar/editar/excluir/salvar (reload) atualiza em
+  // segundo plano, sem ligar `loading`: as telas que trocam o conteúdo
+  // pela tela de carregamento quando `loading` liga (Folha/Salários)
+  // desabavam a altura da página e jogavam a rolagem pro topo.
+  // Só o carregamento inicial (ou troca de empresa) mostra carregando.
+  const loadedCompanyRef = useRef<string | null>(null);
 
   const load = useCallback(async () => {
     if (!companyId) {
       setLoading(false);
       return;
     }
-    setLoading(true);
+    const background = loadedCompanyRef.current === companyId;
+    if (!background) setLoading(true);
     try {
       const [sectorRes, groupRes, positionRes, functionRes, additionalsRes, overtimeRes, settingsRes, itemsRes, inssRes, irrfRes, irrfSettingsRes, holidaysRes] =
         await Promise.all([
@@ -351,10 +359,11 @@ export function useHrStructure(companyId: string | null): HrStructure {
       setCompanyHolidays(
         holidaysRes.error ? [] : ((holidaysRes.data || []) as HrCompanyHoliday[]),
       );
+      loadedCompanyRef.current = companyId;
     } catch (error) {
       console.error("Erro ao carregar estrutura de RH:", error);
     } finally {
-      setLoading(false);
+      if (!background) setLoading(false);
     }
   }, [companyId]);
 
