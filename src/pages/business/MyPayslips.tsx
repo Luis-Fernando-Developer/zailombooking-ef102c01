@@ -4,7 +4,7 @@
 // Rota: /:slug/admin/meus-holerites
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
-import { Banknote, CheckCircle2, Palmtree, Printer, ReceiptText } from "lucide-react";
+import { Banknote, CheckCircle2, Clock, Palmtree, Printer, ReceiptText } from "lucide-react";
 import { BusinessLayout } from "@/components/business/BusinessLayout";
 import { usePayslipPrinter } from "@/components/business/PayslipPrintDocument";
 import { Badge } from "@/components/ui/badge";
@@ -15,6 +15,10 @@ import type { User } from "@supabase/supabase-js";
 import { useToast } from "@/hooks/use-toast";
 import { formatBRL, formatRegistration } from "@/lib/hrSalary";
 import { summarizeCommissions, type CommissionEntry } from "@/lib/serviceCommission";
+import {
+  TIME_BANK_KIND_LABEL, expiryStatus, formatBankMinutes, timeBankBalance,
+  type TimeBankEntry,
+} from "@/lib/timeBank";
 import {
   PAYROLL_KIND_LABEL, formatDateBR, type PayrollRunKind,
 } from "@/lib/payroll";
@@ -66,6 +70,7 @@ export default function MyPayslips() {
   const [myVacations, setMyVacations] = useState<MyVacation[]>([]);
   const [myCommissions, setMyCommissions] = useState<CommissionEntry[]>([]);
   const [myConfirmations, setMyConfirmations] = useState<any[]>([]);
+  const [myTimeBank, setMyTimeBank] = useState<TimeBankEntry[]>([]);
 
   const loadVacations = useCallback(async (companyId: string, employeeId: string | null) => {
     if (!employeeId) { setMyVacations([]); return; }
@@ -134,6 +139,12 @@ export default function MyPayslips() {
           .in("status", ["awaiting", "contested", "expired_no_presence"])
           .order("requested_at", { ascending: false });
         setMyConfirmations(confRows || []);
+        const { data: bankRows } = await supabase
+          .from("hr_time_bank_entries")
+          .select("id,employee_id,entry_date,kind,minutes,source,source_ref,reason,expires_at,created_at")
+          .eq("company_id", companyData.id).eq("employee_id", employee.id)
+          .order("entry_date", { ascending: false });
+        setMyTimeBank((bankRows || []) as TimeBankEntry[]);
       }
       const isOwner = String(companyData.owner_email ?? "").trim().toLowerCase() ===
         String(authData.user.email ?? "").trim().toLowerCase();
@@ -216,6 +227,38 @@ export default function MyPayslips() {
                     e mais {myCommissions.length - 10} serviço(s) neste mês.
                   </p>
                 )}
+              </CardContent>
+            </Card>
+          );
+        })()}
+        {myEmployee && myTimeBank.length > 0 && (() => {
+          const balance = timeBankBalance(myTimeBank);
+          const expiry = expiryStatus(myTimeBank, new Date().toLocaleDateString("en-CA"));
+          return (
+            <Card className="print:hidden">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <Clock className="h-5 w-5" /> Meu banco de horas
+                </CardTitle>
+                <CardDescription>
+                  Saldo acumulado: <strong>{formatBankMinutes(balance)}</strong>
+                  {expiry.expiredMinutes > 0
+                    ? ` · ${formatBankMinutes(expiry.expiredMinutes)} vencidas, a pagar pela empresa`
+                    : expiry.expiringSoonMinutes > 0
+                      ? ` · ${formatBankMinutes(expiry.expiringSoonMinutes)} vencem até ${formatDateBR(expiry.nextExpiry ?? "")}`
+                      : ""}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-1 text-sm">
+                {myTimeBank.slice(0, 10).map((e) => (
+                  <div key={e.id} className="flex justify-between gap-2">
+                    <span className="text-muted-foreground">
+                      {formatDateBR(e.entry_date)} · {TIME_BANK_KIND_LABEL[e.kind]}
+                      {e.reason ? ` · ${e.reason}` : ""}
+                    </span>
+                    <span>{e.minutes >= 0 ? "+" : ""}{formatBankMinutes(e.minutes)}</span>
+                  </div>
+                ))}
               </CardContent>
             </Card>
           );

@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { BusinessLayout } from "@/components/business/BusinessLayout";
 import { HrTabs } from "@/components/business/HrTabs";
+import { TimeBankPanel } from "@/components/business/TimeBankPanel";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -751,6 +752,7 @@ export default function HrTimeClock() {
             <TabsTrigger value="mirror">Espelho e resumo</TabsTrigger>
             <TabsTrigger value="devices">Aparelhos e PINs</TabsTrigger>
             <TabsTrigger value="closing">Fechamento</TabsTrigger>
+            <TabsTrigger value="time-bank">Banco de horas</TabsTrigger>
           </TabsList>
 
           <TabsContent value="today">
@@ -1293,6 +1295,10 @@ export default function HrTimeClock() {
                 )}
               </CardContent>
             </Card>
+          </TabsContent>
+
+          <TabsContent value="time-bank" className="space-y-6">
+            <TimeBankPanel companyId={company.id} employees={employees} />
           </TabsContent>
         </Tabs>
       </div>

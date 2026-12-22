@@ -65,6 +65,9 @@ export interface HrPayrollSettings {
   empresa_cidada: boolean;
   /** 20 dias de paternidade em 2029, condicionado à meta fiscal. */
   paternity_2029_20_days_enabled: boolean;
+  /** Banco de horas: prazo de compensação em meses (2302). */
+  time_bank_compensation_months: number;
+  time_bank_allow_negative: boolean;
 }
 export interface HrCompanyHoliday {
   id: string;
@@ -91,6 +94,8 @@ export const DEFAULT_PAYROLL_SETTINGS: HrPayrollSettings = {
   vacation_alert_months: 2,
   empresa_cidada: false,
   paternity_2029_20_days_enabled: false,
+  time_bank_compensation_months: 6,
+  time_bank_allow_negative: false,
 };
 export interface HrPayrollItemType {
   id: string;
@@ -306,6 +311,8 @@ export function useHrStructure(companyId: string | null): HrStructure {
           vacation_alert_months: Number(d.vacation_alert_months ?? 2),
           empresa_cidada: Boolean(d.empresa_cidada ?? false),
           paternity_2029_20_days_enabled: Boolean(d.paternity_2029_20_days_enabled ?? false),
+          time_bank_compensation_months: Number(d.time_bank_compensation_months ?? 6),
+          time_bank_allow_negative: Boolean(d.time_bank_allow_negative ?? false),
         });
       }
       setItemTypes(

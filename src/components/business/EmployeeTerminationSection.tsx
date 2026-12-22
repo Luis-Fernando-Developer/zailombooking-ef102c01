@@ -24,6 +24,7 @@ import {
   terminationState,
   terminationStatusForDate,
 } from "@/lib/terminationFlow";
+import { formatBankMinutes, timeBankBalance, type TimeBankEntry } from "@/lib/timeBank";
 
 interface TerminationRow {
   id: string;
@@ -64,6 +65,7 @@ export function EmployeeTerminationSection({
 }) {
   const { toast } = useToast();
   const [current, setCurrent] = useState<TerminationRow | null>(null);
+  const [bankBalance, setBankBalance] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
@@ -91,8 +93,13 @@ export function EmployeeTerminationSection({
       .order("last_work_date", { ascending: false })
       .limit(1);
     setCurrent((data?.[0] as TerminationRow) || null);
+    const { data: bankRows } = await supabase
+      .from("hr_time_bank_entries")
+      .select("employee_id,entry_date,kind,minutes,source,source_ref,reason,expires_at")
+      .eq("company_id", companyId).eq("employee_id", employeeId);
+    setBankBalance(bankRows ? timeBankBalance(bankRows as TimeBankEntry[]) : null);
     setLoading(false);
-  }, [employeeId]);
+  }, [employeeId, companyId]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -283,6 +290,16 @@ export function EmployeeTerminationSection({
             A partir do último dia, escalas futuras são marcadas Desligado (D) e ele sai da disponibilidade.
           </p>
         </div>
+      )}
+
+      {bankBalance !== null && bankBalance !== 0 && (
+        <p className="rounded-md border px-3 py-2 text-sm">
+          Banco de horas: saldo atual de <strong>{formatBankMinutes(bankBalance)}</strong>.
+          {bankBalance > 0
+            ? " Se não for compensado até o último dia, entra pago no acerto da rescisão como hora extra."
+            : " Saldo negativo não desconta sozinho: o RH decide e registra."}
+          {" "}Horas além da jornada reduzida do aviso entram no banco pelo ponto.
+        </p>
       )}
 
       {!current && !showForm && (

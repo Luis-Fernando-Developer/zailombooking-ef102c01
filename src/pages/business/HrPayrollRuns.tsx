@@ -63,6 +63,10 @@ import {
   averageMonthlyCommission, referenceMonths, summarizeCommissions,
   type CommissionEntry,
 } from "@/lib/serviceCommission";
+import {
+  expiryStatus, formatBankMinutes, timeBankBalance, timeBankPayoutAmount,
+  type TimeBankEntry,
+} from "@/lib/timeBank";
 import type { User } from "@supabase/supabase-js";
 import { useToast } from "@/hooks/use-toast";
 import { usePermissions } from "@/hooks/use-permissions";
@@ -600,6 +604,22 @@ export default function HrPayrollRuns() {
       const commissions = ((commissionRows || []) as CommissionEntry[]).map((c) => ({
         ...c, amount: Number(c.amount), rule_value: c.rule_value == null ? null : Number(c.rule_value),
       }));
+      // Banco de horas (2302): sincroniza créditos do ponto do período
+      // (idempotente) e lê o extrato inteiro para saldo acumulado.
+      const apurationEndISO = run.apuration_end ?? compEndISO;
+      await supabase.rpc("hr_time_bank_sync", {
+        p_company_id: company.id,
+        p_from: run.apuration_start ?? compStartISO,
+        p_to: apurationEndISO,
+      });
+      const { data: bankRows } = await supabase
+        .from("hr_time_bank_entries")
+        .select("employee_id,entry_date,kind,minutes,source,source_ref,reason,expires_at,created_at")
+        .eq("company_id", company.id)
+        .lte("entry_date", apurationEndISO);
+      const bankEntries = (bankRows || []) as TimeBankEntry[];
+      const bankBalanceFor = (employeeId: string, until?: string) =>
+        timeBankBalance(bankEntries.filter((b) => b.employee_id === employeeId), until);
       const commissionAverageFor = (employeeId: string) => {
         const mine = commissions.filter((c) => c.employee_id === employeeId);
         if (mine.length === 0) return 0;
@@ -814,11 +834,32 @@ export default function HrPayrollRuns() {
             });
             taxable += amount;
           }
-          if (overtimeBankMin > 0) {
+          const bankBalance = bankBalanceFor(e.id, apurationEndISO);
+          if (overtimeBankMin > 0 || bankBalance !== 0) {
             calcItems.push({
-              kind: "info", code: "time_bank", name: "Banco de horas (período)",
-              reference: `${(overtimeBankMin / 60).toFixed(2).replace(".", ",")}h`, amount: 0,
+              kind: "info", code: "time_bank", name: "Banco de horas",
+              reference:
+                `período +${formatBankMinutes(overtimeBankMin)} · saldo acumulado ` +
+                `${formatBankMinutes(bankBalance)} (compensar ou pagar na rescisão)`,
+              amount: 0,
             });
+            const expiry = expiryStatus(
+              bankEntries.filter((b) => b.employee_id === e.id), apurationEndISO,
+            );
+            if (expiry.expiredMinutes > 0) {
+              alerts.push(
+                `Banco de horas vencido: ${formatBankMinutes(expiry.expiredMinutes)} ` +
+                "passaram do prazo de compensação e devem ser pagas",
+              );
+            } else if (expiry.expiringSoonMinutes > 0) {
+              alerts.push(
+                `Banco de horas vencendo: ${formatBankMinutes(expiry.expiringSoonMinutes)} ` +
+                `até ${formatDateBR(expiry.nextExpiry ?? "")}`,
+              );
+            }
+            if (bankBalance < 0) {
+              alerts.push(`Banco de horas negativo: ${formatBankMinutes(bankBalance)} (sem desconto automático)`);
+            }
           }
           const commission = summarizeCommissions(
             commissions.filter(
@@ -1164,6 +1205,38 @@ export default function HrPayrollRuns() {
               taxable += amount13;
             }
           }
+          // Saldo do banco de horas: positivo entra PAGO no acerto
+          // como hora extra (natureza salarial: INSS/IRRF/FGTS via
+          // taxable). Negativo nunca desconta sozinho: só alerta.
+          const bankBalanceTerm = bankBalanceFor(e.id, term.last_work_date);
+          if (bankBalanceTerm > 0) {
+            const groupTerm = e.org_group_id ? groupById.get(e.org_group_id) : undefined;
+            const ruleTerm = overtimeRuleForSector(hr.overtimeRules, groupTerm?.sector_id);
+            const payout = timeBankPayoutAmount(
+              bankBalanceTerm, fullGross, settings.monthly_hours, ruleTerm.rate_pct,
+            );
+            calcItems.push({
+              kind: "earning", code: "time_bank_payout", name: "Saldo de banco de horas",
+              reference:
+                `${formatBankMinutes(bankBalanceTerm)} a ${formatBRL(
+                  overtimeHourValue(fullGross, settings.monthly_hours, ruleTerm.rate_pct) ?? 0,
+                )}/h (adicional de ${ruleTerm.rate_pct}%) · não compensado até o desligamento`,
+              amount: payout,
+            });
+            taxable += payout;
+          } else if (bankBalanceTerm < 0) {
+            calcItems.push({
+              kind: "info", code: "time_bank_negative", name: "Banco de horas negativo",
+              reference:
+                `${formatBankMinutes(bankBalanceTerm)} · sem desconto automático: ` +
+                "o RH decide e registra se houver acordo",
+              amount: 0,
+            });
+            alerts.push(
+              `Banco de horas negativo (${formatBankMinutes(bankBalanceTerm)}): ` +
+              "não foi descontado; decida com registro se houver acordo",
+            );
+          }
           taxable = Math.max(0, roundMoney(taxable));
           const { irrfBase } = pushTaxes(taxable);
           const fgtsBalance = term.fgts_balance ?? e.fgts_balance_reported;
@@ -1341,6 +1414,31 @@ export default function HrPayrollRuns() {
     }
     if (run.termination_id) {
       await supabase.from("employee_terminations").update({ status: "paid" }).eq("id", run.termination_id);
+      // Baixa do saldo do banco pago no acerto (idempotente por
+      // desligamento): sem isso o saldo continuaria aberto e poderia
+      // ser pago de novo numa recontratação.
+      const term = terminations.find((t) => t.id === run.termination_id);
+      if (term) {
+        const { data: bankRows } = await supabase
+          .from("hr_time_bank_entries")
+          .select("employee_id,entry_date,kind,minutes,source,source_ref,reason,expires_at")
+          .eq("company_id", company.id).eq("employee_id", term.employee_id)
+          .lte("entry_date", term.last_work_date);
+        const balance = timeBankBalance((bankRows || []) as TimeBankEntry[]);
+        if (balance > 0) {
+          await supabase.from("hr_time_bank_entries").upsert({
+            company_id: company.id,
+            employee_id: term.employee_id,
+            entry_date: term.last_work_date,
+            kind: "payout",
+            minutes: -balance,
+            source: "termination",
+            source_ref: run.termination_id,
+            reason: "Saldo de banco de horas pago na rescisão",
+            created_by: currentUser?.id ?? null,
+          }, { onConflict: "employee_id,source,source_ref", ignoreDuplicates: true });
+        }
+      }
     }
     setBusy(null);
     if (error) fail("Não foi possível marcar como paga", error);
