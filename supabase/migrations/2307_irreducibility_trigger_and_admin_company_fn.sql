@@ -16,6 +16,28 @@
 -- banco vivo (a existente é user_can_admin_company_org(uuid,uuid)).
 -- Recriada aqui como delegação com a mesma semântica: o usuário
 -- logado administra a empresa (dono pelo e-mail ou owner/admin).
+--
+-- Correção da primeira tentativa de aplicar (2026-12-22): o banco
+-- vivo recusou com relation "public.company_members" does not
+-- exist. Não existe tabela company_members neste sistema — membro/
+-- papel da empresa é public.employees (role owner/admin) e o dono é
+-- public.companies.owner_email, como na definição original da
+-- 2261. Por isso a _org é recriada abaixo com esse corpo conhecido
+-- antes da delegação: se a versão viva divergir e referenciar a
+-- tabela inexistente, ela é substituída; se já estiver certa, é
+-- no-op semântico. Idempotente.
+
+CREATE OR REPLACE FUNCTION public.user_can_admin_company_org(_user_id uuid, _company_id uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT
+    EXISTS (SELECT 1 FROM public.companies c
+      JOIN auth.users u ON lower(u.email) = lower(c.owner_email)
+      WHERE c.id = _company_id AND u.id = _user_id)
+    OR EXISTS (SELECT 1 FROM public.employees e
+      WHERE e.company_id = _company_id AND e.user_id = _user_id
+        AND lower(coalesce(e.role::text,'')) IN ('owner','admin'));
+$$;
+GRANT EXECUTE ON FUNCTION public.user_can_admin_company_org(uuid, uuid) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.user_can_admin_company(_company_id uuid)
 RETURNS boolean
