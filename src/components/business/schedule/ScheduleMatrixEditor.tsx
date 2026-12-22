@@ -3,7 +3,6 @@ import { format, eachDayOfInterval, parseISO } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Input } from "@/components/ui/input";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -21,7 +20,6 @@ import {
   ENTRY_TYPE_LABEL,
   ENTRY_TYPE_COLOR,
   fetchScheduleEntries,
-  upsertScheduleEntry,
   bulkUpdateEntries,
   listSchedulableEmployees,
   removeEmployeesFromSchedule,
@@ -46,6 +44,7 @@ import {
   type PriorSchedule,
 } from "@/lib/addEmployeeToSectorSchedule";
 import { fmtDateBR } from "@/lib/sectorTransition";
+import { ScheduleDayEditDialog } from "./ScheduleDayEditDialog";
 
 interface Props {
   schedule: ScheduleRow;
@@ -62,7 +61,10 @@ interface Emp {
 }
 
 
-const ENTRY_TYPES: EntryType[] = ["T", "F", "A", "FE", "DO", "D"];
+// Lote só para tipos sem motivo/registro próprio: férias, atestado e
+// ausência são ajustados dia a dia no diálogo, com motivo e registro
+// em employee_absences sem duplicar.
+const ENTRY_TYPES: EntryType[] = ["T", "F", "DO"];
 
 export function ScheduleMatrixEditor({ schedule, tenantId, readOnly, currentEmployeeId, onChanged, onClose }: Props) {
   const { toast } = useToast();
@@ -80,6 +82,7 @@ export function ScheduleMatrixEditor({ schedule, tenantId, readOnly, currentEmpl
     prior: PriorSchedule[];
   } | null>(null);
   // Conflito de interjornada 11h aguardando o ajuste do RH.
+  const [dayEdit, setDayEdit] = useState<{ employee: Emp; entry: ScheduleEntry } | null>(null);
   const [pendingAdjustment, setPendingAdjustment] = useState<{
     employee: Emp;
     mode: AddMode;
@@ -286,23 +289,19 @@ export function ScheduleMatrixEditor({ schedule, tenantId, readOnly, currentEmpl
     if (!ids.length) return;
     setBusy(true);
     try {
-      await bulkUpdateEntries(ids, { entry_type: type });
+      await bulkUpdateEntries(ids, type === "T"
+        ? { entry_type: type, origin: "manual", locked: true }
+        : {
+            entry_type: type, start_time: null, end_time: null,
+            break_start: null, break_end: null, break_parts: null,
+            end_day_offset: 0, origin: "manual", locked: true,
+          });
       await load();
       setSelectedCells(new Set());
     } catch (e: any) {
       toast({ title: "Erro", description: e.message, variant: "destructive" });
     } finally {
       setBusy(false);
-    }
-  };
-
-  const handleCellChange = async (entry: ScheduleEntry, patch: Partial<ScheduleEntry>) => {
-    setEntries((prev) => prev.map((e) => (e.id === entry.id ? { ...e, ...patch } : e)));
-    try {
-      await upsertScheduleEntry({ id: entry.id, ...patch });
-    } catch (e: any) {
-      toast({ title: "Erro", description: e.message, variant: "destructive" });
-      await load();
     }
   };
 
@@ -382,6 +381,14 @@ export function ScheduleMatrixEditor({ schedule, tenantId, readOnly, currentEmpl
             Limpar
           </Button>
         </div>
+      )}
+
+      {canEdit && entries.length > 0 && (
+        <p className="px-4 py-1.5 text-xs text-muted-foreground border-b border-border shrink-0">
+          Toque num dia para ajustar entrada, saída, intervalo ou tipo
+          (folga, férias, atestado, ausência). A caixinha do dia seleciona
+          para ajuste em lote. • = ajuste manual.
+        </p>
       )}
 
       {/* Content: tabela com scroll, colunas fixas */}
@@ -466,33 +473,35 @@ export function ScheduleMatrixEditor({ schedule, tenantId, readOnly, currentEmpl
                         return (
                           <td
                             key={date}
-                            onClick={() => toggleCell(emp.id, date)}
+                            onClick={() => canEdit && setDayEdit({ employee: emp, entry })}
                             className={`p-1 border-b border-r border-border align-top ${canEdit ? "cursor-pointer" : ""} ${selected ? "ring-2 ring-primary ring-inset" : ""}`}
+                            title={canEdit ? "Toque para ajustar este dia" : undefined}
                           >
-                            <div
-                              className={`text-center rounded border px-1 py-0.5 ${ENTRY_TYPE_COLOR[entry.entry_type]}`}
-                            >
-                              {entry.entry_type}
-                            </div>
-                            {entry.entry_type === "T" && canEdit && (
-                              <div className="mt-1 space-y-0.5" onClick={(e) => e.stopPropagation()}>
-                                <Input
-                                  type="time"
-                                  value={entry.start_time ?? ""}
-                                  onChange={(e) => handleCellChange(entry, { start_time: e.target.value || null })}
-                                  className="h-6 text-[10px] px-1"
-                                />
-                                <Input
-                                  type="time"
-                                  value={entry.end_time ?? ""}
-                                  onChange={(e) => handleCellChange(entry, { end_time: e.target.value || null })}
-                                  className="h-6 text-[10px] px-1"
-                                />
+                            <div className="flex items-center gap-1">
+                              {canEdit && (
+                                <span onClick={(e) => e.stopPropagation()} className="shrink-0">
+                                  <Checkbox
+                                    checked={selected}
+                                    onCheckedChange={() => toggleCell(emp.id, date)}
+                                    aria-label={`Selecionar ${emp.name} em ${format(d, "dd/MM")} para ajuste em lote`}
+                                  />
+                                </span>
+                              )}
+                              <div
+                                className={`flex-1 text-center rounded border px-1 py-0.5 ${ENTRY_TYPE_COLOR[entry.entry_type]}`}
+                              >
+                                {entry.entry_type}
+                                {(entry.origin === "manual" || entry.locked) && (
+                                  <span title="Ajuste manual" className="ml-0.5">•</span>
+                                )}
                               </div>
-                            )}
-                            {entry.entry_type === "T" && !canEdit && (
-                              <div className="text-[10px] text-center text-muted-foreground mt-0.5">
+                            </div>
+                            {entry.entry_type === "T" && (
+                              <div className="text-[10px] text-center text-muted-foreground mt-0.5 leading-tight">
                                 {entry.start_time?.slice(0, 5)}–{entry.end_time?.slice(0, 5)}
+                                {entry.break_start && entry.break_end && (
+                                  <div>pausa {entry.break_start.slice(0, 5)}–{entry.break_end.slice(0, 5)}</div>
+                                )}
                               </div>
                             )}
                           </td>
@@ -618,6 +627,17 @@ export function ScheduleMatrixEditor({ schedule, tenantId, readOnly, currentEmpl
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <ScheduleDayEditDialog
+        open={!!dayEdit}
+        onOpenChange={(open) => { if (!open) setDayEdit(null); }}
+        schedule={schedule}
+        tenantId={tenantId}
+        employeeName={dayEdit?.employee.name ?? ""}
+        entry={dayEdit?.entry ?? null}
+        employeeEntries={dayEdit ? entries.filter((e) => e.employee_id === dayEdit.employee.id) : []}
+        onSaved={() => { load(); onChanged?.(); }}
+      />
 
       <SubmitScheduleDialog
         open={submitOpen}

@@ -74,6 +74,13 @@ export interface ScheduleEntry {
   end_time: string | null;
   break_start: string | null;
   break_end: string | null;
+  break_parts?: Array<{ start: string; end: string }> | null;
+  end_day_offset?: number | null;
+  rest_kind?: string | null;
+  origin?: string | null;
+  locked?: boolean | null;
+  sector_id?: string | null;
+  model?: string | null;
   decision_status: EntryDecision;
   decided_by: string | null;
   decided_at: string | null;
