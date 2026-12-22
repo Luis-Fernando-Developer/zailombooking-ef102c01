@@ -15,7 +15,13 @@
 -- A folha de ponto em si não precisa de tabela nova: lê os resumos
 -- diários do ponto e este extrato (RLS já existente dos dois).
 
+-- A coluna de corte já existe desde a 2278 com este nome
+-- (apuration_cut_day, conferido no banco vivo); o IF NOT EXISTS
+-- abaixo só garante a presença antes de qualquer uso nesta
+-- migration, sem criar coluna duplicada.
 ALTER TABLE public.company_payroll_settings
+  ADD COLUMN IF NOT EXISTS apuration_cut_day INTEGER
+    CHECK (apuration_cut_day IS NULL OR apuration_cut_day BETWEEN 1 AND 28),
   ADD COLUMN IF NOT EXISTS time_bank_lag_months INTEGER NOT NULL DEFAULT 1;
 
 DO $$
@@ -61,16 +67,24 @@ $$;
 
 -- Backfill: crédito antigo sem folha-alvo recebe a da regra vigente
 -- na aplicação desta migration. Crédito já carimbado nunca muda.
+WITH backfill AS (
+  SELECT
+    b.id,
+    public.hr_time_bank_apuration_competence(b.entry_date, ps.apuration_cut_day) AS comp,
+    COALESCE(ps.time_bank_lag_months, 1) AS lag_months
+  FROM public.hr_time_bank_entries b
+  JOIN public.company_payroll_settings ps
+    ON ps.company_id = b.company_id
+  WHERE b.kind = 'credit'
+    AND b.target_year IS NULL
+)
 UPDATE public.hr_time_bank_entries b
-SET apuration_year = EXTRACT(YEAR FROM c.comp)::int,
-    apuration_month = EXTRACT(MONTH FROM c.comp)::int,
-    target_year = EXTRACT(YEAR FROM c.comp + (COALESCE(s.time_bank_lag_months, 1) || ' months')::interval)::int,
-    target_month = EXTRACT(MONTH FROM c.comp + (COALESCE(s.time_bank_lag_months, 1) || ' months')::interval)::int
-FROM public.company_payroll_settings s,
-     LATERAL (SELECT public.hr_time_bank_apuration_competence(b.entry_date, s.apuration_cut_day) AS comp) c
-WHERE s.company_id = b.company_id
-  AND b.kind = 'credit'
-  AND b.target_year IS NULL;
+SET apuration_year = EXTRACT(YEAR FROM backfill.comp)::int,
+    apuration_month = EXTRACT(MONTH FROM backfill.comp)::int,
+    target_year = EXTRACT(YEAR FROM backfill.comp + (backfill.lag_months || ' months')::interval)::int,
+    target_month = EXTRACT(MONTH FROM backfill.comp + (backfill.lag_months || ' months')::interval)::int
+FROM backfill
+WHERE b.id = backfill.id;
 
 -- Sincronização atualizada: carimba competência e folha-alvo do
 -- crédito novo; crédito existente atualiza minutos/vencimento, mas
