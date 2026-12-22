@@ -17,27 +17,15 @@
 -- Recriada aqui como delegação com a mesma semântica: o usuário
 -- logado administra a empresa (dono pelo e-mail ou owner/admin).
 --
--- Correção da primeira tentativa de aplicar (2026-12-22): o banco
--- vivo recusou com relation "public.company_members" does not
--- exist. Não existe tabela company_members neste sistema — membro/
--- papel da empresa é public.employees (role owner/admin) e o dono é
--- public.companies.owner_email, como na definição original da
--- 2261. Por isso a _org é recriada abaixo com esse corpo conhecido
--- antes da delegação: se a versão viva divergir e referenciar a
--- tabela inexistente, ela é substituída; se já estiver certa, é
--- no-op semântico. Idempotente.
-
-CREATE OR REPLACE FUNCTION public.user_can_admin_company_org(_user_id uuid, _company_id uuid)
-RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
-  SELECT
-    EXISTS (SELECT 1 FROM public.companies c
-      JOIN auth.users u ON lower(u.email) = lower(c.owner_email)
-      WHERE c.id = _company_id AND u.id = _user_id)
-    OR EXISTS (SELECT 1 FROM public.employees e
-      WHERE e.company_id = _company_id AND e.user_id = _user_id
-        AND lower(coalesce(e.role::text,'')) IN ('owner','admin'));
-$$;
-GRANT EXECUTE ON FUNCTION public.user_can_admin_company_org(uuid, uuid) TO authenticated, service_role;
+-- Correções das tentativas de aplicar (2026-12-22): o banco vivo
+-- recusou referências inexistentes (company_members,
+-- is_platform_admin). Conferido no banco vivo: a função
+-- user_can_admin_company_org(uuid, uuid) JÁ EXISTE, está boa e a
+-- definição dela não contém essas referências. Portanto esta
+-- migration NÃO toca na _org: cria só a delegação
+-- user_can_admin_company(uuid) chamando a _org existente na ordem
+-- usada em todo o repo (auth.uid(), company_id) — ver 2261, 2269,
+-- 2270, 2273-2278, 2293, 2295, 2297 e 2300. Idempotente.
 
 CREATE OR REPLACE FUNCTION public.user_can_admin_company(_company_id uuid)
 RETURNS boolean
