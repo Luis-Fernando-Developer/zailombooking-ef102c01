@@ -57,6 +57,11 @@ export interface ScheduleRow {
   request_id: string | null;
   created_by: string | null;
   created_at: string;
+  /** Escala por setor (2292); NULL = escala legada, modelo antigo. */
+  sector_id?: string | null;
+  model?: string | null;
+  generation_mode?: string | null;
+  config_snapshot?: unknown;
 }
 
 export interface ScheduleEntry {
@@ -250,11 +255,10 @@ export async function generateSchedule(input: {
   return data;
 }
 
-export async function addEmployeesToSchedule(input: {
-  tenant_id: string; schedule_id: string; template_id?: string | null; employee_ids: string[];
-}) {
-  return generateSchedule({ ...input, append: true });
-}
+// Adicionar colaborador numa escala existente NÃO usa mais o append da
+// Edge Function antiga (template/horário de funcionamento): o caminho é
+// addEmployeeToSectorSchedule (src/lib/addEmployeeToSectorSchedule.ts),
+// pelo motor 5x2/12x36 do setor.
 
 export async function removeEmployeesFromSchedule(scheduleId: string, employeeIds: string[]) {
   if (!employeeIds.length) return;

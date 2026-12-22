@@ -4,7 +4,6 @@ import { ptBR } from "date-fns/locale";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -14,7 +13,7 @@ import {
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import { useToast } from "@/hooks/use-toast";
-import { Send, RefreshCw, Wand2, Trash2, UserPlus } from "lucide-react";
+import { Send, RefreshCw, Trash2, UserPlus } from "lucide-react";
 import {
   ScheduleRow,
   ScheduleEntry,
@@ -24,15 +23,26 @@ import {
   fetchScheduleEntries,
   upsertScheduleEntry,
   bulkUpdateEntries,
-  generateSchedule,
-  fetchTemplates,
-  ScheduleTemplate,
   listSchedulableEmployees,
-  addEmployeesToSchedule,
   removeEmployeesFromSchedule,
   SCHEDULE_STATUS_LABEL,
 } from "@/lib/api/schedules";
 import { SubmitScheduleDialog } from "./SubmitScheduleDialog";
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
+  addEmployeeToSectorSchedule,
+  findPriorSchedules,
+  type AddMode,
+  type PriorSchedule,
+} from "@/lib/addEmployeeToSectorSchedule";
+import { fmtDateBR } from "@/lib/sectorTransition";
 
 interface Props {
   schedule: ScheduleRow;
@@ -56,13 +66,16 @@ export function ScheduleMatrixEditor({ schedule, tenantId, readOnly, currentEmpl
   const [employees, setEmployees] = useState<Emp[]>([]);
   const [entryEmployees, setEntryEmployees] = useState<Emp[]>([]);
   const [entries, setEntries] = useState<ScheduleEntry[]>([]);
-  const [templates, setTemplates] = useState<ScheduleTemplate[]>([]);
-  const [selectedTpl, setSelectedTpl] = useState<string>(schedule.template_id ?? "");
-  const [selectedEmps, setSelectedEmps] = useState<string[]>([]);
   const [selectedRows, setSelectedRows] = useState<Set<string>>(new Set());
   const [selectedCells, setSelectedCells] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [submitOpen, setSubmitOpen] = useState(false);
+  // Colaborador com escala anterior aprovada sobreposta: o RH escolhe
+  // manter até fechar o ciclo ou corrigir já na escala nova.
+  const [pendingAdd, setPendingAdd] = useState<{
+    employee: Emp;
+    prior: PriorSchedule[];
+  } | null>(null);
 
   const days = useMemo(
     () => eachDayOfInterval({ start: parseISO(schedule.period_start), end: parseISO(schedule.period_end) }),
@@ -70,14 +83,12 @@ export function ScheduleMatrixEditor({ schedule, tenantId, readOnly, currentEmpl
   );
 
   const load = async () => {
-    const [emps, ents, tpls] = await Promise.all([
+    const [emps, ents] = await Promise.all([
       listSchedulableEmployees(tenantId, schedule.period_start).catch(() => [] as Array<{ id: string; name: string }>),
       fetchScheduleEntries(schedule.id),
-      fetchTemplates(tenantId),
     ]);
     setEmployees(emps.map((e) => ({ id: e.id, name: e.name })));
     setEntries(ents);
-    setTemplates(tpls);
     setSelectedRows(new Set());
 
     // Para garantir visibilidade de todos os colaboradores presentes na escala
@@ -124,46 +135,73 @@ export function ScheduleMatrixEditor({ schedule, tenantId, readOnly, currentEmpl
 
   const canEdit = !readOnly;
 
-  const handleGenerate = async () => {
-    if (!selectedEmps.length) {
-      toast({ title: "Selecione colaboradores", variant: "destructive" });
-      return;
-    }
+  const todayISO = () => new Date().toISOString().slice(0, 10);
+
+  const doAddEmployee = async (employee: Emp, mode: AddMode, prior: PriorSchedule[]) => {
     setBusy(true);
     try {
-      // Se a escala não está em draft, usa modo append para não apagar entradas existentes
-      const isDraft = schedule.status === 'draft';
-      await generateSchedule({
-        tenant_id: tenantId,
-        schedule_id: schedule.id,
-        template_id: selectedTpl || null,
-        employee_ids: selectedEmps,
-        append: !isDraft,
-      } as any);
+      const result = await addEmployeeToSectorSchedule({
+        companyId: tenantId,
+        schedule,
+        employee,
+        mode,
+        prior,
+        today: todayISO(),
+      });
+      setPendingAdd(null);
       await load();
       onChanged?.();
-      toast({ title: "Escala gerada" });
+      toast({
+        title: result.inserted
+          ? `${employee.name} adicionado(a) à escala`
+          : `${employee.name} entra no próximo ciclo`,
+        description: result.summary
+          + (prior.length && !result.transitionRecorded
+            ? " A vigência da troca não foi registrada (migration 2306 pendente) — confira a próxima geração."
+            : ""),
+      });
     } catch (e: any) {
-      toast({ title: "Erro", description: e.message, variant: "destructive" });
+      toast({
+        title: "Não foi possível adicionar",
+        description: e?.message ?? "Tente de novo.",
+        variant: "destructive",
+      });
     } finally {
       setBusy(false);
     }
   };
 
-  const handleAddEmployee = async (empId: string) => {
+  const handleAddEmployee = async (employee: Emp) => {
+    if (busy) return;
+    if (!schedule.sector_id) {
+      toast({
+        title: "Escala do modelo antigo",
+        description:
+          "Esta escala não é de um setor, então adicionar colaborador aqui geraria pelo horário de funcionamento, fora da regra 5x2/12x36. Gere a escala pela prévia do setor em Horários → Escalas.",
+        variant: "destructive",
+      });
+      return;
+    }
     setBusy(true);
     try {
-      await addEmployeesToSchedule({
-        tenant_id: tenantId,
-        schedule_id: schedule.id,
-        template_id: schedule.template_id,
-        employee_ids: [empId],
+      const prior = await findPriorSchedules({
+        employeeId: employee.id,
+        scheduleId: schedule.id,
+        periodStart: schedule.period_start.slice(0, 10),
+        periodEnd: schedule.period_end.slice(0, 10),
       });
-      await load();
-      onChanged?.();
-      toast({ title: "Colaborador adicionado à escala" });
+      if (!prior.length) {
+        setBusy(false);
+        await doAddEmployee(employee, "direct", []);
+        return;
+      }
+      setPendingAdd({ employee, prior });
     } catch (e: any) {
-      toast({ title: "Erro", description: e.message, variant: "destructive" });
+      toast({
+        title: "Não foi possível conferir a escala anterior",
+        description: e?.message ?? "Tente de novo.",
+        variant: "destructive",
+      });
     } finally {
       setBusy(false);
     }
@@ -274,7 +312,7 @@ export function ScheduleMatrixEditor({ schedule, tenantId, readOnly, currentEmpl
                 <div className="px-2 py-1.5 text-xs text-muted-foreground">Nenhum disponível</div>
               )}
               {availableToAdd.map((e) => (
-                <DropdownMenuItem key={e.id} onClick={() => handleAddEmployee(e.id)}>
+                <DropdownMenuItem key={e.id} disabled={busy} onClick={() => handleAddEmployee(e)}>
                   {e.name}
                 </DropdownMenuItem>
               ))}
@@ -313,59 +351,15 @@ export function ScheduleMatrixEditor({ schedule, tenantId, readOnly, currentEmpl
       {/* Content: tabela com scroll, colunas fixas */}
       <div className="flex-1 overflow-hidden p-4 min-h-0">
         {entries.length === 0 ? (
-          canEdit ? (
-            <div className="border border-dashed border-border rounded-md p-4 space-y-3 h-full overflow-auto">
-              <p className="text-sm font-medium">Gerar escala automaticamente</p>
-              <div className="flex flex-wrap gap-2 items-end">
-                <div className="space-y-1">
-                  <label className="text-xs text-muted-foreground">Modelo (opcional)</label>
-                  <Select
-                    value={selectedTpl || "__none__"}
-                    onValueChange={(v) => setSelectedTpl(v === "__none__" ? "" : v)}
-                  >
-                    <SelectTrigger className="w-48">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__none__">Sem modelo</SelectItem>
-                      {templates.map((t) => (
-                        <SelectItem key={t.id} value={t.id}>
-                          {t.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <Button onClick={handleGenerate} disabled={busy || !selectedEmps.length}>
-                  <Wand2 className="w-4 h-4 mr-1" /> Gerar
-                </Button>
-              </div>
-              <div className="space-y-1">
-                <p className="text-xs text-muted-foreground">Colaboradores:</p>
-                <div className="flex flex-wrap gap-2">
-                  {employees.map((e) => {
-                    const checked = selectedEmps.includes(e.id);
-                    return (
-                      <label
-                        key={e.id}
-                        className="flex items-center gap-2 text-xs border border-border rounded-md px-2 py-1 cursor-pointer"
-                      >
-                        <Checkbox
-                          checked={checked}
-                          onCheckedChange={(v) => {
-                            setSelectedEmps((prev) => (v ? [...prev, e.id] : prev.filter((x) => x !== e.id)));
-                          }}
-                        />
-                        {e.name}
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          ) : (
-            <p className="text-sm text-muted-foreground text-center py-6">Nenhuma entrada nesta escala.</p>
-          )
+          <div className="border border-dashed border-border rounded-md p-4 space-y-2 h-full overflow-auto">
+            <p className="text-sm font-medium">Esta escala ainda não tem entradas</p>
+            <p className="text-sm text-muted-foreground">
+              Escala nova nasce pela prévia do setor em Horários → Escalas, já com o
+              modelo 5x2/12x36, o intervalo escalonado e as folgas do setor. O modelo
+              antigo de gerar selecionando colaboradores foi removido para não gerar
+              fora da regra do setor.
+            </p>
+          </div>
         ) : (
           <div className="h-full overflow-auto border border-border rounded-md">
             <table className="text-xs border-separate border-spacing-0">
@@ -495,6 +489,58 @@ export function ScheduleMatrixEditor({ schedule, tenantId, readOnly, currentEmpl
           Fechar
         </Button>
       </div>
+
+      <AlertDialog
+        open={!!pendingAdd}
+        onOpenChange={(open) => { if (!open && !busy) setPendingAdd(null); }}
+      >
+        <AlertDialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-lg max-h-[calc(100dvh-2rem)] overflow-y-auto">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {pendingAdd?.employee.name} já tem escala neste período
+            </AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2 text-sm">
+                {pendingAdd?.prior.map((p) => (
+                  <p key={p.scheduleId}>
+                    Escala anterior: <strong>{p.name}</strong> (
+                    {fmtDateBR(p.periodStart)} a {fmtDateBR(p.periodEnd)}), com{" "}
+                    {p.overlappingDays} dia(s) sobreposto(s) a esta escala.
+                  </p>
+                ))}
+                <p>
+                  Ele não pode ficar em duas escalas no mesmo dia. Escolha como ele
+                  entra nesta escala, já pela regra do setor novo:
+                </p>
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-2">
+            <Button
+              className="w-full h-auto whitespace-normal text-left justify-start py-3"
+              disabled={busy}
+              onClick={() => pendingAdd && doAddEmployee(pendingAdd.employee, "cycle_end", pendingAdd.prior)}
+            >
+              Manter a escala antiga até fechar o ciclo e entrar nesta a partir do
+              dia seguinte ao fim dela
+            </Button>
+            <Button
+              variant="outline"
+              className="w-full h-auto whitespace-normal text-left justify-start py-3"
+              disabled={busy}
+              onClick={() => pendingAdd && doAddEmployee(pendingAdd.employee, "immediate", pendingAdd.prior)}
+            >
+              Corrigir já nesta escala a partir de hoje (encerra os dias futuros
+              dele na escala antiga; passado e batidas ficam)
+            </Button>
+          </div>
+          <AlertDialogFooter>
+            <Button variant="ghost" disabled={busy} onClick={() => setPendingAdd(null)}>
+              Cancelar
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <SubmitScheduleDialog
         open={submitOpen}
