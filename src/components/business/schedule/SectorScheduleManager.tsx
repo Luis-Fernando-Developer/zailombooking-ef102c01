@@ -24,6 +24,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
@@ -176,6 +177,60 @@ function numOrNull(v: string): number | null {
 function intOrNull(v: string): number | null {
   const n = numOrNull(v);
   return n === null ? null : Math.trunc(n);
+}
+
+// Faixas aceitas pelo banco (migration 2292). A tela valida ANTES de
+// salvar: valor fora da faixa mostra o motivo em português junto ao
+// campo e trava o botão — erro cru de constraint nunca chega ao usuário.
+const TOLERANCE_MIN = 0;
+const TOLERANCE_MAX = 60;
+const WEEKLY_HOURS_MAX = 60;
+const SUNDAY_WEEKS_MAX = 52;
+
+function toleranceError(v: string): string | null {
+  if (!v.trim()) return "Informe a tolerância em minutos (0 a 60).";
+  const n = numOrNull(v);
+  if (n === null || !Number.isInteger(n)) return "A tolerância precisa ser um número inteiro de minutos.";
+  if (n < TOLERANCE_MIN || n > TOLERANCE_MAX) {
+    return `A tolerância aceita é de ${TOLERANCE_MIN} a ${TOLERANCE_MAX} minutos. Você informou ${n} — corrija para salvar.`;
+  }
+  return null;
+}
+function weeklyHoursError(v: string, label = "As horas semanais"): string | null {
+  const n = numOrNull(v);
+  if (n === null || n <= 0) return `${label} precisam ser maiores que zero.`;
+  if (n > WEEKLY_HOURS_MAX) return `${label} aceitas vão até ${WEEKLY_HOURS_MAX}h por semana. Você informou ${v} — corrija para salvar.`;
+  return null;
+}
+function sundayWeeksError(v: string): string | null {
+  const n = numOrNull(v);
+  if (n === null || !Number.isInteger(n) || n < 1 || n > SUNDAY_WEEKS_MAX) {
+    return `O domingo de folga aceita de 1 a ${SUNDAY_WEEKS_MAX} semanas. Corrija para salvar.`;
+  }
+  return null;
+}
+function limitError(v: string, label: string): string | null {
+  if (!v.trim()) return null; // vazio = sem limite
+  const n = numOrNull(v);
+  if (n === null || !Number.isInteger(n) || n < 0) return `${label} precisa ser um número inteiro maior ou igual a zero, ou ficar vazio.`;
+  return null;
+}
+
+/** Traduz erro de salvamento para português; a causa real vai pro console. */
+function friendlySaveError(e: any, contexto: string): string {
+  console.error(`[${contexto}]`, e);
+  const raw = String(e?.message ?? e ?? "");
+  const code = String(e?.code ?? "");
+  if (raw.includes("overtime_tolerance")) return "A tolerância de hora extra aceita é de 0 a 60 minutos. Corrija o campo e salve de novo.";
+  if (raw.includes("weekly_hours")) return "As horas semanais aceitas vão de mais de 0 até 60h. Corrija o campo e salve de novo.";
+  if (raw.includes("sunday_max_interval")) return "O domingo de folga aceita de 1 a 52 semanas. Corrija o campo e salve de novo.";
+  if (raw.includes("max_off") || raw.includes("min_on_duty")) return "Limite de folgas e mínimo trabalhando precisam ser números maiores ou iguais a zero. Corrija e salve de novo.";
+  if (code === "23514") return "Algum valor está fora da faixa aceita. Confira os campos numéricos e salve de novo.";
+  if (code === "23503") return "Um dos itens escolhidos não existe mais (pode ter sido excluído). Recarregue a tela e tente de novo.";
+  if (code === "23505") return "Já existe um registro igual a esse. Recarregue a tela para ver o que está salvo.";
+  if (code === "42501" || /row-level security|permission/i.test(raw)) return "Você não tem permissão para salvar isso. Peça a um gestor ou administrador.";
+  if (/fetch|network|failed to fetch/i.test(raw)) return "Falha de conexão ao salvar. Confira a internet e tente de novo — nada foi gravado.";
+  return "Não foi possível salvar agora. Confira os campos e tente de novo; se repetir, avise o suporte.";
 }
 
 // ---------------------------------------------------------------------------
@@ -335,6 +390,7 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
     breakStart: "12:00", breakEnd: "13:00", overtimeToleranceMinutes: "5",
   });
   const [savingJourney, setSavingJourney] = useState(false);
+  const [tolInfoOpen, setTolInfoOpen] = useState(false);
 
   const [selectedSectorId, setSelectedSectorId] = useState<string>("");
   const [form, setForm] = useState<SectorForm | null>(null);
@@ -538,12 +594,34 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
   const hoursCap = form ? numOrNull(form.weeklyHoursCap) ?? 42 : 42;
   const overCap = weeklyHours !== null && weeklyHours > hoursCap + 0.001;
 
+  // Validações da jornada (faixas do banco, migration 2292)
+  const journeyWeeklyError = weeklyHoursError(journey.weeklyHours);
+  const journeyToleranceError = toleranceError(journey.overtimeToleranceMinutes);
+  const journeyToleranceValue = numOrNull(journey.overtimeToleranceMinutes);
+  const journeyError = journeyWeeklyError ?? journeyToleranceError
+    ?? (!journey.shiftStart || !journey.shiftEnd ? "Informe o turno padrão (início e fim)." : null);
+
+  // Validações da configuração do setor (irmãos do mesmo formulário)
+  const sectorSundayError = form ? sundayWeeksError(form.sundayMaxIntervalWeeks) : null;
+  const sectorCapError = form ? weeklyHoursError(form.weeklyHoursCap, "O teto de horas semanais") : null;
+  const sectorLimitsError = form
+    ? [0, 1, 2, 3, 4, 5, 6].map((dow) =>
+        limitError(form.limits[dow]?.maxOff ?? "", `Máx. de folgas de ${WEEKDAY_LABEL[dow]}`)
+        ?? limitError(form.limits[dow]?.minOnDuty ?? "", `Mín. trabalhando de ${WEEKDAY_LABEL[dow]}`),
+      ).find(Boolean) ?? null
+    : null;
+  const sectorDerivedError = weeklyHours !== null && weeklyHours > WEEKLY_HOURS_MAX
+    ? `A conta do turno dá ${fmtHours(weeklyHours)} por semana, acima do máximo de ${WEEKLY_HOURS_MAX}h que o sistema aceita. Ajuste o turno para salvar.`
+    : null;
+  const sectorError = sectorSundayError ?? sectorCapError ?? sectorLimitsError ?? sectorDerivedError
+    ?? (form && (!form.shiftStart || !form.shiftEnd) ? "Informe o início e o fim do turno do setor." : null);
+
   // --- Salvar jornada da empresa -------------------------------------------
   const saveJourney = async () => {
     if (savingJourney) return;
     const weekly = numOrNull(journey.weeklyHours);
-    if (weekly === null || weekly <= 0 || !journey.shiftStart || !journey.shiftEnd) {
-      toast({ title: "Confira a jornada", description: "Informe as horas semanais e o turno padrão (início e fim).", variant: "destructive" });
+    if (journeyError || weekly === null) {
+      toast({ title: "Confira a jornada", description: journeyError ?? "Informe as horas semanais e o turno padrão (início e fim).", variant: "destructive" });
       return;
     }
     setSavingJourney(true);
@@ -571,15 +649,15 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
           (queued?.queued ? ` ${queued.queued} S-2206 gerado(s) na fila do eSocial.` : ""),
       });
     } catch (e: any) {
-      toast({ title: "Erro ao salvar a jornada", description: e.message, variant: "destructive" });
+      toast({ title: "Erro ao salvar a jornada", description: friendlySaveError(e, "salvar jornada"), variant: "destructive" });
     } finally { setSavingJourney(false); }
   };
 
   // --- Salvar configuração do setor -----------------------------------------
   const saveSectorConfig = async () => {
     if (!form || !selectedSector || savingConfig) return;
-    if (!form.shiftStart || !form.shiftEnd) {
-      toast({ title: "Confira o turno", description: "Informe o início e o fim do turno do setor.", variant: "destructive" });
+    if (sectorError) {
+      toast({ title: "Confira a configuração do setor", description: sectorError, variant: "destructive" });
       return;
     }
     setSavingConfig(true);
@@ -629,7 +707,7 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
       await load();
       if (form.active) setGenSectorId(selectedSector.id);
     } catch (e: any) {
-      toast({ title: "Erro ao salvar o setor", description: e.message, variant: "destructive" });
+      toast({ title: "Erro ao salvar o setor", description: friendlySaveError(e, "salvar setor"), variant: "destructive" });
     } finally { setSavingConfig(false); }
   };
 
@@ -1329,9 +1407,13 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
             <div className="space-y-1">
               <Label>Horas semanais</Label>
-              <Input type="number" min="1" step="0.5" inputMode="decimal"
+              <Input type="number" min="1" max="60" step="0.5" inputMode="decimal"
+                aria-invalid={!!journeyWeeklyError}
                 value={journey.weeklyHours}
                 onChange={(e) => setJourney({ ...journey, weeklyHours: e.target.value })} />
+              {journeyWeeklyError && (
+                <p className="text-[11px] text-destructive">{journeyWeeklyError}</p>
+              )}
             </div>
             <div className="space-y-1">
               <Label>Turno padrão — início</Label>
@@ -1354,14 +1436,57 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
                 onChange={(e) => setJourney({ ...journey, breakEnd: e.target.value })} />
             </div>
             <div className="space-y-1">
-              <Label>Tolerância hora extra (min)</Label>
-              <Input type="number" min="0" step="1" inputMode="numeric"
+              <Label className="flex items-center gap-1">
+                Tolerância antes de contar hora extra (min)
+                <Popover open={tolInfoOpen} onOpenChange={setTolInfoOpen}>
+                  <PopoverTrigger asChild>
+                    <button type="button" aria-label="Explicação da tolerância de hora extra"
+                      className="rounded-full p-0.5 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onMouseEnter={() => { if (window.matchMedia("(hover: hover)").matches) setTolInfoOpen(true); }}
+                      onMouseLeave={() => { if (window.matchMedia("(hover: hover)").matches) setTolInfoOpen(false); }}>
+                      <Info className="h-3.5 w-3.5" />
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent align="start"
+                    onMouseEnter={() => { if (window.matchMedia("(hover: hover)").matches) setTolInfoOpen(true); }}
+                    onMouseLeave={() => { if (window.matchMedia("(hover: hover)").matches) setTolInfoOpen(false); }}
+                    className="max-h-[70vh] w-[min(22rem,calc(100vw-2rem))] overflow-y-auto text-sm space-y-2">
+                    <p className="font-medium">Tolerância de hora extra</p>
+                    <p>
+                      É o tempo a mais (ou o atraso) que <strong>não conta</strong> como
+                      hora extra nem como atraso. Exemplo: tolerância de 5 min e o
+                      funcionário saiu 4 min depois do turno — não vira hora extra.
+                      Saiu 20 min depois — contam os 20 min.
+                    </p>
+                    <p>
+                      A lei trabalha com <strong>5 min por marcação e 10 min por
+                      dia</strong>. Tolerância maior que isso significa funcionário
+                      trabalhando tempo a mais sem esse tempo contar — por isso o
+                      sistema avisa acima de 10 min, mas aceita até 60 min se a
+                      empresa decidir assim com o contador/convenção.
+                    </p>
+                  </PopoverContent>
+                </Popover>
+              </Label>
+              <Input type="number" min="0" max="60" step="1" inputMode="numeric"
+                aria-invalid={!!journeyToleranceError}
                 value={journey.overtimeToleranceMinutes}
                 onChange={(e) => setJourney({ ...journey, overtimeToleranceMinutes: e.target.value })} />
+              {journeyToleranceError ? (
+                <p className="text-[11px] text-destructive">{journeyToleranceError}</p>
+              ) : journeyToleranceValue !== null && journeyToleranceValue > 10 ? (
+                <p className="text-[11px] text-amber-600 flex items-start gap-1">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-px" />
+                  Acima dos 10 min/dia da lei: até {journeyToleranceValue} min a mais
+                  por marcação não vão contar como hora extra.
+                </p>
+              ) : (
+                <p className="text-[11px] text-muted-foreground">Tempo a mais no ponto que não vira hora extra. Lei: 5 min por marcação, 10 min por dia.</p>
+              )}
             </div>
           </div>
           <div className="flex justify-end">
-            <Button onClick={saveJourney} disabled={savingJourney || !canManage || !dbReady}>
+            <Button onClick={saveJourney} disabled={savingJourney || !canManage || !dbReady || !!journeyError} title={journeyError ?? undefined}>
               {savingJourney
                 ? <><Loader2 className="w-4 h-4 mr-1 animate-spin" /> Salvando...</>
                 : <><Save className="w-4 h-4 mr-1" /> Salvar jornada</>}
@@ -1492,17 +1617,23 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
               </div>
               <div className="space-y-1">
                 <Label>Domingo de folga a cada (semanas)</Label>
-                <Input type="number" min="1" step="1" inputMode="numeric"
+                <Input type="number" min="1" max="52" step="1" inputMode="numeric"
+                  aria-invalid={!!sectorSundayError}
                   value={form.sundayMaxIntervalWeeks}
                   onChange={(e) => setForm({ ...form, sundayMaxIntervalWeeks: e.target.value })} />
-                <p className="text-[11px] text-muted-foreground">3 = comércio; 7 = regra geral.</p>
+                {sectorSundayError
+                  ? <p className="text-[11px] text-destructive">{sectorSundayError}</p>
+                  : <p className="text-[11px] text-muted-foreground">3 = comércio; 7 = regra geral.</p>}
               </div>
               <div className="space-y-1">
                 <Label>Teto de horas semanais</Label>
-                <Input type="number" min="1" step="0.5" inputMode="decimal"
+                <Input type="number" min="1" max="60" step="0.5" inputMode="decimal"
+                  aria-invalid={!!sectorCapError}
                   value={form.weeklyHoursCap}
                   onChange={(e) => setForm({ ...form, weeklyHoursCap: e.target.value })} />
-                <p className="text-[11px] text-muted-foreground">42h agora; 40h a partir de dez/2027.</p>
+                {sectorCapError
+                  ? <p className="text-[11px] text-destructive">{sectorCapError}</p>
+                  : <p className="text-[11px] text-muted-foreground">42h agora; 40h a partir de dez/2027.</p>}
               </div>
             </div>
 
@@ -1632,8 +1763,13 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
               </p>
             </div>
 
+            {sectorError && (
+              <p className="text-sm text-destructive flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 shrink-0" /> {sectorError}
+              </p>
+            )}
             <div className="flex justify-end">
-              <Button onClick={saveSectorConfig} disabled={savingConfig || !canManage || !dbReady}>
+              <Button onClick={saveSectorConfig} disabled={savingConfig || !canManage || !dbReady || !!sectorError} title={sectorError ?? undefined}>
                 {savingConfig
                   ? <><Loader2 className="w-4 h-4 mr-1 animate-spin" /> Salvando...</>
                   : <><Save className="w-4 h-4 mr-1" /> Salvar configuração do setor</>}
