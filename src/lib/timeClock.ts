@@ -37,6 +37,92 @@ export const SUMMARY_STATUS_LABEL: Record<SummaryStatus, string> = {
   no_schedule: "Completo (sem escala)",
 };
 
+/** Batidas efetivas do dia (resumo diário), para a tratativa de esquecida. */
+export interface DayPunches {
+  clock_in_at: string | null;
+  break_start_at: string | null;
+  break_end_at: string | null;
+  clock_out_at: string | null;
+  status?: string | null;
+  /** Motivo gravado pelo resumo (2305); ausente sem a migration. */
+  incomplete_reason?: string | null;
+}
+
+/**
+ * Tratativa de batida esquecida (Luis, 2026-12-22): dia ímpar ou em
+ * sequência impossível é PENDENTE com motivo em português — nunca
+ * debita banco, desconta atraso nem paga extra até o gestor
+ * completar/corrigir pelo ajuste auditado. Mesma regra da função de
+ * resumo na migration 2305; aqui ela também cobre resumo antigo
+ * (sem incomplete_reason, ou "completo" gravado antes da regra, ex.:
+ * retorno de intervalo sem saída para o intervalo).
+ * Cenário A: entrada, saída p/ intervalo, saída final (esqueceu o
+ * retorno) → "Falta retorno do intervalo".
+ * Cenário B: entrada, saída p/ intervalo, retorno (esqueceu a saída
+ * final) → "Falta saída final".
+ * Entrada+saída sem intervalo continua completo (intervalo suprimido
+ * é alerta próprio, não pendência de batida).
+ */
+export function incompleteReason(day: DayPunches): string | null {
+  if (day.status === "incomplete" && day.incomplete_reason) {
+    return day.incomplete_reason;
+  }
+  const t = (v: string | null) => (v ? Date.parse(v) : null);
+  const clockIn = t(day.clock_in_at);
+  const breakStart = t(day.break_start_at);
+  const breakEnd = t(day.break_end_at);
+  const clockOut = t(day.clock_out_at);
+  if (clockIn === null && breakStart === null && breakEnd === null && clockOut === null) {
+    return null;
+  }
+  if (breakEnd !== null && breakStart === null) {
+    return "Batida fora de ordem: retorno de intervalo sem saída para o intervalo";
+  }
+  if (breakStart !== null && clockIn !== null && breakStart < clockIn) {
+    return "Batida fora de ordem: saída para o intervalo antes da entrada";
+  }
+  if (breakEnd !== null && breakStart !== null && breakEnd < breakStart) {
+    return "Batida fora de ordem: retorno antes da saída para o intervalo";
+  }
+  if (clockOut !== null && breakEnd !== null && clockOut < breakEnd) {
+    return "Batida fora de ordem: saída final antes do retorno do intervalo";
+  }
+  if (clockOut !== null && breakStart !== null && breakEnd === null && clockOut < breakStart) {
+    return "Batida fora de ordem: saída final antes da saída para o intervalo";
+  }
+  if (clockOut !== null && clockIn !== null && clockOut <= clockIn) {
+    return "Batida fora de ordem: saída final antes ou junto da entrada";
+  }
+  if (clockOut !== null && clockIn !== null && clockOut - clockIn > 24 * 60 * 60 * 1000) {
+    return "Batida fora de ordem: saída final mais de 24h depois da entrada";
+  }
+  if (clockIn === null) return "Falta entrada";
+  if (breakStart !== null && breakEnd === null && clockOut !== null) {
+    return "Falta retorno do intervalo";
+  }
+  if (breakStart !== null && breakEnd === null) {
+    return "Falta retorno do intervalo e saída final";
+  }
+  if (clockOut === null) return "Falta saída final";
+  return null;
+}
+
+/** Dia pendente de tratativa: não debita, não desconta, não paga extra. */
+export function isPendingDay(day: DayPunches): boolean {
+  return day.status === "incomplete" || incompleteReason(day) !== null;
+}
+
+/** Registro que falta completar no ajuste do gestor (null = nenhum). */
+export function missingPunchType(day: DayPunches): PunchType | null {
+  if (day.break_end_at && !day.break_start_at) return "break_start";
+  if (!day.clock_in_at && (day.break_start_at || day.break_end_at || day.clock_out_at)) {
+    return "clock_in";
+  }
+  if (day.break_start_at && !day.break_end_at) return "break_end";
+  if (day.clock_in_at && !day.clock_out_at) return "clock_out";
+  return null;
+}
+
 export interface KioskEmployee {
   id: string;
   name: string;

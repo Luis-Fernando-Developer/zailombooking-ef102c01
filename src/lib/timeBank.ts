@@ -1,14 +1,18 @@
 // Banco de horas com saldo (migration 2302).
 // Crédito nasce do resumo diário do ponto em setor com regra "bank";
 // compensação é lançamento manual do RH; saldo positivo na rescisão
-// é pago como hora extra. Regras puras, sem banco nem relógio.
+// é pago como hora extra. Intervalo excedente (2305): retorno de
+// intervalo além do devido debita do banco em setor "bank" (kind
+// "debit", source "break_excess") e desconta em dinheiro via
+// late_minutes em setor "money" — nunca os dois. Regras puras, sem
+// banco nem relógio.
 
 export interface TimeBankEntry {
   id?: string;
   employee_id: string;
   entry_date: string;
-  kind: "credit" | "compensation" | "payout" | "adjustment";
-  /** Assinado: crédito positivo, compensação/pagamento negativo. */
+  kind: "credit" | "compensation" | "payout" | "adjustment" | "debit";
+  /** Assinado: crédito positivo, compensação/pagamento/débito negativo. */
   minutes: number;
   source: string;
   source_ref: string | null;
@@ -27,7 +31,77 @@ export const TIME_BANK_KIND_LABEL: Record<TimeBankEntry["kind"], string> = {
   compensation: "Compensação",
   payout: "Pagamento do saldo",
   adjustment: "Ajuste do RH",
+  debit: "Débito (intervalo excedente)",
 };
+
+/** Rótulo do lançamento no extrato: débito do ponto se chama pelo fato. */
+export function timeBankEntryLabel(
+  entry: Pick<TimeBankEntry, "kind" | "source">,
+): string {
+  if (entry.source === "break_excess") return "Intervalo excedente";
+  return TIME_BANK_KIND_LABEL[entry.kind] ?? entry.kind;
+}
+
+/**
+ * Intervalo excedente (2305): minutos de retorno além do break_end
+ * devido, descontada a tolerância de atraso. Retorno 30 além com
+ * tolerância 5 → 25; retorno exato ou dentro da tolerância → 0.
+ * É a mesma porção que o resumo grava em break_excess_minutes e já
+ * inclui em late_minutes.
+ */
+export function breakExcessMinutes(
+  returnDelayMinutes: number,
+  lateToleranceMinutes: number,
+): number {
+  const delay = Number.isFinite(returnDelayMinutes) ? returnDelayMinutes : 0;
+  const tolerance = Number.isFinite(lateToleranceMinutes)
+    ? Math.max(0, lateToleranceMinutes) : 0;
+  return Math.max(0, Math.round(delay) - tolerance);
+}
+
+export interface LateDeductionDay {
+  late_minutes: number;
+  early_leave_minutes: number;
+  /** Ausente sem a 2305: degrada para 0 (desconto antigo inteiro). */
+  break_excess_minutes?: number | null;
+  overtime_pay_mode?: string | null;
+  /** Dia incompleto/pendente (batida esquecida): nada desconta/debita. */
+  status?: string | null;
+  pending?: boolean;
+}
+
+/** Batida esquecida pendente de tratativa: sem desconto nem débito. */
+function isPendingDay(day: LateDeductionDay): boolean {
+  return day.pending === true || day.status === "incomplete";
+}
+
+/**
+ * Atraso/saída antecipada que a folha desconta EM DINHEIRO, sem
+ * dupla contagem: em dia de setor em banco, a porção de intervalo
+ * excedente já debitou do banco de horas, então sai do late
+ * dedutível (late - excedente, sem comer a saída antecipada).
+ * Setor em dinheiro mantém o late inteiro, excedente incluso.
+ */
+export function deductibleLateMinutes(day: LateDeductionDay): number {
+  // Dia pendente (falta retorno/saída, fora de ordem): a folha não
+  // desconta atraso/saída antecipada dele até a tratativa resolver,
+  // mesmo se um resumo antigo tiver minutos gravados.
+  if (isPendingDay(day)) return 0;
+  const late = Math.max(0, day.late_minutes || 0);
+  const early = Math.max(0, day.early_leave_minutes || 0);
+  const excessInBank = day.overtime_pay_mode === "bank"
+    ? Math.min(late, Math.max(0, day.break_excess_minutes ?? 0))
+    : 0;
+  return late - excessInBank + early;
+}
+
+/** Excedente que foi (ou vai) para o banco: só dias de setor banco
+ *  e resolvidos — dia pendente não debita (excedente dele é 0). */
+export function breakExcessBankMinutes(days: LateDeductionDay[]): number {
+  return days
+    .filter((d) => d.overtime_pay_mode === "bank" && !isPendingDay(d))
+    .reduce((sum, d) => sum + Math.max(0, d.break_excess_minutes ?? 0), 0);
+}
 
 export function timeBankBalance(entries: TimeBankEntry[], until?: string): number {
   return entries
