@@ -42,8 +42,11 @@ import {
   type SectorScheduleConfig,
 } from "@/lib/scheduleEngine";
 import {
-  AlertTriangle, CalendarRange, CheckCircle2, Clock, Info, Loader2,
-  RefreshCw, Save, Sparkles, Users, XCircle,
+  breakDurationError, defaultBreakMinutes, splitBreakParts,
+} from "@/lib/breakRules";
+import {
+  AlertTriangle, CalendarRange, CheckCircle2, Clock, FileText, Info, Loader2,
+  RefreshCw, Save, Sparkles, Trash2, Upload, Users, XCircle,
 } from "lucide-react";
 
 // ---------------------------------------------------------------------------
@@ -69,10 +72,31 @@ interface JourneyForm {
   weeklyHours: string;
   shiftStart: string;
   shiftEnd: string;
-  breakStart: string;
-  breakEnd: string;
+  // Redesenho de 2026-12-22: intervalo é DURAÇÃO (não horário fixo igual
+  // para todos); o horário de cada um vem da escala, escalonado.
+  breakDurationMinutes: string;
+  breakParts: number;
+  collectiveAgreement: boolean;
   overtimeToleranceMinutes: string;
   lateToleranceMinutes: string;
+}
+
+/** Documento de acordo/convenção coletiva (migration 2305). */
+interface CollectiveAgreement {
+  id: string;
+  fileName: string;
+  filePath: string;
+  uploadedBy: string | null;
+  isCurrent: boolean;
+  createdAt: string | null;
+  removedAt: string | null;
+}
+
+/** Intervalo da jornada como está SALVO (a geração usa este, não o form). */
+interface SavedJourneyBreak {
+  durationMinutes: number;
+  parts: number;
+  collectiveAgreement: boolean;
 }
 
 interface DayLimitForm { maxOff: string; minOnDuty: string }
@@ -82,8 +106,10 @@ interface SectorForm {
   restDistribution: RestDistribution;
   shiftStart: string;
   shiftEnd: string;
-  breakStart: string;
-  breakEnd: string;
+  /** Vazio = herda a duração da jornada da empresa. */
+  breakDurationOverride: string;
+  /** Vazio = distribui sem limite rígido de gente em intervalo. */
+  maxSimultaneousBreaks: string;
   breakMode: BreakMode;
   sundayMaxIntervalWeeks: string;
   sundayExtraOffAuto: boolean;
@@ -180,6 +206,86 @@ function intOrNull(v: string): number | null {
   return n === null ? null : Math.trunc(n);
 }
 
+/** Duração de relógio HH:MM -> HH:MM, virando o dia (noturno). */
+function clockSpanMinutes(start: string, end: string): number | null {
+  const toMin = (v: string) => {
+    const m = /^(\d{1,2}):(\d{2})/.exec(v || "");
+    return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+  };
+  const s = toMin(start); const e = toMin(end);
+  if (s === null || e === null) return null;
+  const diff = e - s;
+  return diff > 0 ? diff : diff + 24 * 60;
+}
+
+/** Config antiga (horário fixo) carrega a duração equivalente. */
+function legacyBreakMinutes(start: unknown, end: unknown): number | null {
+  if (!start || !end) return null;
+  return clockSpanMinutes(timeHHMM(String(start)), timeHHMM(String(end)));
+}
+
+/** Trabalho efetivo do turno (sem o intervalo) — faixa da CLT art. 71. */
+function journeyWorkMinutes(shiftStart: string, shiftEnd: string, duration: number | null): number {
+  const span = clockSpanMinutes(shiftStart, shiftEnd);
+  if (span === null) return 0;
+  return Math.max(0, span - Math.max(0, duration ?? 0));
+}
+
+function splitLabel(duration: number, parts: number): string {
+  if (duration <= 0) return "sem intervalo";
+  const list = splitBreakParts(duration, parts);
+  return list.length > 1 ? `${list.length}×${list.join(" + ")} min` : `${duration} min`;
+}
+
+/** Coluna/tabela/bucket da migration 2305 ainda não existe no banco. */
+function isMissingDbObject(e: any): boolean {
+  const code = String(e?.code ?? "");
+  const raw = String(e?.message ?? e ?? "");
+  return code === "42703" || code === "42P01" || code === "PGRST204" || code === "PGRST205"
+    || /does not exist|schema cache|bucket not found|relation .* does not/i.test(raw);
+}
+
+const COLLECTIVE_BUCKET = "collective-agreements";
+const COLLECTIVE_PDF_MAX_BYTES = 10 * 1024 * 1024;
+
+function collectiveFileError(file: File): string | null {
+  const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+  if (!isPdf) return "O documento do acordo precisa ser um PDF. Escolha o arquivo .pdf do acordo ou da convenção coletiva.";
+  if (file.size > COLLECTIVE_PDF_MAX_BYTES) {
+    return `O PDF passa de 10 MB (${(file.size / 1024 / 1024).toFixed(1).replace(".", ",")} MB). Reduza o arquivo e anexe de novo.`;
+  }
+  if (file.size === 0) return "O arquivo está vazio. Escolha o PDF do acordo de novo.";
+  return null;
+}
+
+/** Linha crua de company_collective_agreements -> tela (nomes defensivos). */
+function normalizeAgreement(row: any): CollectiveAgreement {
+  return {
+    id: String(row.id),
+    fileName: String(row.file_name ?? row.name ?? row.title ?? "Documento do acordo.pdf"),
+    filePath: String(row.file_path ?? row.storage_path ?? row.path ?? ""),
+    uploadedBy: row.uploaded_by_name ?? row.uploaded_by ?? row.created_by ?? null,
+    isCurrent: row.is_current !== false,
+    createdAt: row.uploaded_at ?? row.created_at ?? null,
+    removedAt: row.removed_at ?? null,
+  };
+}
+
+/** Janela representativa só para o salvamento legado (sem a 2305). */
+function representativeBreakWindow(
+  shiftStart: string, shiftEnd: string, duration: number,
+): { start: string; end: string } | null {
+  const span = clockSpanMinutes(shiftStart, shiftEnd);
+  if (span === null || duration <= 0) return null;
+  const [h, m] = shiftStart.split(":").map(Number);
+  const startMin = h * 60 + m + Math.max(0, Math.round((span - duration) / 2));
+  const fmt = (v: number) => {
+    const wrapped = ((v % 1440) + 1440) % 1440;
+    return `${String(Math.floor(wrapped / 60)).padStart(2, "0")}:${String(wrapped % 60).padStart(2, "0")}`;
+  };
+  return { start: fmt(startMin), end: fmt(startMin + duration) };
+}
+
 // Faixas aceitas pelo banco (migration 2292). A tela valida ANTES de
 // salvar: valor fora da faixa mostra o motivo em português junto ao
 // campo e trava o botão — erro cru de constraint nunca chega ao usuário.
@@ -227,6 +333,11 @@ function friendlySaveError(e: any, contexto: string): string {
   if (raw.includes("weekly_hours")) return "As horas semanais aceitas vão de mais de 0 até 60h. Corrija o campo e salve de novo.";
   if (raw.includes("sunday_max_interval")) return "O domingo de folga aceita de 1 a 52 semanas. Corrija o campo e salve de novo.";
   if (raw.includes("max_off") || raw.includes("min_on_duty")) return "Limite de folgas e mínimo trabalhando precisam ser números maiores ou iguais a zero. Corrija e salve de novo.";
+  if (/acordo coletivo/i.test(raw)) return raw;
+  if (isMissingDbObject(e)) return "Falta aplicar a atualização do banco (migration 2305) para salvar duração do intervalo, acordo coletivo e limite de intervalo simultâneo. Avise quem cuida do sistema — nada foi gravado desta parte.";
+  if (raw.includes("break_duration") || raw.includes("break_parts")) return "A duração do intervalo está fora da faixa aceita para esta jornada. Confira o campo de duração e salve de novo.";
+  if (raw.includes("max_simultaneous")) return "O máximo em intervalo ao mesmo tempo precisa ser um número inteiro a partir de 1, ou ficar vazio. Corrija e salve de novo.";
+  if (/bucket|storage/i.test(raw)) return "Não foi possível guardar o PDF do acordo agora. Confira se a atualização do banco (migration 2305) foi aplicada e tente de novo.";
   if (code === "23514") return "Algum valor está fora da faixa aceita. Confira os campos numéricos e salve de novo.";
   if (code === "23503") return "Um dos itens escolhidos não existe mais (pode ter sido excluído). Recarregue a tela e tente de novo.";
   if (code === "23505") return "Já existe um registro igual a esse. Recarregue a tela para ver o que está salvo.";
@@ -339,16 +450,23 @@ function normalizeViability(
   return { days, messages };
 }
 
-function buildEngineConfig(form: SectorForm): SectorScheduleConfig {
+function buildEngineConfig(form: SectorForm, journeyBreak: SavedJourneyBreak): SectorScheduleConfig {
+  // Duração: override do setor ou herdada da jornada. O horário de cada
+  // funcionário é escalonado pelo motor (staggerBreaks) — breakStart/
+  // breakEnd fixos não são mais passados.
+  const override = intOrNull(form.breakDurationOverride);
   return {
     model: form.model,
     restDistribution: form.restDistribution,
     shift: {
       start: form.shiftStart,
       end: form.shiftEnd,
-      breakStart: form.breakStart || null,
-      breakEnd: form.breakEnd || null,
+      breakStart: null,
+      breakEnd: null,
       breakMode: form.breakMode,
+      breakDurationMinutes: override ?? journeyBreak.durationMinutes,
+      breakParts: journeyBreak.parts,
+      maxSimultaneousBreaks: intOrNull(form.maxSimultaneousBreaks),
     },
     sundayMaxIntervalWeeks: Math.max(1, intOrNull(form.sundayMaxIntervalWeeks) ?? 3),
     sundayExtraOffAuto: form.sundayExtraOffAuto,
@@ -389,11 +507,22 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
 
   const [journey, setJourney] = useState<JourneyForm>({
     weeklyHours: "40", shiftStart: "08:00", shiftEnd: "17:00",
-    breakStart: "12:00", breakEnd: "13:00", overtimeToleranceMinutes: "5", lateToleranceMinutes: "5",
+    breakDurationMinutes: "60", breakParts: 1, collectiveAgreement: false,
+    overtimeToleranceMinutes: "5", lateToleranceMinutes: "5",
+  });
+  const [savedJourneyBreak, setSavedJourneyBreak] = useState<SavedJourneyBreak>({
+    durationMinutes: 60, parts: 1, collectiveAgreement: false,
   });
   const [savingJourney, setSavingJourney] = useState(false);
   const [tolInfoOpen, setTolInfoOpen] = useState(false);
   const [lateTolInfoOpen, setLateTolInfoOpen] = useState(false);
+  const [breakInfoOpen, setBreakInfoOpen] = useState(false);
+  // Migration 2305 (duração/acordo): null = ainda conferindo.
+  const [breakDbReady, setBreakDbReady] = useState<boolean | null>(null);
+  const [agreements, setAgreements] = useState<CollectiveAgreement[]>([]);
+  const [agreementsReady, setAgreementsReady] = useState<boolean | null>(null);
+  const [pendingAgreementFile, setPendingAgreementFile] = useState<File | null>(null);
+  const [agreementBusy, setAgreementBusy] = useState<string | null>(null);
 
   const [selectedSectorId, setSelectedSectorId] = useState<string>("");
   const [form, setForm] = useState<SectorForm | null>(null);
@@ -478,19 +607,51 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
       } else {
         setDbReady(true);
         const j = journeyRes.data as any;
+        // Duração do intervalo: coluna nova (2305) ou equivalente do
+        // horário fixo antigo; sem nada, padrão da faixa do turno.
+        const journeyShiftStart = timeHHMM(j?.default_shift_start) || "08:00";
+        const journeyShiftEnd = timeHHMM(j?.default_shift_end) || "17:00";
+        const savedDuration = j?.break_duration_minutes != null
+          ? Number(j.break_duration_minutes)
+          : legacyBreakMinutes(j?.default_break_start, j?.default_break_end)
+            ?? defaultBreakMinutes(journeyWorkMinutes(journeyShiftStart, journeyShiftEnd, 60));
+        const savedParts = [1, 2, 3].includes(Number(j?.break_parts)) ? Number(j.break_parts) : 1;
+        const savedCollective = j?.collective_agreement_enabled === true;
+        setSavedJourneyBreak({
+          durationMinutes: savedDuration, parts: savedParts,
+          collectiveAgreement: savedCollective,
+        });
         if (j) {
           setJourney({
             weeklyHours: j.weekly_hours != null ? String(j.weekly_hours) : "40",
-            shiftStart: timeHHMM(j.default_shift_start) || "08:00",
-            shiftEnd: timeHHMM(j.default_shift_end) || "17:00",
-            breakStart: timeHHMM(j.default_break_start),
-            breakEnd: timeHHMM(j.default_break_end),
+            shiftStart: journeyShiftStart,
+            shiftEnd: journeyShiftEnd,
+            breakDurationMinutes: String(savedDuration),
+            breakParts: savedParts,
+            collectiveAgreement: savedCollective,
             overtimeToleranceMinutes: j.overtime_tolerance_minutes != null
               ? String(j.overtime_tolerance_minutes) : "5",
             lateToleranceMinutes: j.late_tolerance_minutes != null
               ? String(j.late_tolerance_minutes)
               : (j.overtime_tolerance_minutes != null ? String(j.overtime_tolerance_minutes) : "5"),
           });
+        }
+        // Degradação sem a 2305: confere colunas novas e a tabela/bucket
+        // do acordo sem quebrar a tela (padrão dbReady).
+        const [probeRes, agreementRes] = await Promise.all([
+          supabase.from("company_work_journey_settings")
+            .select("break_duration_minutes,break_parts,collective_agreement_enabled")
+            .eq("company_id", companyId).maybeSingle(),
+          supabase.from("company_collective_agreements").select("*")
+            .eq("company_id", companyId).order("uploaded_at", { ascending: false }),
+        ]);
+        setBreakDbReady(!probeRes.error);
+        if (agreementRes.error) {
+          setAgreementsReady(false);
+          setAgreements([]);
+        } else {
+          setAgreementsReady(true);
+          setAgreements(((agreementRes.data ?? []) as any[]).map(normalizeAgreement));
         }
         const configs: Record<string, any> = {};
         for (const c of (configRes.data ?? []) as any[]) configs[c.sector_id] = c;
@@ -542,8 +703,16 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
         restDistribution: saved.rest_distribution === "separated" ? "separated" : "consecutive",
         shiftStart: timeHHMM(saved.shift_start) || journey.shiftStart,
         shiftEnd: timeHHMM(saved.shift_end) || journey.shiftEnd,
-        breakStart: timeHHMM(saved.break_start),
-        breakEnd: timeHHMM(saved.break_end),
+        // Override do setor; config antiga com horário fixo carrega a
+        // duração equivalente. Vazio = herda da jornada.
+        breakDurationOverride: saved.break_duration_minutes != null
+          ? String(saved.break_duration_minutes)
+          : (() => {
+              const legacy = legacyBreakMinutes(saved.break_start, saved.break_end);
+              return legacy !== null ? String(legacy) : "";
+            })(),
+        maxSimultaneousBreaks: saved.max_simultaneous_breaks != null
+          ? String(saved.max_simultaneous_breaks) : "",
         breakMode: saved.break_mode === "indenizado" ? "indenizado" : "concedido",
         sundayMaxIntervalWeeks: saved.sunday_max_interval_weeks != null
           ? String(saved.sunday_max_interval_weeks) : "3",
@@ -558,8 +727,8 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
         restDistribution: "consecutive",
         shiftStart: journey.shiftStart,
         shiftEnd: journey.shiftEnd,
-        breakStart: journey.breakStart,
-        breakEnd: journey.breakEnd,
+        breakDurationOverride: "",
+        maxSimultaneousBreaks: "",
         breakMode: "concedido",
         sundayMaxIntervalWeeks: "3",
         sundayExtraOffAuto: true,
@@ -575,7 +744,12 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
   const selectedSector = sectors.find((s) => s.id === selectedSectorId) ?? null;
   const selectedTeam = selectedSectorId ? teamBySector.get(selectedSectorId) ?? [] : [];
 
-  const engineConfig = useMemo(() => (form ? buildEngineConfig(form) : null), [form]);
+  const journeyDuration = intOrNull(journey.breakDurationMinutes);
+  const engineConfig = useMemo(() => (form ? buildEngineConfig(form, {
+    durationMinutes: journeyDuration ?? savedJourneyBreak.durationMinutes,
+    parts: journey.breakParts,
+    collectiveAgreement: journey.collectiveAgreement,
+  }) : null), [form, journeyDuration, journey.breakParts, journey.collectiveAgreement, savedJourneyBreak]);
 
   const viability = useMemo(() => {
     if (!form || !engineConfig) return null;
@@ -606,7 +780,22 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
   const journeyToleranceValue = numOrNull(journey.overtimeToleranceMinutes);
   const journeyLateToleranceError = toleranceError(journey.lateToleranceMinutes);
   const journeyLateToleranceValue = numOrNull(journey.lateToleranceMinutes);
-  const journeyError = journeyWeeklyError ?? journeyToleranceError ?? journeyLateToleranceError
+  // Intervalo (CLT art. 71 via breakRules): duração x trabalho efetivo
+  // do turno padrão; acordo coletivo exige PDF anexado para salvar.
+  const activeAgreement = agreements.find((a) => a.isCurrent && !a.removedAt) ?? null;
+  const removedAgreements = agreements.filter((a) => a.removedAt || !a.isCurrent);
+  const journeyWork = journeyWorkMinutes(journey.shiftStart, journey.shiftEnd, journeyDuration);
+  const journeyBreakError = journeyDuration === null
+    ? "Informe a duração do intervalo em minutos (0 se a jornada não tiver pausa obrigatória)."
+    : breakDurationError(journeyWork, journeyDuration, journey.collectiveAgreement)
+      ?? (journey.breakParts > 1 && !journey.collectiveAgreement
+        ? "Dividir o intervalo em partes exige previsão em acordo ou convenção coletiva. Ligue o acordo (com o PDF anexado) ou deixe em 1 parte."
+        : null)
+      ?? (journey.collectiveAgreement && !activeAgreement && !pendingAgreementFile
+        ? "Acordo coletivo ligado exige o PDF anexado. Anexe o documento abaixo para poder salvar."
+        : null);
+  const journeyError = journeyWeeklyError ?? journeyBreakError
+    ?? journeyToleranceError ?? journeyLateToleranceError
     ?? (!journey.shiftStart || !journey.shiftEnd ? "Informe o turno padrão (início e fim)." : null);
 
   // Validações da configuração do setor (irmãos do mesmo formulário)
@@ -621,30 +810,244 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
   const sectorDerivedError = weeklyHours !== null && weeklyHours > WEEKLY_HOURS_MAX
     ? `A conta do turno dá ${fmtHours(weeklyHours)} por semana, acima do máximo de ${WEEKLY_HOURS_MAX}h que o sistema aceita. Ajuste o turno para salvar.`
     : null;
-  const sectorError = sectorSundayError ?? sectorCapError ?? sectorLimitsError ?? sectorDerivedError
+  // Intervalo do setor: override opcional validado na faixa do turno do
+  // setor (indenizado no 12x36 não concede, então não valida duração);
+  // máximo simultâneo vazio = sem limite rígido.
+  const sectorBreakOverride = form ? intOrNull(form.breakDurationOverride) : null;
+  const sectorEffectiveBreak = sectorBreakOverride
+    ?? journeyDuration ?? savedJourneyBreak.durationMinutes;
+  const sectorMaxSimultaneous = form ? intOrNull(form.maxSimultaneousBreaks) : null;
+  const sectorBreakError = !form ? null
+    : form.breakDurationOverride.trim() && sectorBreakOverride === null
+      ? "A duração do intervalo do setor precisa ser um número inteiro de minutos, ou ficar vazia para herdar da jornada."
+      : form.maxSimultaneousBreaks.trim()
+          && (sectorMaxSimultaneous === null || sectorMaxSimultaneous < 1)
+        ? "O máximo em intervalo ao mesmo tempo precisa ser um número inteiro a partir de 1, ou ficar vazio (sem limite rígido)."
+        : form.model === "12x36" && form.breakMode === "indenizado"
+          ? null
+          : breakDurationError(
+              journeyWorkMinutes(form.shiftStart, form.shiftEnd, sectorEffectiveBreak),
+              sectorEffectiveBreak,
+              journey.collectiveAgreement,
+            );
+  const sectorError = sectorSundayError ?? sectorCapError ?? sectorLimitsError
+    ?? sectorBreakError ?? sectorDerivedError
     ?? (form && (!form.shiftStart || !form.shiftEnd) ? "Informe o início e o fim do turno do setor." : null);
+
+  // --- Acordo/convenção coletiva (PDF) ---------------------------------------
+  const onAgreementFileChosen = (file: File | null) => {
+    if (!file) return;
+    const error = collectiveFileError(file);
+    if (error) {
+      toast({ title: "Documento não aceito", description: error, variant: "destructive" });
+      return;
+    }
+    setPendingAgreementFile(file);
+  };
+
+  /** Sobe o PDF, registra como vigente e aposenta o anterior.
+   *  Ordem exigida pela 2305 (índice de um vigente + trigger): com o
+   *  acordo ligado, desliga no banco, aposenta o antigo (histórico),
+   *  insere o novo como vigente; o salvar da jornada religa em seguida. */
+  const uploadAgreement = async (file: File): Promise<CollectiveAgreement> => {
+    const { data: { user } } = await supabase.auth.getUser();
+    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const filePath = `${companyId}/${Date.now()}-${safeName}`;
+    const { error: uploadError } = await supabase.storage
+      .from(COLLECTIVE_BUCKET)
+      .upload(filePath, file, { upsert: false, contentType: "application/pdf" });
+    if (uploadError) throw uploadError;
+    try {
+      if (activeAgreement) {
+        if (savedJourneyBreak.collectiveAgreement) {
+          const { error } = await supabase.from("company_work_journey_settings")
+            .update({ collective_agreement_enabled: false })
+            .eq("company_id", companyId);
+          if (error) throw error;
+          setSavedJourneyBreak((prev) => ({ ...prev, collectiveAgreement: false }));
+        }
+        const { error } = await supabase.from("company_collective_agreements")
+          .update({
+            is_current: false,
+            removed_at: new Date().toISOString(),
+            removed_by: user?.id ?? null,
+          })
+          .eq("id", activeAgreement.id);
+        if (error) throw error;
+      }
+      const { data: inserted, error: insertError } = await supabase
+        .from("company_collective_agreements")
+        .insert({
+          company_id: companyId,
+          file_name: file.name,
+          storage_path: filePath,
+          uploaded_by: user?.id ?? null,
+          is_current: true,
+        })
+        .select("*").single();
+      if (insertError) throw insertError;
+      const agreement = normalizeAgreement(inserted);
+      setAgreements((prev) => [
+        agreement,
+        ...prev.map((a) => (a.id === activeAgreement?.id
+          ? { ...a, isCurrent: false, removedAt: new Date().toISOString() } : a)),
+      ]);
+      setAgreementsReady(true);
+      return agreement;
+    } catch (e) {
+      await supabase.storage.from(COLLECTIVE_BUCKET).remove([filePath]).catch(() => null);
+      throw e;
+    }
+  };
+
+  const viewAgreement = async (agreement: CollectiveAgreement) => {
+    if (agreementBusy || !agreement.filePath) return;
+    setAgreementBusy(`view-${agreement.id}`);
+    try {
+      const { data, error } = await supabase.storage
+        .from(COLLECTIVE_BUCKET).createSignedUrl(agreement.filePath, 300);
+      if (error) throw error;
+      window.open(data.signedUrl, "_blank", "noopener,noreferrer");
+    } catch (e: any) {
+      toast({ title: "Não foi possível abrir o documento", description: friendlySaveError(e, "abrir acordo"), variant: "destructive" });
+    } finally { setAgreementBusy(null); }
+  };
+
+  const removeAgreement = async (agreement: CollectiveAgreement) => {
+    if (agreementBusy) return;
+    if (!window.confirm(
+      `Remover "${agreement.fileName}"? Ele sai de vigência e fica no histórico. ` +
+      "Sem documento vigente, o acordo coletivo é desligado e a duração volta ao padrão da lei.",
+    )) return;
+    setAgreementBusy(`remove-${agreement.id}`);
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (agreement.isCurrent && !agreement.removedAt && breakDbReady) {
+        // Trigger da 2305: documento vigente só sai com o acordo
+        // desligado antes (ou com outro documento já vigente).
+        const { error: disableError } = await supabase
+          .from("company_work_journey_settings")
+          .update({ collective_agreement_enabled: false })
+          .eq("company_id", companyId);
+        if (disableError) throw disableError;
+        setSavedJourneyBreak((prev) => ({ ...prev, collectiveAgreement: false }));
+      }
+      const { error } = await supabase.from("company_collective_agreements")
+        .update({
+          is_current: false,
+          removed_at: new Date().toISOString(),
+          removed_by: user?.id ?? null,
+        }).eq("id", agreement.id);
+      if (error) throw error;
+      setAgreements((prev) => prev.map((a) => (a.id === agreement.id
+        ? { ...a, isCurrent: false, removedAt: new Date().toISOString() } : a)));
+      if (agreement.isCurrent && !agreement.removedAt) {
+        // Sem documento, acordo não pode continuar ligado: desliga no
+        // form (duração/partes voltam ao padrão) e no banco, se der.
+        const work = journeyWorkMinutes(journey.shiftStart, journey.shiftEnd, journeyDuration);
+        setJourney((prev) => ({
+          ...prev,
+          collectiveAgreement: false,
+          breakParts: 1,
+          breakDurationMinutes: journeyDuration !== null
+            && breakDurationError(work, journeyDuration, false)
+            ? String(defaultBreakMinutes(work)) : prev.breakDurationMinutes,
+        }));
+      }
+      toast({
+        title: "Documento removido",
+        description: "Ele ficou no histórico abaixo. Salve a jornada para confirmar a duração do intervalo sem acordo.",
+      });
+    } catch (e: any) {
+      toast({ title: "Erro ao remover o documento", description: friendlySaveError(e, "remover acordo"), variant: "destructive" });
+    } finally { setAgreementBusy(null); }
+  };
+
+  const toggleCollective = (enabled: boolean) => {
+    if (enabled) {
+      setJourney({ ...journey, collectiveAgreement: true });
+      return;
+    }
+    // Desligado: opções de acordo somem — partes voltam a 1 e duração
+    // reduzida volta ao padrão da faixa (60 min acima de 6h).
+    const work = journeyWorkMinutes(journey.shiftStart, journey.shiftEnd, journeyDuration);
+    setJourney({
+      ...journey,
+      collectiveAgreement: false,
+      breakParts: 1,
+      breakDurationMinutes: journeyDuration !== null
+        && breakDurationError(work, journeyDuration, false)
+        ? String(defaultBreakMinutes(work)) : journey.breakDurationMinutes,
+    });
+    setPendingAgreementFile(null);
+  };
 
   // --- Salvar jornada da empresa -------------------------------------------
   const saveJourney = async () => {
     if (savingJourney) return;
     const weekly = numOrNull(journey.weeklyHours);
-    if (journeyError || weekly === null) {
-      toast({ title: "Confira a jornada", description: journeyError ?? "Informe as horas semanais e o turno padrão (início e fim).", variant: "destructive" });
+    if (journeyError || weekly === null || journeyDuration === null) {
+      toast({ title: "Confira a jornada", description: journeyError ?? "Informe as horas semanais, o turno padrão e a duração do intervalo.", variant: "destructive" });
       return;
     }
     setSavingJourney(true);
     try {
-      const { error } = await supabase.from("company_work_journey_settings").upsert({
+      // PDF pendente sobe antes de salvar ligado (substituindo o atual).
+      let agreementUploadDeferred = false;
+      if (journey.collectiveAgreement && pendingAgreementFile) {
+        try {
+          await uploadAgreement(pendingAgreementFile);
+          setPendingAgreementFile(null);
+        } catch (e: any) {
+          if (!isMissingDbObject(e)) throw e;
+          // Sem tabela/bucket da 2305: não trava o resto da jornada.
+          agreementUploadDeferred = true;
+          setAgreementsReady(false);
+          setBreakDbReady(false);
+        }
+      }
+      const basePayload = {
         company_id: companyId,
         weekly_hours: weekly,
         default_shift_start: journey.shiftStart,
         default_shift_end: journey.shiftEnd,
-        default_break_start: journey.breakStart || null,
-        default_break_end: journey.breakEnd || null,
         overtime_tolerance_minutes: intOrNull(journey.overtimeToleranceMinutes) ?? 0,
         late_tolerance_minutes: intOrNull(journey.lateToleranceMinutes) ?? 0,
+      };
+      let savedWithoutBreakColumns = false;
+      const { error } = await supabase.from("company_work_journey_settings").upsert({
+        ...basePayload,
+        // Horário fixo legado sai de cena: vale a duração escalonada.
+        default_break_start: null,
+        default_break_end: null,
+        break_duration_minutes: journeyDuration,
+        break_parts: journey.breakParts,
+        collective_agreement_enabled: journey.collectiveAgreement && !agreementUploadDeferred,
       }, { onConflict: "company_id" });
-      if (error) throw error;
+      if (error) {
+        if (!isMissingDbObject(error)) throw error;
+        // Sem a 2305: salva o resto e avisa que duração/acordo esperam
+        // a atualização do banco (janela representativa no legado).
+        savedWithoutBreakColumns = true;
+        setBreakDbReady(false);
+        const window_ = representativeBreakWindow(
+          journey.shiftStart, journey.shiftEnd, journeyDuration,
+        );
+        const { error: legacyError } = await supabase
+          .from("company_work_journey_settings").upsert({
+            ...basePayload,
+            default_break_start: window_?.start ?? null,
+            default_break_end: window_?.end ?? null,
+          }, { onConflict: "company_id" });
+        if (legacyError) throw legacyError;
+      } else {
+        setBreakDbReady(true);
+        setSavedJourneyBreak({
+          durationMinutes: journeyDuration,
+          parts: journey.breakParts,
+          collectiveAgreement: journey.collectiveAgreement,
+        });
+      }
       // Jornada mudou: quem depende dela ganha S-2206 na fila do
       // eSocial (só entra se código/horas realmente mudaram).
       const queued = await queueJourneyEvents({
@@ -653,9 +1056,13 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
         description: "Alteração da jornada da empresa",
       }).catch(() => null);
       toast({
-        title: "Jornada salva",
-        description: "Horas semanais, turno padrão e tolerâncias de atraso e hora extra atualizados." +
-          (queued?.queued ? ` ${queued.queued} S-2206 gerado(s) na fila do eSocial.` : ""),
+        title: savedWithoutBreakColumns || agreementUploadDeferred ? "Jornada salva em parte" : "Jornada salva",
+        description: savedWithoutBreakColumns || agreementUploadDeferred
+          ? "Horas semanais, turno e tolerâncias salvos, mas a duração do intervalo e o acordo coletivo (com o PDF) ainda não: falta aplicar a atualização do banco (migration 2305). Depois de aplicada, salve a jornada de novo."
+          : `Horas semanais, turno padrão, intervalo de ${splitLabel(journeyDuration, journey.breakParts)}` +
+            `${journey.collectiveAgreement ? " com acordo coletivo" : ""} e tolerâncias atualizados.` +
+            (queued?.queued ? ` ${queued.queued} S-2206 gerado(s) na fila do eSocial.` : ""),
+        variant: savedWithoutBreakColumns || agreementUploadDeferred ? "destructive" : undefined,
       });
     } catch (e: any) {
       toast({ title: "Erro ao salvar a jornada", description: friendlySaveError(e, "salvar jornada"), variant: "destructive" });
@@ -671,7 +1078,7 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
     }
     setSavingConfig(true);
     try {
-      const { data, error } = await supabase.from("schedule_sector_configs").upsert({
+      const basePayload = {
         company_id: companyId,
         sector_id: selectedSector.id,
         model: form.model,
@@ -679,8 +1086,6 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
         phase_rotation_weeks: null,
         shift_start: form.shiftStart,
         shift_end: form.shiftEnd,
-        break_start: form.breakStart || null,
-        break_end: form.breakEnd || null,
         break_mode: form.model === "12x36" ? form.breakMode : "concedido",
         sunday_max_interval_weeks: Math.max(1, intOrNull(form.sundayMaxIntervalWeeks) ?? 3),
         sunday_extra_off_auto: form.sundayExtraOffAuto,
@@ -688,7 +1093,30 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
         weekly_hours_cap: hoursCap,
         weekly_hours: weeklyHours !== null ? Math.round(weeklyHours * 100) / 100 : 40,
         active: form.active,
+      };
+      let savedWithoutBreakColumns = false;
+      let { data, error } = await supabase.from("schedule_sector_configs").upsert({
+        ...basePayload,
+        // Horário fixo legado sai de cena: vale a duração escalonada.
+        break_start: null,
+        break_end: null,
+        break_duration_minutes: sectorBreakOverride,
+        max_simultaneous_breaks: sectorMaxSimultaneous,
       }, { onConflict: "company_id,sector_id" }).select("*").single();
+      if (error && isMissingDbObject(error)) {
+        // Sem a 2305: salva o setor e avisa que duração/limite esperam
+        // a atualização do banco (janela representativa no legado).
+        savedWithoutBreakColumns = true;
+        setBreakDbReady(false);
+        const window_ = representativeBreakWindow(
+          form.shiftStart, form.shiftEnd, sectorEffectiveBreak,
+        );
+        ({ data, error } = await supabase.from("schedule_sector_configs").upsert({
+          ...basePayload,
+          break_start: window_?.start ?? null,
+          break_end: window_?.end ?? null,
+        }, { onConflict: "company_id,sector_id" }).select("*").single());
+      }
       if (error) throw error;
 
       const limitRows = [0, 1, 2, 3, 4, 5, 6].map((dayOfWeek) => ({
@@ -709,9 +1137,13 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
         sectorId: selectedSector.id,
       }).catch(() => null);
       toast({
-        title: "Setor salvo",
-        description: `${selectedSector.name}: ${form.model}${form.active ? " ativo" : " inativo"}. Limites por dia da semana gravados.` +
-          (queued?.queued ? ` ${queued.queued} S-2206 gerado(s) na fila do eSocial.` : ""),
+        title: savedWithoutBreakColumns ? "Setor salvo em parte" : "Setor salvo",
+        description: savedWithoutBreakColumns
+          ? `${selectedSector.name} salvo, mas a duração do intervalo do setor e o máximo simultâneo ainda não: falta aplicar a atualização do banco (migration 2305). Depois de aplicada, salve o setor de novo.`
+          : `${selectedSector.name}: ${form.model}${form.active ? " ativo" : " inativo"}, intervalo de ${splitLabel(sectorEffectiveBreak, journey.breakParts)} escalonado` +
+            `${sectorMaxSimultaneous ? ` (máx. ${sectorMaxSimultaneous} ao mesmo tempo)` : ""}. Limites por dia da semana gravados.` +
+            (queued?.queued ? ` ${queued.queued} S-2206 gerado(s) na fila do eSocial.` : ""),
+        variant: savedWithoutBreakColumns ? "destructive" : undefined,
       });
       await load();
       if (form.active) setGenSectorId(selectedSector.id);
@@ -792,8 +1224,14 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
       restDistribution: saved.rest_distribution === "separated" ? "separated" : "consecutive",
       shiftStart: timeHHMM(saved.shift_start),
       shiftEnd: timeHHMM(saved.shift_end),
-      breakStart: timeHHMM(saved.break_start),
-      breakEnd: timeHHMM(saved.break_end),
+      breakDurationOverride: saved.break_duration_minutes != null
+        ? String(saved.break_duration_minutes)
+        : (() => {
+            const legacy = legacyBreakMinutes(saved.break_start, saved.break_end);
+            return legacy !== null ? String(legacy) : "";
+          })(),
+      maxSimultaneousBreaks: saved.max_simultaneous_breaks != null
+        ? String(saved.max_simultaneous_breaks) : "",
       breakMode: saved.break_mode === "indenizado" ? "indenizado" : "concedido",
       sundayMaxIntervalWeeks: saved.sunday_max_interval_weeks != null ? String(saved.sunday_max_interval_weeks) : "3",
       sundayExtraOffAuto: saved.sunday_extra_off_auto !== false,
@@ -807,7 +1245,7 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
         }];
       })),
     };
-    const config = buildEngineConfig(sectorForm);
+    const config = buildEngineConfig(sectorForm, savedJourneyBreak);
     const teamIds = team.map((e) => e.id);
 
     setGenerating(true);
@@ -882,9 +1320,15 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
           shiftOverride: a?.shift_start ? {
             start: timeHHMM(a.shift_start),
             end: timeHHMM(a.shift_end),
-            breakStart: timeHHMM(a.break_start) || null,
-            breakEnd: timeHHMM(a.break_end) || null,
+            breakStart: null,
+            breakEnd: null,
             breakMode: a.break_mode === "indenizado" ? "indenizado" : "concedido",
+            // Exceção individual antiga (horário fixo) vira duração
+            // equivalente, escalonada como a dos demais.
+            breakDurationMinutes: legacyBreakMinutes(a.break_start, a.break_end)
+              ?? savedJourneyBreak.durationMinutes,
+            breakParts: savedJourneyBreak.parts,
+            maxSimultaneousBreaks: intOrNull(sectorForm.maxSimultaneousBreaks),
           } : null,
           admissionDate: e.admission_date ? String(e.admission_date).slice(0, 10) : null,
           terminationDate: e.termination_effective_date
@@ -1014,8 +1458,12 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
         entry_type: entry.entryType,
         start_time: entry.startTime || null,
         end_time: entry.endTime || null,
+        // break_start/end = primeira/última parte; break_parts (2305) é
+        // a lista completa do intervalo escalonado da pessoa.
         break_start: entry.breakStart || null,
         break_end: entry.breakEnd || null,
+        break_parts: Array.isArray(entry.breakParts) && entry.breakParts.length
+          ? entry.breakParts : null,
         decision_status: "pending",
         sector_id: preview.sectorId,
         model: entry.model ?? preview.model,
@@ -1025,9 +1473,16 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
         locked: entry.locked === true,
       }));
       for (let i = 0; i < entryRows.length; i += 500) {
-        const { error } = await supabase.from("schedule_entries")
-          .insert(entryRows.slice(i, i + 500));
-        if (error) throw error;
+        const batch = entryRows.slice(i, i + 500);
+        const { error } = await supabase.from("schedule_entries").insert(batch);
+        if (error && isMissingDbObject(error)) {
+          // Sem a coluna break_parts (2305): grava sem ela — o horário
+          // escalonado continua em break_start/break_end.
+          setBreakDbReady(false);
+          const { error: retryError } = await supabase.from("schedule_entries")
+            .insert(batch.map(({ break_parts, ...row }) => row));
+          if (retryError) throw retryError;
+        } else if (error) throw error;
       }
 
       // Atribuições: guarda a âncora/fase de cada um para o próximo período.
@@ -1270,7 +1725,14 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
                         {entry ? (
                           <span
                             className={`inline-flex items-center justify-center w-8 h-6 rounded border text-[11px] font-medium ${ENTRY_TYPE_COLOR[type] ?? ""}`}
-                            title={entry.startTime ? `${timeHHMM(entry.startTime)}–${timeHHMM(entry.endTime)}${entry.endDayOffset ? " (vira o dia)" : ""}` : type}
+                            title={entry.startTime
+                              ? `${timeHHMM(entry.startTime)}–${timeHHMM(entry.endTime)}${entry.endDayOffset ? " (vira o dia)" : ""}` +
+                                (Array.isArray(entry.breakParts) && entry.breakParts.length
+                                  ? ` · intervalo ${entry.breakParts.map((p: any) => `${timeHHMM(p.start)}–${timeHHMM(p.end)}`).join(" + ")}`
+                                  : entry.breakStart
+                                    ? ` · intervalo ${timeHHMM(entry.breakStart)}–${timeHHMM(entry.breakEnd)}`
+                                    : "")
+                              : type}
                           >
                             {type}
                           </span>
@@ -1397,6 +1859,19 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
         </div>
       )}
 
+      {dbReady && (breakDbReady === false || agreementsReady === false) && (
+        <div className="flex gap-2 border border-amber-500/40 bg-amber-500/10 rounded-md p-3 text-sm">
+          <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
+          <p>
+            A atualização do banco do novo intervalo (migration 2305) ainda não
+            foi aplicada: duração do intervalo, acordo coletivo com PDF e
+            máximo em intervalo ao mesmo tempo só salvam depois dela. O resto
+            da tela funciona normalmente — salvar jornada/setor grava o que dá
+            e avisa o que ficou esperando a atualização.
+          </p>
+        </div>
+      )}
+
       {/* 1. Jornada da empresa */}
       <Card>
         <CardHeader>
@@ -1409,11 +1884,15 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
             <strong> não define a jornada de ninguém</strong> — o vigia, por
             exemplo, trabalha fora dele e segue o turno da escala dele.
             Hora extra é o que passar do turno fixo da pessoa (antes ou
-            depois), respeitada a tolerância abaixo.
+            depois), respeitada a tolerância abaixo. O intervalo aqui é só a
+            <strong> duração</strong>: o horário de cada funcionário vem da
+            escala individual, distribuído de forma escalonada — ninguém mais
+            para todo mundo no mesmo horário e o estabelecimento não fecha
+            para o intervalo.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
             <div className="space-y-1">
               <Label>Horas semanais</Label>
               <Input type="number" min="1" max="60" step="0.5" inputMode="decimal"
@@ -1435,14 +1914,78 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
                 onChange={(e) => setJourney({ ...journey, shiftEnd: e.target.value })} />
             </div>
             <div className="space-y-1">
-              <Label>Intervalo — início</Label>
-              <Input type="time" value={journey.breakStart}
-                onChange={(e) => setJourney({ ...journey, breakStart: e.target.value })} />
+              <Label className="flex items-center gap-1">
+                Duração do intervalo (min)
+                <Popover open={breakInfoOpen} onOpenChange={setBreakInfoOpen}>
+                  <PopoverTrigger asChild>
+                    <button type="button" aria-label="Explicação da duração do intervalo"
+                      className="rounded-full p-0.5 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onMouseEnter={() => { if (window.matchMedia("(hover: hover)").matches) setBreakInfoOpen(true); }}
+                      onMouseLeave={() => { if (window.matchMedia("(hover: hover)").matches) setBreakInfoOpen(false); }}>
+                      <Info className="h-3.5 w-3.5" />
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent align="start"
+                    onMouseEnter={() => { if (window.matchMedia("(hover: hover)").matches) setBreakInfoOpen(true); }}
+                    onMouseLeave={() => { if (window.matchMedia("(hover: hover)").matches) setBreakInfoOpen(false); }}
+                    className="max-h-[70vh] w-[min(22rem,calc(100vw-2rem))] overflow-y-auto text-sm space-y-2">
+                    <p className="font-medium">Duração do intervalo (CLT art. 71)</p>
+                    <p>
+                      Aqui entra só <strong>quanto tempo</strong> dura o intervalo,
+                      não o horário. O horário de cada funcionário é distribuído
+                      na escala, de forma escalonada, para o estabelecimento não
+                      parar com todo mundo em intervalo ao mesmo tempo.
+                    </p>
+                    <ul className="list-disc pl-5 space-y-1">
+                      <li>Jornada de até 4h: sem pausa obrigatória (0 min); pausa nessa faixa só com acordo coletivo.</li>
+                      <li>Jornada de 4h a 6h: intervalo mínimo de 15 min.</li>
+                      <li>Jornada acima de 6h: intervalo de 1h a 2h.</li>
+                      <li>Reduzir para 30 min (ou dividir em partes) só com previsão em acordo ou convenção coletiva, com o PDF anexado abaixo.</li>
+                    </ul>
+                    <p>
+                      Intervalo não gozado ou gozado a menos gera pagamento
+                      indenizatório de 50% sobre o tempo suprimido — a folha de
+                      ponto avisa quando isso acontece.
+                    </p>
+                  </PopoverContent>
+                </Popover>
+              </Label>
+              <Input type="number" min="0" max="120" step="1" inputMode="numeric"
+                aria-invalid={!!journeyBreakError}
+                value={journey.breakDurationMinutes}
+                onChange={(e) => setJourney({ ...journey, breakDurationMinutes: e.target.value })} />
+              {journeyBreakError ? (
+                <p className="text-[11px] text-destructive">{journeyBreakError}</p>
+              ) : (
+                <p className="text-[11px] text-muted-foreground">
+                  {journeyDuration !== null && journeyDuration > 0
+                    ? `${splitLabel(journeyDuration, journey.breakParts)} por funcionário, em horário escalonado na escala.`
+                    : "Sem pausa obrigatória nesta jornada."}
+                  {" "}Padrão da lei para este turno: {defaultBreakMinutes(journeyWork)} min.
+                </p>
+              )}
             </div>
             <div className="space-y-1">
-              <Label>Intervalo — fim</Label>
-              <Input type="time" value={journey.breakEnd}
-                onChange={(e) => setJourney({ ...journey, breakEnd: e.target.value })} />
+              <Label>Dividir em partes</Label>
+              <Select value={String(journey.breakParts)}
+                disabled={!journey.collectiveAgreement}
+                onValueChange={(v) => setJourney({ ...journey, breakParts: Number(v) })}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {[1, 2, 3].map((parts) => (
+                    <SelectItem key={parts} value={String(parts)}>
+                      {parts === 1
+                        ? "1 parte (intervalo inteiro)"
+                        : `${parts} partes (${journeyDuration ? splitLabel(journeyDuration, parts) : "—"})`}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-[11px] text-muted-foreground">
+                {journey.collectiveAgreement
+                  ? "As partes são distribuídas ao longo do turno de cada um."
+                  : "Dividir o intervalo exige acordo coletivo (abaixo)."}
+              </p>
             </div>
             <div className="space-y-1">
               <Label className="flex items-center gap-1">
@@ -1552,6 +2095,118 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
               )}
             </div>
           </div>
+          <div className="border border-border rounded-md p-3 space-y-3">
+            <label className="flex items-start gap-2 text-sm cursor-pointer">
+              <Switch checked={journey.collectiveAgreement}
+                disabled={!canManage || savingJourney || breakDbReady === false || agreementsReady === false}
+                onCheckedChange={toggleCollective} />
+              <span>
+                <span className="font-medium">Previsão em acordo ou convenção coletiva</span>
+                <span className="block text-xs text-muted-foreground">
+                  Ligado, libera intervalo reduzido (a partir de 30 min acima de
+                  6h) e dividir em partes — e exige o PDF do documento anexado.
+                  Desligado, vale o padrão da lei (60 min acima de 6h, 1 parte).
+                  {(breakDbReady === false || agreementsReady === false) &&
+                    " Indisponível até aplicar a atualização do banco (migration 2305)."}
+                </span>
+              </span>
+            </label>
+
+            {journey.collectiveAgreement && (
+              <div className="space-y-2">
+                {activeAgreement && !pendingAgreementFile && (
+                  <div className="flex flex-wrap items-center gap-2 text-sm">
+                    <FileText className="w-4 h-4 text-muted-foreground shrink-0" />
+                    <span className="font-medium break-all">{activeAgreement.fileName}</span>
+                    <Badge variant="outline">documento vigente</Badge>
+                    <span className="text-xs text-muted-foreground">
+                      {activeAgreement.createdAt
+                        ? `enviado em ${new Date(activeAgreement.createdAt).toLocaleDateString("pt-BR")}` : ""}
+                    </span>
+                    <Button size="sm" variant="outline"
+                      disabled={!!agreementBusy || !activeAgreement.filePath}
+                      onClick={() => viewAgreement(activeAgreement)}>
+                      {agreementBusy === `view-${activeAgreement.id}`
+                        ? <><Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" /> Abrindo...</>
+                        : "Ver PDF"}
+                    </Button>
+                    <Button size="sm" variant="ghost"
+                      disabled={!!agreementBusy || !canManage}
+                      onClick={() => removeAgreement(activeAgreement)}>
+                      {agreementBusy === `remove-${activeAgreement.id}`
+                        ? <><Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" /> Removendo...</>
+                        : <><Trash2 className="w-3.5 h-3.5 mr-1" /> Remover</>}
+                    </Button>
+                  </div>
+                )}
+                {pendingAgreementFile ? (
+                  <div className="flex flex-wrap items-center gap-2 text-sm">
+                    <FileText className="w-4 h-4 text-muted-foreground shrink-0" />
+                    <span className="font-medium break-all">{pendingAgreementFile.name}</span>
+                    <Badge variant="outline">
+                      {activeAgreement ? "substitui o atual ao salvar" : "envia ao salvar a jornada"}
+                    </Badge>
+                    <Button size="sm" variant="ghost" disabled={savingJourney}
+                      onClick={() => setPendingAgreementFile(null)}>
+                      Descartar
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-end gap-3">
+                    <div className="space-y-1">
+                      <Label>{activeAgreement ? "Substituir documento (PDF)" : "Anexar documento (PDF)"}</Label>
+                      <Input type="file" accept="application/pdf,.pdf"
+                        disabled={!canManage || savingJourney || agreementsReady === false}
+                        onChange={(e) => {
+                          onAgreementFileChosen(e.target.files?.[0] ?? null);
+                          e.target.value = "";
+                        }} />
+                      <p className="text-[11px] text-muted-foreground">
+                        Só PDF, até 10 MB. Fica guardado de forma privada; o
+                        documento anterior continua no histórico.
+                      </p>
+                    </div>
+                  </div>
+                )}
+                {!activeAgreement && !pendingAgreementFile && (
+                  <p className="text-xs text-destructive flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    Sem o PDF anexado, o acordo coletivo não salva ligado.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {removedAgreements.length > 0 && (
+              <div className="space-y-1">
+                <p className="text-xs font-medium text-muted-foreground">
+                  Histórico de documentos removidos/substituídos
+                </p>
+                <ul className="text-xs text-muted-foreground space-y-0.5">
+                  {removedAgreements.map((a) => (
+                    <li key={a.id} className="flex flex-wrap items-center gap-2">
+                      <span className="break-all">{a.fileName}</span>
+                      <span>
+                        {a.createdAt
+                          ? `enviado em ${new Date(a.createdAt).toLocaleDateString("pt-BR")} · ` : ""}
+                        removido em {a.removedAt
+                          ? new Date(a.removedAt).toLocaleDateString("pt-BR") : "—"}
+                      </span>
+                      {a.filePath && (
+                        <button type="button"
+                          className="underline underline-offset-2 hover:text-foreground disabled:opacity-50"
+                          disabled={!!agreementBusy}
+                          onClick={() => viewAgreement(a)}>
+                          ver PDF
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+
           <div className="flex justify-end">
             <Button onClick={saveJourney} disabled={savingJourney || !canManage || !dbReady || !!journeyError} title={journeyError ?? undefined}>
               {savingJourney
@@ -1673,14 +2328,34 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
                   onChange={(e) => setForm({ ...form, shiftEnd: e.target.value })} />
               </div>
               <div className="space-y-1">
-                <Label>Intervalo — início</Label>
-                <Input type="time" value={form.breakStart}
-                  onChange={(e) => setForm({ ...form, breakStart: e.target.value })} />
+                <Label>Duração do intervalo do setor (min, opcional)</Label>
+                <Input type="number" min="0" max="120" step="1" inputMode="numeric"
+                  placeholder={`herda ${journeyDuration ?? savedJourneyBreak.durationMinutes} da jornada`}
+                  aria-invalid={!!sectorBreakError}
+                  value={form.breakDurationOverride}
+                  onChange={(e) => setForm({ ...form, breakDurationOverride: e.target.value })} />
+                {sectorBreakError ? (
+                  <p className="text-[11px] text-destructive">{sectorBreakError}</p>
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">
+                    {sectorBreakOverride !== null
+                      ? `Este setor usa ${splitLabel(sectorBreakOverride, journey.breakParts)}, em horário escalonado.`
+                      : `Herdado da jornada: ${splitLabel(journeyDuration ?? savedJourneyBreak.durationMinutes, journey.breakParts)}, em horário escalonado na geração.`}
+                    {" "}Preencha só se este setor tiver duração diferente.
+                  </p>
+                )}
               </div>
               <div className="space-y-1">
-                <Label>Intervalo — fim</Label>
-                <Input type="time" value={form.breakEnd}
-                  onChange={(e) => setForm({ ...form, breakEnd: e.target.value })} />
+                <Label>Máx. em intervalo ao mesmo tempo (opcional)</Label>
+                <Input type="number" min="1" step="1" inputMode="numeric"
+                  placeholder="sem limite rígido"
+                  value={form.maxSimultaneousBreaks}
+                  onChange={(e) => setForm({ ...form, maxSimultaneousBreaks: e.target.value })} />
+                <p className="text-[11px] text-muted-foreground">
+                  {sectorMaxSimultaneous
+                    ? `No máximo ${sectorMaxSimultaneous} pessoa(s) em intervalo ao mesmo tempo; o resto é escalonado.`
+                    : "Vazio: os horários são distribuídos sem limite rígido."}
+                </p>
               </div>
               <div className="space-y-1">
                 <Label>Domingo de folga a cada (semanas)</Label>

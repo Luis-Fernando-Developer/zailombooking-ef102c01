@@ -15,8 +15,8 @@ import { Switch } from "@/components/ui/switch";
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 import {
-  TIME_BANK_KIND_LABEL, compensationError, expiryStatus, formatBankMinutes,
-  timeBankBalance, type TimeBankEntry,
+  compensationError, expiryStatus, formatBankMinutes, timeBankBalance,
+  timeBankEntryLabel, type TimeBankEntry,
 } from "@/lib/timeBank";
 import {
   competenceLabel, cycleExamples, cycleLegalWarning,
@@ -121,7 +121,7 @@ export function TimeBankPanel({
       toast({ title: "Não foi possível sincronizar", description: error.message, variant: "destructive" });
       return;
     }
-    toast({ title: "Banco de horas sincronizado", description: "Créditos do ponto atualizados sem duplicar." });
+    toast({ title: "Banco de horas sincronizado", description: "Créditos e débitos de intervalo excedente do ponto atualizados sem duplicar." });
     await load();
   };
 
@@ -195,7 +195,8 @@ export function TimeBankPanel({
           <CardTitle className="flex items-center gap-2"><Clock className="h-5 w-5" /> Banco de horas</CardTitle>
           <CardDescription>
             Saldo acumulado das horas extras dos setores em banco de horas. Crédito nasce do ponto;
-            compensação é registrada aqui com motivo. Saldo positivo na rescisão é pago no acerto.
+            retorno de intervalo além do devido debita do saldo (intervalo excedente, pode ficar
+            devendo); compensação é registrada aqui com motivo. Saldo positivo na rescisão é pago no acerto.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -271,10 +272,10 @@ export function TimeBankPanel({
             ) : mine.map((e) => (
               <div key={e.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm">
                 <span>
-                  {fmtDate(e.entry_date)} · {TIME_BANK_KIND_LABEL[e.kind]}
+                  {fmtDate(e.entry_date)} · {timeBankEntryLabel(e)}
                   {e.reason ? ` · ${e.reason}` : ""}
                   {e.kind === "credit" && e.expires_at ? ` · compensar até ${fmtDate(e.expires_at)}` : ""}
-                  {e.kind === "credit" && e.target_year && e.target_month
+                  {(e.kind === "credit" || e.kind === "debit") && e.target_year && e.target_month
                     ? ` · folha-alvo ${competenceLabel({ year: e.target_year, month: e.target_month })}`
                     : ""}
                 </span>
@@ -356,7 +357,7 @@ export function TimeBankPanel({
             </div>
             <label className="flex items-center gap-2 text-sm">
               <Switch checked={allowNegative} onCheckedChange={setAllowNegative} />
-              Permitir saldo negativo (com alerta)
+              Permitir saldo negativo na compensação manual (com alerta)
             </label>
             <Button onClick={() => void saveConfig()} disabled={busy !== null}>
               {busy === "config" ? "Salvando..." : "Salvar configuração"}

@@ -32,7 +32,13 @@
  *   `auto`, reancorar quem tem fase só se pagar o custo da troca.
  * - `assignments` traz a âncora final para persistir (primeiro dia de
  *   folga do par no 5x2, dia de plantão no 12x36).
+ * - Intervalo: turno com `breakDurationMinutes` definido gera horário
+ *   de intervalo ESCALONADO por funcionário/dia (`breakRules.ts`,
+ *   rodízio pelo dia, `breakParts` na entry); sem duração, legado de
+ *   horário fixo `breakStart`/`breakEnd` igual para todos.
  */
+
+import { staggerBreaks } from './breakRules';
 
 export type ScheduleModel = '5x2' | '12x36';
 export type RestDistribution = 'consecutive' | 'separated';
@@ -43,6 +49,17 @@ export interface ShiftConfig {
   breakStart: string | null;
   breakEnd: string | null;
   breakMode: 'concedido' | 'indenizado';
+  /**
+   * Redesenho de 2026-12-22: quando definido (inclusive 0), o intervalo
+   * é pela DURAÇÃO e o horário de cada funcionário é escalonado na
+   * geração (`staggerBreaks`), ignorando `breakStart`/`breakEnd`.
+   * Ausente/`null` = legado, horário fixo igual para todos.
+   */
+  breakDurationMinutes?: number | null;
+  /** Fracionamento do intervalo em 1–3 partes (padrão 1). */
+  breakParts?: number;
+  /** Máximo de pessoas em intervalo ao mesmo tempo; `null` = sem limite. */
+  maxSimultaneousBreaks?: number | null;
 }
 
 export interface SectorScheduleConfig {
@@ -76,6 +93,13 @@ export interface GeneratedEntry {
   endTime: string | null;
   breakStart: string | null;
   breakEnd: string | null;
+  /**
+   * Partes do intervalo escalonado (`[{start, end}]` em HH:MM), quando
+   * o turno usa duração (`breakDurationMinutes`). `breakStart` é o
+   * início da primeira parte e `breakEnd` o fim da última; entre as
+   * partes há trabalho. Ausente no legado de horário fixo.
+   */
+  breakParts?: Array<{ start: string; end: string }> | null;
   endDayOffset: number;
   restKind: 'dsr' | 'extra_sunday' | 'compensatory' | 'holiday' | null;
   origin: 'generated' | 'manual' | 'repeat' | 'absence' | 'vacation' | 'termination';
@@ -163,9 +187,13 @@ function shiftEndDayOffset(shift: ShiftConfig): number {
  */
 export function shiftWorkMinutes(shift: ShiftConfig): number {
   const span = shiftSpanMinutes(shift);
-  if (shift.breakMode !== 'concedido' || !shift.breakStart || !shift.breakEnd) {
-    return Math.round(span);
+  if (shift.breakMode !== 'concedido') return Math.round(span);
+  // Duração definida manda (redesenho 2026-12-22); sem ela, legado
+  // pelo horário fixo breakStart/breakEnd.
+  if (shift.breakDurationMinutes != null) {
+    return Math.round(Math.max(0, span - Math.max(0, shift.breakDurationMinutes)));
   }
+  if (!shift.breakStart || !shift.breakEnd) return Math.round(span);
   const breakMinutes = clockSpanMinutes(shift.breakStart, shift.breakEnd);
   return Math.round(Math.max(0, span - breakMinutes));
 }
@@ -904,6 +932,9 @@ export function generateSectorSchedule(input: {
   /* Entries */
 
   const entries: GeneratedEntry[] = [];
+  // Entries 'T' com intervalo por duração: o horário sai escalonado por
+  // funcionário/dia depois do loop (precisa do grupo do dia inteiro).
+  const staggeredPending: Array<{ entry: GeneratedEntry; day: number; shift: ShiftConfig }> = [];
   for (const plan of finalPlans) {
     const { ctx } = plan;
     for (let day = periodStart; day <= periodEnd; day++) {
@@ -917,18 +948,23 @@ export function generateSectorSchedule(input: {
       const date = formatDate(day);
       if (type === 'T') {
         const concedido = ctx.shift.breakMode === 'concedido';
-        entries.push({
+        const byDuration = concedido && ctx.shift.breakDurationMinutes != null;
+        const entry: GeneratedEntry = {
           employeeId: ctx.employee.id,
           date,
           entryType: 'T',
           startTime: ctx.shift.start,
           endTime: ctx.shift.end,
-          breakStart: concedido ? ctx.shift.breakStart : null,
-          breakEnd: concedido ? ctx.shift.breakEnd : null,
+          // Por duração, breakStart/breakEnd são preenchidos no
+          // escalonamento abaixo; legado mantém o horário fixo.
+          breakStart: concedido && !byDuration ? ctx.shift.breakStart : null,
+          breakEnd: concedido && !byDuration ? ctx.shift.breakEnd : null,
           endDayOffset: shiftEndDayOffset(ctx.shift),
           restKind: null,
           origin: mode === 'repeat_previous' ? 'repeat' : 'generated',
-        });
+        };
+        entries.push(entry);
+        if (byDuration) staggeredPending.push({ entry, day, shift: ctx.shift });
       } else if (type === 'F' || type === 'DO') {
         entries.push({
           employeeId: ctx.employee.id,
@@ -971,6 +1007,51 @@ export function generateSectorSchedule(input: {
       }
     }
   }
+  // Escalonamento do intervalo por duração: agrupa quem trabalha no
+  // mesmo dia com o mesmo turno (override de turno forma grupo próprio)
+  // e distribui os inícios. O rodízio usa o número do dia, então a
+  // mesma pessoa não cai sempre no mesmo horário. Entries travadas e
+  // órfãs não entram no grupo nem são alteradas.
+  const staggerGroups = new Map<
+    string,
+    { day: number; shift: ShiftConfig; items: typeof staggeredPending }
+  >();
+  for (const item of staggeredPending) {
+    const { shift } = item;
+    const key = [
+      item.day,
+      shift.start,
+      shift.end,
+      shift.breakDurationMinutes,
+      shift.breakParts ?? 1,
+      shift.maxSimultaneousBreaks ?? '',
+    ].join('|');
+    let group = staggerGroups.get(key);
+    if (!group) {
+      group = { day: item.day, shift, items: [] };
+      staggerGroups.set(key, group);
+    }
+    group.items.push(item);
+  }
+  for (const group of staggerGroups.values()) {
+    const staggered = staggerBreaks({
+      start: group.shift.start,
+      end: group.shift.end,
+      endDayOffset: shiftEndDayOffset(group.shift),
+      durationMinutes: group.shift.breakDurationMinutes as number,
+      parts: group.shift.breakParts ?? 1,
+      employeeIds: group.items.map((item) => item.entry.employeeId),
+      maxSimultaneous: group.shift.maxSimultaneousBreaks ?? null,
+      rotationSeed: group.day,
+    });
+    staggered.forEach((result, index) => {
+      const { entry } = group.items[index];
+      entry.breakStart = result.breakStart;
+      entry.breakEnd = result.breakEnd;
+      entry.breakParts = result.parts;
+    });
+  }
+
   const orphanSorted = [...orphanLocked].sort(
     (a, b) => a.employeeId.localeCompare(b.employeeId) || a.date.localeCompare(b.date),
   );

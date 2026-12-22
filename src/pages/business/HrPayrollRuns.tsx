@@ -64,9 +64,11 @@ import {
   type CommissionEntry,
 } from "@/lib/serviceCommission";
 import {
-  expiryStatus, formatBankMinutes, timeBankBalance, timeBankPayoutAmount,
+  breakExcessBankMinutes, deductibleLateMinutes, expiryStatus,
+  formatBankMinutes, timeBankBalance, timeBankPayoutAmount,
   type TimeBankEntry,
 } from "@/lib/timeBank";
+import { incompleteReason, isPendingDay } from "@/lib/timeClock";
 import {
   addMonths, apurationWindow, balanceForTarget, competenceLabel,
 } from "@/lib/timeBankCycle";
@@ -136,6 +138,7 @@ import {
   workedDaysInCompetence,
   type PayrollRunKind,
 } from "@/lib/payroll";
+import { defaultBreakMinutes, suppressedBreak } from "@/lib/breakRules";
 import {
   settlementExceedsLegalLimit,
   settlementReleaseDate,
@@ -183,6 +186,13 @@ interface Summary {
   employee_id: string; work_date: string; status: string; is_absent: boolean;
   overtime_minutes: number; overtime_pay_mode: string | null;
   late_minutes: number; early_leave_minutes: number; expected_minutes: number | null;
+  break_minutes: number | null;
+  clock_in_at: string | null; break_start_at: string | null;
+  break_end_at: string | null; clock_out_at: string | null;
+  /** Intervalo excedente (2305); ausente sem a migration. */
+  break_excess_minutes?: number | null;
+  /** Motivo da pendência (2305); ausente sem a migration. */
+  incomplete_reason?: string | null;
 }
 interface Absence { employee_id: string; start_date: string; end_date: string; absence_type: string }
 interface Vacation {
@@ -585,20 +595,68 @@ export default function HrPayrollRuns() {
       const summaryFrom = [run.apuration_start ?? overtimeWindow.start, overtimeWindow.start]
         .sort()[0];
       // Ponto e ausências do período de apuração (fontes existentes).
-      const [summaryRes, absenceRes] = await Promise.all([
+      const summaryQuery = (withBreakExcess: boolean, withReason = false) =>
         supabase.from("hr_time_clock_daily_summaries")
-          .select("employee_id,work_date,status,is_absent,overtime_minutes,overtime_pay_mode,late_minutes,early_leave_minutes,expected_minutes")
+          .select("employee_id,work_date,status,is_absent,overtime_minutes,overtime_pay_mode,late_minutes,early_leave_minutes,expected_minutes,break_minutes,clock_in_at,break_start_at,break_end_at,clock_out_at" +
+            (withBreakExcess ? ",break_excess_minutes" : "") +
+            (withReason ? ",incomplete_reason" : ""))
           .eq("company_id", company.id)
           .gte("work_date", summaryFrom)
-          .lte("work_date", run.apuration_end ?? `${year}-${String(month).padStart(2, "0")}-28`),
+          .lte("work_date", run.apuration_end ?? `${year}-${String(month).padStart(2, "0")}-28`);
+      let [summaryRes, absenceRes] = await Promise.all([
+        summaryQuery(true, true),
         supabase.from("employee_absences")
           .select("employee_id,start_date,end_date,absence_type")
           .eq("company_id", company.id)
           .lte("start_date", run.apuration_end ?? `${year}-12-31`)
           .gte("end_date", run.apuration_start ?? `${year}-01-01`),
       ]);
-      const summaries = (summaryRes.data || []) as Summary[];
+      if (summaryRes.error) {
+        // Sem incomplete_reason: motivo derivado das batidas. Sem a
+        // 2305 (break_excess_minutes): resumo antigo, excedente
+        // desconhecido e o desconto de atraso segue inteiro no late.
+        summaryRes = await summaryQuery(true) as typeof summaryRes;
+        if (summaryRes.error) {
+          summaryRes = await summaryQuery(false) as typeof summaryRes;
+        }
+      }
+      const summaries = (summaryRes.data || []) as unknown as Summary[];
       const absences = (absenceRes.data || []) as Absence[];
+
+      // Intervalo devido configurado (redesenho 2026-12-22): duração da
+      // jornada, override do setor e acordo coletivo — para o alerta
+      // informativo de intervalo suprimido na folha mensal. Sem a 2305,
+      // cai no horário fixo legado / padrão da faixa.
+      const [journeyRes, sectorConfigRes] = await Promise.all([
+        supabase.from("company_work_journey_settings").select("*")
+          .eq("company_id", company.id).maybeSingle(),
+        supabase.from("schedule_sector_configs").select("*")
+          .eq("company_id", company.id),
+      ]);
+      const journeyCfg = (journeyRes.data || null) as any;
+      const legacySpan = (start: unknown, end: unknown) => {
+        if (!start || !end) return null;
+        const toMin = (v: unknown) => {
+          const m = /^(\d{1,2}):(\d{2})/.exec(String(v));
+          return m ? Number(m[1]) * 60 + Number(m[2]) : 0;
+        };
+        const diff = toMin(end) - toMin(start);
+        return diff > 0 ? diff : diff + 24 * 60;
+      };
+      const journeyBreakMinutes: number | null =
+        journeyCfg?.break_duration_minutes != null
+          ? Number(journeyCfg.break_duration_minutes)
+          : legacySpan(journeyCfg?.default_break_start, journeyCfg?.default_break_end);
+      const collectiveAgreement = journeyCfg?.collective_agreement_enabled === true;
+      const breakBySector = new Map<string, { minutes: number | null; indemnified: boolean }>();
+      for (const cfg of ((sectorConfigRes.data || []) as any[])) {
+        breakBySector.set(cfg.sector_id, {
+          minutes: cfg.break_duration_minutes != null
+            ? Number(cfg.break_duration_minutes)
+            : legacySpan(cfg.break_start, cfg.break_end),
+          indemnified: cfg.model === "12x36" && cfg.break_mode === "indenizado",
+        });
+      }
 
       // Comissão por serviço do fixo (ledger da migration 2293):
       // mensal usa a competência; férias/13º usam a média dos
@@ -842,12 +900,20 @@ export default function HrPayrollRuns() {
           const rule = overtimeRuleForSector(hr.overtimeRules, group?.sector_id);
           const hourValue = e.overtime_hour_value_override ??
             overtimeHourValue(fullGross, settings.monthly_hours, rule.rate_pct) ?? 0;
+          // Dia pendente (batida esquecida) não paga hora extra nem
+          // credita banco até a tratativa resolver.
           const overtimeMoneyMin = overtimeMine
-            .filter((s) => s.overtime_pay_mode === "money")
+            .filter((s) => s.overtime_pay_mode === "money" && !isPendingDay(s))
             .reduce((sum, s) => sum + s.overtime_minutes, 0);
           const overtimeBankMin = overtimeMine
-            .filter((s) => s.overtime_pay_mode === "bank")
+            .filter((s) => s.overtime_pay_mode === "bank" && !isPendingDay(s))
             .reduce((sum, s) => sum + s.overtime_minutes, 0);
+          // Intervalo excedente em setor banco (2305): debita do banco
+          // (sincronizado acima) e NÃO desconta de novo em dinheiro no
+          // late abaixo. Setor dinheiro: sem débito, late inteiro.
+          const breakExcessBankMin = breakExcessBankMinutes(
+            mine.map((s) => ({ ...s, pending: isPendingDay(s) })),
+          );
           if (overtimeMoneyMin > 0) {
             const amount = roundMoney((overtimeMoneyMin / 60) * hourValue);
             calcItems.push({
@@ -865,7 +931,8 @@ export default function HrPayrollRuns() {
             bankEntries.filter((b) => b.employee_id === e.id),
             { year, month }, settings.apuration_cut_day, bankLag,
           );
-          if (overtimeBankMin > 0 || bankBalance !== 0 || targetBalance.credited > 0) {
+          if (overtimeBankMin > 0 || bankBalance !== 0 || targetBalance.credited > 0 ||
+              breakExcessBankMin > 0) {
             calcItems.push({
               kind: "info", code: "time_bank", name: "Banco de horas",
               reference:
@@ -873,6 +940,10 @@ export default function HrPayrollRuns() {
                 `${formatBankMinutes(targetBalance.credited)}` +
                 (targetBalance.remaining !== targetBalance.credited
                   ? `, restante ${formatBankMinutes(targetBalance.remaining)} após compensações`
+                  : "") +
+                (breakExcessBankMin > 0
+                  ? ` · intervalo excedente de ${breakExcessBankMin} min debitado do banco` +
+                    " na apuração desta folha (sem desconto em dinheiro)"
                   : "") +
                 ` · saldo acumulado ${formatBankMinutes(bankBalance)}` +
                 (bankBalance < 0 ? " (devendo)" : " (a compensar ou pagar na rescisão)"),
@@ -931,16 +1002,84 @@ export default function HrPayrollRuns() {
             });
             taxable -= roundMoney(dayValue * absentDays * 2);
           }
-          const lateMin = mine.reduce((sum, s) => sum + s.late_minutes + s.early_leave_minutes, 0);
+          // Sem dupla contagem (2305): dia em banco, a porção de
+          // intervalo excedente sai do late dedutível porque já
+          // debitou do banco; dia em dinheiro desconta o late inteiro.
+          const lateMin = mine.reduce(
+            (sum, s) => sum + deductibleLateMinutes({ ...s, pending: isPendingDay(s) }), 0,
+          );
           if (lateMin > 0) {
             const amount = roundMoney((fullGross / settings.monthly_hours) * (lateMin / 60));
             calcItems.push({
               kind: "deduction", code: "late", name: "Atrasos/saídas antecipadas",
-              reference: `${lateMin} min`, amount,
+              reference: `${lateMin} min` +
+                (breakExcessBankMin > 0
+                  ? ` (intervalo excedente de ${breakExcessBankMin} min fora: debitado do banco)`
+                  : ""),
+              amount,
             });
             taxable -= amount;
           }
-          if (mine.some((s) => s.status === "incomplete")) alerts.push("Ponto incompleto no período");
+          {
+            const pendingDays = mine.filter((s) => isPendingDay(s));
+            if (pendingDays.length > 0) {
+              alerts.push(
+                `Ponto pendente de tratativa em ${pendingDays.length} dia(s): ` +
+                pendingDays.map((s) =>
+                  `${formatDateBR(s.work_date)} (${incompleteReason(s) ?? "incompleto"})`,
+                ).join("; ") +
+                " — sem desconto, débito ou hora extra desses dias até completar/corrigir no Ponto",
+              );
+            }
+          }
+          // Intervalo suprimido: só alerta/item informativo com a conta
+          // do indenizatório de 50% — NÃO paga automaticamente; o RH
+          // confirma lançando a verba variável se for o caso.
+          {
+            const sectorBreak = group?.sector_id ? breakBySector.get(group.sector_id) : undefined;
+            if (!sectorBreak?.indemnified) {
+              let suppressedTotal = 0;
+              let indemnityTotal = 0;
+              let suppressedDays = 0;
+              for (const day of mine) {
+                if (day.is_absent || day.break_minutes === null) continue;
+                if (day.status !== "complete" && day.status !== "no_schedule") continue;
+                let due = sectorBreak?.minutes ?? journeyBreakMinutes
+                  ?? defaultBreakMinutes(day.expected_minutes ?? 0);
+                if (!collectiveAgreement) {
+                  const journeyActual = (day.expected_minutes ?? 0);
+                  if (journeyActual > 0 && journeyActual <= 240) due = 0;
+                  else if (journeyActual > 240 && journeyActual <= 360) due = Math.min(due, 15);
+                }
+                const { suppressedMinutes, indemnityMinutes } =
+                  suppressedBreak(due, day.break_minutes);
+                if (suppressedMinutes > 0) {
+                  suppressedTotal += suppressedMinutes;
+                  indemnityTotal += indemnityMinutes;
+                  suppressedDays += 1;
+                }
+              }
+              if (suppressedTotal > 0) {
+                const salaryHour = settings.monthly_hours > 0
+                  ? fullGross / settings.monthly_hours : 0;
+                const estimated = roundMoney((indemnityTotal / 60) * salaryHour);
+                calcItems.push({
+                  kind: "info", code: "break_suppressed",
+                  name: "Intervalo suprimido (informativo)",
+                  reference:
+                    `${suppressedDays} dia(s) · ${suppressedTotal} min suprimidos · ` +
+                    `indenizatório de 50% = ${Math.round(indemnityTotal)} min` +
+                    (salaryHour > 0 ? ` ≈ ${formatBRL(estimated)}` : "") +
+                    " · não pago automaticamente: RH confirma via verba variável",
+                  amount: estimated,
+                });
+                alerts.push(
+                  `Intervalo suprimido em ${suppressedDays} dia(s): ${suppressedTotal} min, ` +
+                  `indenizatório estimado de ${formatBRL(estimated)} — confira e lance a verba variável se for pagar`,
+                );
+              }
+            }
+          }
           if (vacationDays > 0) {
             calcItems.push({
               kind: "info", code: "vacation_days", name: "Dias de férias no mês",
@@ -1400,6 +1539,56 @@ export default function HrPayrollRuns() {
   };
 
   // --------------------------------------------------------------- ações
+  // Antes de disponibilizar: lista quem tem ponto pendente no período
+  // de apuração (batida esquecida). Alerta, não trava: os demais
+  // holerites seguem, e o dia pendente já entrou sem desconto/débito/
+  // extra; corrigir depois exige reabrir e recalcular.
+  const requestPublish = async (run: Run) => {
+    let pendingNote = "";
+    if (company && run.kind === "monthly") {
+      const from = run.apuration_start ??
+        `${run.competence_year}-${String(run.competence_month).padStart(2, "0")}-01`;
+      const to = run.apuration_end ??
+        `${run.competence_year}-${String(run.competence_month).padStart(2, "0")}-28`;
+      const query = (withReason: boolean) => supabase
+        .from("hr_time_clock_daily_summaries")
+        .select("employee_id,work_date,status,clock_in_at,break_start_at,break_end_at,clock_out_at" +
+          (withReason ? ",incomplete_reason" : ""))
+        .eq("company_id", company.id)
+        .gte("work_date", from).lte("work_date", to);
+      let res = await query(true);
+      if (res.error) res = await query(false) as typeof res;
+      const rows = ((res.data || []) as unknown as Summary[])
+        .filter((s) => isPendingDay(s));
+      if (rows.length > 0) {
+        const byEmployee = new Map<string, string[]>();
+        for (const row of rows) {
+          const name = employees.find((e) => e.id === row.employee_id)?.name
+            ?? "Funcionário";
+          byEmployee.set(name, [
+            ...(byEmployee.get(name) ?? []),
+            `${formatDateBR(row.work_date)} (${incompleteReason(row) ?? "incompleto"})`,
+          ]);
+        }
+        pendingNote =
+          " Atenção — ponto pendente de tratativa no período: " +
+          [...byEmployee.entries()]
+            .map(([name, days]) => `${name}: ${days.join(", ")}`)
+            .join("; ") +
+          ". Esses dias entraram sem desconto, débito ou hora extra; " +
+          "complete/corrija no Ponto e recalcule, ou disponibilize assim mesmo " +
+          "(correção depois exige reabrir a folha).";
+      }
+    }
+    setConfirm({
+      title: "Disponibilizar holerites?",
+      description:
+        "Cada funcionário passa a ver só o próprio holerite, congelado nesta versão. " +
+        "Correção depois exige reabrir e gera nova versão." + pendingNote,
+      action: () => publishRun(run),
+    });
+  };
+
   const publishRun = async (run: Run) => {
     if (!company || busy) return;
     if (monthlyApurationStillOpen({ kind: run.kind, apurationEnd: run.apuration_end })) {
@@ -2512,11 +2701,7 @@ export default function HrPayrollRuns() {
                         <Button variant="outline"
                           disabled={!canManage || busy !== null || selectedRun.status !== "calculated" || payslips.every((p) => p.status !== "draft") || monthlyApurationStillOpen({ kind: selectedRun.kind, apurationEnd: selectedRun.apuration_end })}
                           title={monthlyApurationStillOpen({ kind: selectedRun.kind, apurationEnd: selectedRun.apuration_end }) ? `Apuração fecha em ${formatDateBR(selectedRun.apuration_end)}: disponibilizar só depois do fechamento.` : undefined}
-                          onClick={() => setConfirm({
-                            title: "Disponibilizar holerites?",
-                            description: "Cada funcionário passa a ver só o próprio holerite, congelado nesta versão. Correção depois exige reabrir e gera nova versão.",
-                            action: () => publishRun(selectedRun),
-                          })}>
+                          onClick={() => void requestPublish(selectedRun)}>
                           <Lock className="mr-2 h-4 w-4" />
                           {busy === "publish" ? "Disponibilizando..." : "Disponibilizar holerites"}
                         </Button>

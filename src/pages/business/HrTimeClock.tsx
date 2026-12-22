@@ -64,7 +64,10 @@ import {
   formatDateBR,
   formatMinutes,
   formatTime,
+  incompleteReason,
   initials,
+  isPendingDay,
+  missingPunchType,
   todaySaoPaulo,
   type PinCodeState,
   type PunchType,
@@ -99,6 +102,8 @@ interface Summary {
   early_leave_minutes: number;
   overtime_minutes: number;
   overtime_pay_mode: "money" | "bank" | null;
+  /** Motivo da pendência (2305); ausente sem a migration. */
+  incomplete_reason?: string | null;
   is_complete: boolean;
   is_absent: boolean;
 }
@@ -152,6 +157,12 @@ function monthRange() {
   return { start: `${today.slice(0, 8)}01`, end: today };
 }
 
+function addDaysISO(date: string, days: number): string {
+  const d = new Date(`${date}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
 export default function HrTimeClock() {
   const { slug } = useParams<{ slug: string }>();
   const { toast } = useToast();
@@ -200,6 +211,14 @@ export default function HrTimeClock() {
   const [adjustType, setAdjustType] = useState<Adjustment["adjustment_type"]>("add_punch");
   const [adjustPunchType, setAdjustPunchType] = useState<PunchType>("clock_in");
   const [adjustTime, setAdjustTime] = useState("08:00");
+  // Data do horário informado (plantão noturno: saída/retorno podem
+  // cair no dia seguinte ao work_date do ajuste).
+  const [adjustPunchDate, setAdjustPunchDate] = useState(todaySaoPaulo());
+  // Horário programado na escala, exibido só como sugestão: nunca
+  // preenche nem registra sozinho; o gestor confirma com motivo.
+  const [adjustSuggestion, setAdjustSuggestion] = useState<{
+    time: string; date: string;
+  } | null>(null);
   const [adjustReason, setAdjustReason] = useState("");
   const [adjustSubmitting, setAdjustSubmitting] = useState(false);
   // Trava os demais botões de ação do painel enquanto um envio está em
@@ -389,15 +408,18 @@ export default function HrTimeClock() {
     [punches, employeeFilter],
   );
   const totals = useMemo(() => {
+    // Dia pendente (batida esquecida) fora de atraso/extra: nada
+    // desconta, debita ou paga até a tratativa resolver.
+    const resolved = filteredSummaries.filter((s) => !isPendingDay(s));
     const sum = (fn: (s: Summary) => number) =>
-      filteredSummaries.reduce((acc, s) => acc + fn(s), 0);
+      resolved.reduce((acc, s) => acc + fn(s), 0);
     return {
       worked: sum((s) => s.worked_minutes ?? 0),
       overtimeMoney: sum((s) => (s.overtime_pay_mode === "money" ? s.overtime_minutes : 0)),
       overtimeBank: sum((s) => (s.overtime_pay_mode === "bank" ? s.overtime_minutes : 0)),
       late: sum((s) => s.late_minutes),
       absences: filteredSummaries.filter((s) => s.is_absent).length,
-      incomplete: filteredSummaries.filter((s) => s.status === "incomplete").length,
+      incomplete: filteredSummaries.filter((s) => isPendingDay(s)).length,
     };
   }, [filteredSummaries]);
 
@@ -533,6 +555,76 @@ export default function HrTimeClock() {
     }
   };
 
+  // Sugestão pelo programado da escala aprovada do dia (só exibição;
+  // usar é clique explícito do gestor, que ainda informa o motivo).
+  useEffect(() => {
+    if (!adjustOpen || !adjustEmployeeId || !adjustDate || adjustType === "void_punch") {
+      setAdjustSuggestion(null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const { data } = await supabase
+        .from("schedule_entries")
+        .select("*")
+        .eq("employee_id", adjustEmployeeId)
+        .eq("entry_date", adjustDate)
+        .eq("entry_type", "T");
+      const rows = (data ?? []) as Array<Record<string, unknown>>;
+      let entry = rows[0] ?? null;
+      if (rows.length > 1) {
+        const { data: schedules } = await supabase
+          .from("schedules")
+          .select("id,status")
+          .in("id", rows.map((r) => String(r.schedule_id)))
+          .in("status", ["approved", "partially_approved"]);
+        const approved = new Set((schedules ?? []).map((r: { id: string }) => r.id));
+        entry = rows.find((r) => approved.has(String(r.schedule_id))) ?? entry;
+      }
+      if (cancelled || !entry) {
+        if (!cancelled) setAdjustSuggestion(null);
+        return;
+      }
+      const parts = Array.isArray(entry.break_parts)
+        ? (entry.break_parts as Array<{ start?: string; end?: string }>)
+        : [];
+      const hhmm = (v: unknown) => {
+        const m = /^(\d{1,2}):(\d{2})/.exec(String(v ?? ""));
+        return m ? `${m[1].padStart(2, "0")}:${m[2]}` : null;
+      };
+      const start = hhmm(entry.start_time);
+      const byType: Record<PunchType, string | null> = {
+        clock_in: start,
+        break_start: hhmm(parts[0]?.start) ?? hhmm(entry.break_start),
+        break_end: hhmm(parts[parts.length - 1]?.end) ?? hhmm(entry.break_end),
+        clock_out: hhmm(entry.end_time),
+      };
+      const time = byType[adjustPunchType];
+      if (!time) {
+        setAdjustSuggestion(null);
+        return;
+      }
+      // Plantão que vira a meia-noite: horário programado menor que a
+      // entrada cai no dia seguinte.
+      const nextDay = start !== null && adjustPunchType !== "clock_in" && time < start;
+      setAdjustSuggestion({ time, date: nextDay ? addDaysISO(adjustDate, 1) : adjustDate });
+    })();
+    return () => { cancelled = true; };
+  }, [adjustOpen, adjustEmployeeId, adjustDate, adjustPunchType, adjustType]);
+
+  // Abre o ajuste já no registro que falta do dia pendente (cenário
+  // A: retorno; B: saída final). Horário e motivo continuam do gestor.
+  const openAdjustmentFor = (summary: Summary) => {
+    const missing = missingPunchType(summary);
+    setAdjustEmployeeId(summary.employee_id);
+    setAdjustDate(summary.work_date);
+    setAdjustPunchDate(summary.work_date);
+    setAdjustPunchType(missing ?? "clock_out");
+    setAdjustType(missing ? "add_punch" : "correct_time");
+    setAdjustReason("");
+    setAdjustOpen(true);
+  };
+
   const submitAdjustment = async () => {
     if (!company || !adjustEmployeeId || adjustSubmitting) return;
     setAdjustSubmitting(true);
@@ -540,7 +632,7 @@ export default function HrTimeClock() {
       const corrected =
         adjustType === "void_punch"
           ? null
-          : new Date(`${adjustDate}T${adjustTime}:00-03:00`).toISOString();
+          : new Date(`${adjustPunchDate || adjustDate}T${adjustTime}:00-03:00`).toISOString();
       const { error } = await supabase.rpc("hr_time_clock_adjust_punch", {
         p_company_id: company.id,
         p_employee_id: adjustEmployeeId,
@@ -801,11 +893,25 @@ export default function HrTimeClock() {
                             <TableCell>
                               <Badge
                                 variant={
-                                  summary?.status === "incomplete" ? "destructive" : "outline"
+                                  summary && isPendingDay(summary) ? "destructive" : "outline"
                                 }
                               >
                                 {summary ? SUMMARY_STATUS_LABEL[summary.status] : "Sem registro"}
                               </Badge>
+                              {summary && incompleteReason(summary) && (
+                                <span className="mt-1 block text-xs text-destructive">
+                                  Pendente: {incompleteReason(summary)}
+                                  {canManage && (
+                                    <Button
+                                      variant="link"
+                                      className="h-auto p-0 pl-2 text-xs"
+                                      onClick={() => openAdjustmentFor(summary)}
+                                    >
+                                      Resolver
+                                    </Button>
+                                  )}
+                                </span>
+                              )}
                             </TableCell>
                             <TableCell>{formatTime(summary?.clock_in_at)}</TableCell>
                             <TableCell>
@@ -814,9 +920,13 @@ export default function HrTimeClock() {
                             </TableCell>
                             <TableCell>{formatTime(summary?.clock_out_at)}</TableCell>
                             <TableCell>{formatMinutes(summary?.worked_minutes)}</TableCell>
-                            <TableCell>{formatMinutes(summary?.late_minutes ?? 0)}</TableCell>
                             <TableCell>
-                              {summary && summary.overtime_minutes > 0
+                              {summary && isPendingDay(summary)
+                                ? "—"
+                                : formatMinutes(summary?.late_minutes ?? 0)}
+                            </TableCell>
+                            <TableCell>
+                              {summary && !isPendingDay(summary) && summary.overtime_minutes > 0
                                 ? `${formatMinutes(summary.overtime_minutes)} (${summary.overtime_pay_mode === "bank" ? "banco" : "dinheiro"})`
                                 : "—"}
                             </TableCell>
@@ -879,10 +989,25 @@ export default function HrTimeClock() {
                         </TableCell>
                         <TableCell>
                           <Badge
-                            variant={summary.status === "incomplete" ? "destructive" : "outline"}
+                            variant={isPendingDay(summary) ? "destructive" : "outline"}
                           >
                             {SUMMARY_STATUS_LABEL[summary.status]}
                           </Badge>
+                          {incompleteReason(summary) && (
+                            <span className="mt-1 block text-xs text-destructive">
+                              Pendente: {incompleteReason(summary)} — sem desconto,
+                              débito ou hora extra até resolver.
+                              {canManage && (
+                                <Button
+                                  variant="link"
+                                  className="h-auto p-0 pl-2 text-xs"
+                                  onClick={() => openAdjustmentFor(summary)}
+                                >
+                                  Completar/corrigir
+                                </Button>
+                              )}
+                            </span>
+                          )}
                         </TableCell>
                         <TableCell>{formatTime(summary.clock_in_at)}</TableCell>
                         <TableCell>{formatMinutes(summary.break_minutes)}</TableCell>
@@ -890,7 +1015,7 @@ export default function HrTimeClock() {
                         <TableCell>{formatMinutes(summary.worked_minutes)}</TableCell>
                         <TableCell>{formatMinutes(summary.expected_minutes)}</TableCell>
                         <TableCell>
-                          {summary.overtime_minutes > 0
+                          {!isPendingDay(summary) && summary.overtime_minutes > 0
                             ? `${formatMinutes(summary.overtime_minutes)} (${summary.overtime_pay_mode === "bank" ? "banco" : "dinheiro"})`
                             : "—"}
                         </TableCell>
@@ -1340,7 +1465,10 @@ export default function HrTimeClock() {
                 <Input
                   type="date"
                   value={adjustDate}
-                  onChange={(e) => setAdjustDate(e.target.value)}
+                  onChange={(e) => {
+                    setAdjustDate(e.target.value);
+                    setAdjustPunchDate(e.target.value);
+                  }}
                 />
               </div>
               <div className="space-y-1">
@@ -1378,16 +1506,49 @@ export default function HrTimeClock() {
                 </Select>
               </div>
               {adjustType !== "void_punch" && (
-                <div className="space-y-1">
-                  <Label>Horário</Label>
-                  <Input
-                    type="time"
-                    value={adjustTime}
-                    onChange={(e) => setAdjustTime(e.target.value)}
-                  />
-                </div>
+                <>
+                  <div className="space-y-1">
+                    <Label>Horário</Label>
+                    <Input
+                      type="time"
+                      value={adjustTime}
+                      onChange={(e) => setAdjustTime(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Data do horário</Label>
+                    <Input
+                      type="date"
+                      value={adjustPunchDate}
+                      onChange={(e) => setAdjustPunchDate(e.target.value)}
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      Plantão noturno: retorno/saída depois da meia-noite ficam no dia seguinte.
+                    </p>
+                  </div>
+                </>
               )}
             </div>
+            {adjustType !== "void_punch" && adjustSuggestion && (
+              <p className="rounded-lg border border-amber-500/50 p-3 text-sm text-amber-600">
+                Sugestão pelo programado da escala: {PUNCH_LABEL[adjustPunchType]} às{" "}
+                {adjustSuggestion.time}
+                {adjustSuggestion.date !== adjustDate
+                  ? ` de ${formatDateBR(adjustSuggestion.date)}`
+                  : ""}
+                . É só sugestão — confira o horário real antes de registrar.
+                <Button
+                  variant="link"
+                  className="h-auto p-0 pl-2 text-sm"
+                  onClick={() => {
+                    setAdjustTime(adjustSuggestion.time);
+                    setAdjustPunchDate(adjustSuggestion.date);
+                  }}
+                >
+                  Usar sugestão
+                </Button>
+              </p>
+            )}
             <div className="space-y-1">
               <Label>Motivo</Label>
               <Textarea
