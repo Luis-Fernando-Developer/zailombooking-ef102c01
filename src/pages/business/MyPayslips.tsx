@@ -7,6 +7,7 @@ import { useParams } from "react-router-dom";
 import { Banknote, CheckCircle2, Clock, Palmtree, Printer, ReceiptText } from "lucide-react";
 import { BusinessLayout } from "@/components/business/BusinessLayout";
 import { usePayslipPrinter } from "@/components/business/PayslipPrintDocument";
+import { TimesheetPanel } from "@/components/business/TimesheetPanel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -65,7 +66,7 @@ export default function MyPayslips() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [myEmployee, setMyEmployee] = useState<
-    { id: string; admission_date: string | null; created_at: string | null } | null
+    { id: string; name: string; registration_number: number | null; admission_date: string | null; created_at: string | null } | null
   >(null);
   const [myVacations, setMyVacations] = useState<MyVacation[]>([]);
   const [myCommissions, setMyCommissions] = useState<CommissionEntry[]>([]);
@@ -115,7 +116,7 @@ export default function MyPayslips() {
       setCompany(companyData as Company);
       setCurrentUser(authData.user);
       const { data: employee } = await supabase.from("employees")
-        .select("id,role,admission_date,created_at")
+        .select("id,role,name,registration_number,admission_date,created_at")
         .eq("company_id", companyData.id).eq("user_id", authData.user.id).maybeSingle();
       if (employee) {
         setMyEmployee(employee as typeof myEmployee);
@@ -263,6 +264,16 @@ export default function MyPayslips() {
             </Card>
           );
         })()}
+        {myEmployee && (
+          <div className="print:hidden">
+            <TimesheetPanel
+              companyId={company.id}
+              companyName={company.name}
+              employees={[{ id: myEmployee.id, name: myEmployee.name, registration_number: myEmployee.registration_number }]}
+              fixedEmployeeId={myEmployee.id}
+            />
+          </div>
+        )}
         {myEmployee && (
           <Card className="print:hidden">
             <CardHeader>

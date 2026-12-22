@@ -67,6 +67,9 @@ import {
   expiryStatus, formatBankMinutes, timeBankBalance, timeBankPayoutAmount,
   type TimeBankEntry,
 } from "@/lib/timeBank";
+import {
+  addMonths, apurationWindow, balanceForTarget, competenceLabel,
+} from "@/lib/timeBankCycle";
 import type { User } from "@supabase/supabase-js";
 import { useToast } from "@/hooks/use-toast";
 import { usePermissions } from "@/hooks/use-permissions";
@@ -571,12 +574,22 @@ export default function HrPayrollRuns() {
       const irrfBrackets = currentIrrfBrackets(hr.irrfBrackets, year);
       const irrfCfg = currentIrrfSettings(hr.irrfSettings, year);
 
+      // Ciclo do saldo (2303): na folha mensal, hora extra (dinheiro
+      // ou banco) apurada na competência C entra na folha C+defasagem.
+      // Falta/atraso continuam na apuração da própria folha.
+      const bankLag = run.kind === "monthly"
+        ? Math.min(2, Math.max(0, settings.time_bank_lag_months ?? 1)) : 0;
+      const overtimeWindow = apurationWindow(
+        addMonths({ year, month }, -bankLag), settings.apuration_cut_day,
+      );
+      const summaryFrom = [run.apuration_start ?? overtimeWindow.start, overtimeWindow.start]
+        .sort()[0];
       // Ponto e ausências do período de apuração (fontes existentes).
       const [summaryRes, absenceRes] = await Promise.all([
         supabase.from("hr_time_clock_daily_summaries")
           .select("employee_id,work_date,status,is_absent,overtime_minutes,overtime_pay_mode,late_minutes,early_leave_minutes,expected_minutes")
           .eq("company_id", company.id)
-          .gte("work_date", run.apuration_start ?? `${year}-${String(month).padStart(2, "0")}-01`)
+          .gte("work_date", summaryFrom)
           .lte("work_date", run.apuration_end ?? `${year}-${String(month).padStart(2, "0")}-28`),
         supabase.from("employee_absences")
           .select("employee_id,start_date,end_date,absence_type")
@@ -609,15 +622,21 @@ export default function HrPayrollRuns() {
       const apurationEndISO = run.apuration_end ?? compEndISO;
       await supabase.rpc("hr_time_bank_sync", {
         p_company_id: company.id,
-        p_from: run.apuration_start ?? compStartISO,
+        p_from: summaryFrom,
         p_to: apurationEndISO,
       });
-      const { data: bankRows } = await supabase
+      let bankRes = await supabase
         .from("hr_time_bank_entries")
-        .select("employee_id,entry_date,kind,minutes,source,source_ref,reason,expires_at,created_at")
-        .eq("company_id", company.id)
-        .lte("entry_date", apurationEndISO);
-      const bankEntries = (bankRows || []) as TimeBankEntry[];
+        .select("employee_id,entry_date,kind,minutes,source,source_ref,reason,expires_at,created_at,apuration_year,apuration_month,target_year,target_month")
+        .eq("company_id", company.id);
+      if (bankRes.error) {
+        // Sem a 2303, extrato antigo; folha-alvo calculada pela regra.
+        bankRes = await supabase
+          .from("hr_time_bank_entries")
+          .select("employee_id,entry_date,kind,minutes,source,source_ref,reason,expires_at,created_at")
+          .eq("company_id", company.id) as typeof bankRes;
+      }
+      const bankEntries = (bankRes.data || []) as unknown as TimeBankEntry[];
       const bankBalanceFor = (employeeId: string, until?: string) =>
         timeBankBalance(bankEntries.filter((b) => b.employee_id === employeeId), until);
       const commissionAverageFor = (employeeId: string) => {
@@ -814,33 +833,49 @@ export default function HrPayrollRuns() {
             });
           }
           // Ponto: hora extra em dinheiro, banco informativo, faltas/atrasos.
-          const mine = summaries.filter((s) => s.employee_id === e.id);
+          const mine = summaries.filter((s) => s.employee_id === e.id &&
+            s.work_date >= (run.apuration_start ?? compStartISO) &&
+            s.work_date <= apurationEndISO);
+          const overtimeMine = summaries.filter((s) => s.employee_id === e.id &&
+            s.work_date >= overtimeWindow.start && s.work_date <= overtimeWindow.end);
           const group = e.org_group_id ? groupById.get(e.org_group_id) : undefined;
           const rule = overtimeRuleForSector(hr.overtimeRules, group?.sector_id);
           const hourValue = e.overtime_hour_value_override ??
             overtimeHourValue(fullGross, settings.monthly_hours, rule.rate_pct) ?? 0;
-          const overtimeMoneyMin = mine
+          const overtimeMoneyMin = overtimeMine
             .filter((s) => s.overtime_pay_mode === "money")
             .reduce((sum, s) => sum + s.overtime_minutes, 0);
-          const overtimeBankMin = mine
+          const overtimeBankMin = overtimeMine
             .filter((s) => s.overtime_pay_mode === "bank")
             .reduce((sum, s) => sum + s.overtime_minutes, 0);
           if (overtimeMoneyMin > 0) {
             const amount = roundMoney((overtimeMoneyMin / 60) * hourValue);
             calcItems.push({
               kind: "earning", code: "overtime", name: "Horas extras",
-              reference: `${(overtimeMoneyMin / 60).toFixed(2).replace(".", ",")}h a ${formatBRL(hourValue)}`,
+              reference: `${(overtimeMoneyMin / 60).toFixed(2).replace(".", ",")}h a ${formatBRL(hourValue)}` +
+                (bankLag > 0
+                  ? ` · apurado ${formatDateBR(overtimeWindow.start)} a ${formatDateBR(overtimeWindow.end)}`
+                  : ""),
               amount,
             });
             taxable += amount;
           }
           const bankBalance = bankBalanceFor(e.id, apurationEndISO);
-          if (overtimeBankMin > 0 || bankBalance !== 0) {
+          const targetBalance = balanceForTarget(
+            bankEntries.filter((b) => b.employee_id === e.id),
+            { year, month }, settings.apuration_cut_day, bankLag,
+          );
+          if (overtimeBankMin > 0 || bankBalance !== 0 || targetBalance.credited > 0) {
             calcItems.push({
               kind: "info", code: "time_bank", name: "Banco de horas",
               reference:
-                `período +${formatBankMinutes(overtimeBankMin)} · saldo acumulado ` +
-                `${formatBankMinutes(bankBalance)} (compensar ou pagar na rescisão)`,
+                `apurado para esta folha (${competenceLabel({ year, month })}): ` +
+                `${formatBankMinutes(targetBalance.credited)}` +
+                (targetBalance.remaining !== targetBalance.credited
+                  ? `, restante ${formatBankMinutes(targetBalance.remaining)} após compensações`
+                  : "") +
+                ` · saldo acumulado ${formatBankMinutes(bankBalance)}` +
+                (bankBalance < 0 ? " (devendo)" : " (a compensar ou pagar na rescisão)"),
               amount: 0,
             });
             const expiry = expiryStatus(
@@ -3580,7 +3615,7 @@ export default function HrPayrollRuns() {
                       <SelectTrigger className="w-52"><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="closed">Mês fechado (1º ao último dia)</SelectItem>
-                        {[15, 20, 25].map((day) => (
+                        {Array.from({ length: 28 }, (_, i) => i + 1).map((day) => (
                           <SelectItem key={day} value={String(day)}>Corte no dia {day}</SelectItem>
                         ))}
                       </SelectContent>

@@ -21,6 +21,7 @@ import {
 import { BusinessLayout } from "@/components/business/BusinessLayout";
 import { HrTabs } from "@/components/business/HrTabs";
 import { TimeBankPanel } from "@/components/business/TimeBankPanel";
+import { TimesheetPanel } from "@/components/business/TimesheetPanel";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -81,6 +82,7 @@ interface Employee {
   name: string;
   avatar_url: string | null;
   is_active: boolean | null;
+  registration_number: number | null;
 }
 interface Summary {
   employee_id: string;
@@ -255,7 +257,7 @@ export default function HrTimeClock() {
 
       const { data: fixed } = await supabase
         .from("employees")
-        .select("id,name,avatar_url,is_active")
+        .select("id,name,avatar_url,is_active,registration_number")
         .eq("company_id", companyData.id)
         .eq("employee_type", "fixo")
         .order("name");
@@ -752,6 +754,7 @@ export default function HrTimeClock() {
             <TabsTrigger value="mirror">Espelho e resumo</TabsTrigger>
             <TabsTrigger value="devices">Aparelhos e PINs</TabsTrigger>
             <TabsTrigger value="closing">Fechamento</TabsTrigger>
+            <TabsTrigger value="timesheet">Folha de ponto</TabsTrigger>
             <TabsTrigger value="time-bank">Banco de horas</TabsTrigger>
           </TabsList>
 
@@ -1295,6 +1298,10 @@ export default function HrTimeClock() {
                 )}
               </CardContent>
             </Card>
+          </TabsContent>
+
+          <TabsContent value="timesheet" className="space-y-6">
+            <TimesheetPanel companyId={company.id} companyName={company.name} employees={employees} />
           </TabsContent>
 
           <TabsContent value="time-bank" className="space-y-6">

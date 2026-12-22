@@ -15,6 +15,11 @@ export interface TimeBankEntry {
   reason: string | null;
   expires_at: string | null;
   created_at?: string;
+  /** Ciclo (2303): competência de apuração e folha-alvo do crédito. */
+  apuration_year?: number | null;
+  apuration_month?: number | null;
+  target_year?: number | null;
+  target_month?: number | null;
 }
 
 export const TIME_BANK_KIND_LABEL: Record<TimeBankEntry["kind"], string> = {

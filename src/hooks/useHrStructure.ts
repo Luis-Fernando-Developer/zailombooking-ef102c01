@@ -68,6 +68,8 @@ export interface HrPayrollSettings {
   /** Banco de horas: prazo de compensação em meses (2302). */
   time_bank_compensation_months: number;
   time_bank_allow_negative: boolean;
+  /** Defasagem do saldo do banco até a folha-alvo, em meses (2303). */
+  time_bank_lag_months: number;
 }
 export interface HrCompanyHoliday {
   id: string;
@@ -96,6 +98,7 @@ export const DEFAULT_PAYROLL_SETTINGS: HrPayrollSettings = {
   paternity_2029_20_days_enabled: false,
   time_bank_compensation_months: 6,
   time_bank_allow_negative: false,
+  time_bank_lag_months: 1,
 };
 export interface HrPayrollItemType {
   id: string;
@@ -313,6 +316,7 @@ export function useHrStructure(companyId: string | null): HrStructure {
           paternity_2029_20_days_enabled: Boolean(d.paternity_2029_20_days_enabled ?? false),
           time_bank_compensation_months: Number(d.time_bank_compensation_months ?? 6),
           time_bank_allow_negative: Boolean(d.time_bank_allow_negative ?? false),
+          time_bank_lag_months: Math.min(2, Math.max(0, Number(d.time_bank_lag_months ?? 1))),
         });
       }
       setItemTypes(
