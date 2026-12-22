@@ -76,8 +76,8 @@ export function FixedEmployeesList({ companyId }: FixedEmployeesListProps) {
 
   return (
     <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20">
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2">
+      <CardHeader className="px-4 sm:px-6">
+        <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0">
           <Users className="w-5 h-5 text-primary" />
           Colaboradores Fixos
         </CardTitle>
@@ -86,7 +86,7 @@ export function FixedEmployeesList({ companyId }: FixedEmployeesListProps) {
           através das <strong>Escalas</strong>.
         </CardDescription>
       </CardHeader>
-      <CardContent>
+      <CardContent className="px-4 sm:px-6">
         {loading ? (
           <div className="flex items-center justify-center py-10">
             <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
@@ -103,7 +103,7 @@ export function FixedEmployeesList({ companyId }: FixedEmployeesListProps) {
                 className="rounded-lg border border-primary/20 bg-background/40 p-4 hover:border-primary/40 transition-colors"
               >
                 <div className="flex items-center gap-3 mb-3">
-                  <Avatar className="h-10 w-10 border border-primary/30">
+                  <Avatar className="h-10 w-10 shrink-0 border border-primary/30">
                     <AvatarFallback className="bg-primary/10 text-primary">
                       {getInitials(emp.name)}
                     </AvatarFallback>
@@ -120,7 +120,7 @@ export function FixedEmployeesList({ companyId }: FixedEmployeesListProps) {
 
                 <div className="space-y-1.5 text-sm text-muted-foreground">
                   {emp.email && (
-                    <div className="flex items-center gap-2 truncate">
+                    <div className="flex min-w-0 items-center gap-2">
                       <Mail className="w-3.5 h-3.5 shrink-0" />
                       <span className="truncate">{emp.email}</span>
                     </div>
@@ -128,19 +128,19 @@ export function FixedEmployeesList({ companyId }: FixedEmployeesListProps) {
                   {emp.phone && (
                     <div className="flex items-center gap-2">
                       <Phone className="w-3.5 h-3.5 shrink-0" />
-                      <span>{emp.phone}</span>
+                      <span className="min-w-0 break-words">{emp.phone}</span>
                     </div>
                   )}
                   {emp.base_occupation?.name && (
                     <div className="flex items-center gap-2">
                       <Briefcase className="w-3.5 h-3.5 shrink-0" />
-                      <span>{emp.base_occupation.name}</span>
+                      <span className="min-w-0 break-words">{emp.base_occupation.name}</span>
                     </div>
                   )}
                   {emp.system_profile?.name && (
                     <div className="flex items-center gap-2">
                       <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                      <span>{emp.system_profile.name}</span>
+                      <span className="min-w-0 break-words">{emp.system_profile.name}</span>
                     </div>
                   )}
                 </div>

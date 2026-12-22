@@ -112,9 +112,23 @@
     @apply border-border;
   }
 
+  /* Mobile: nenhum elemento solto (card, aba, botão de rótulo longo)
+     pode empurrar a página inteira para o lado. "clip" em vez de
+     "hidden" para não quebrar position: sticky; rolagem horizontal
+     intencional (tabelas, abas) continua dentro do próprio contêiner. */
+  html,
+  body {
+    overflow-x: clip;
+  }
+
   body {
     @apply bg-background text-foreground;
   }
+}
+
+/* Popovers/selects do Radix nunca mais largos que a tela do celular. */
+[data-radix-popper-content-wrapper] {
+  max-width: calc(100vw - 1rem);
 }
 
 @layer components {

@@ -303,14 +303,14 @@ export function EmployeeTerminationSection({
       )}
 
       {!current && !showForm && (
-        <Button type="button" variant="outline" onClick={() => setShowForm(true)}>
+        <Button type="button" variant="outline" className="h-auto min-h-10 max-w-full whitespace-normal text-left" onClick={() => setShowForm(true)}>
           Programar ou registrar desligamento
         </Button>
       )}
 
       {!current && showForm && (
         <div className="space-y-3 rounded-md border p-3">
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-3 [&>*]:min-w-0 sm:grid-cols-2">
             <div className="space-y-1">
               <Label>Quando</Label>
               <Select value={draft.mode} onValueChange={(v) => setDraft((p) => ({ ...p, mode: v }))}>
@@ -393,7 +393,7 @@ export function EmployeeTerminationSection({
               )}
             </div>
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button type="button" disabled={busy !== null} onClick={register}>
               {busy === "register" ? "Registrando..." : draft.mode === "immediate" ? "Desligar agora" : "Programar desligamento"}
             </Button>

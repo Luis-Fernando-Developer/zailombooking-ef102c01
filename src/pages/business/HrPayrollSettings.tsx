@@ -120,7 +120,7 @@ function MoneyField({
     setSaving(false);
   };
   return (
-    <div className="space-y-1">
+    <div className="max-w-full space-y-1">
       <Label className="text-xs text-muted-foreground">{label}</Label>
       <Input
         type="number"
@@ -297,12 +297,12 @@ function AdditionalsEditor({
           key={additional.id}
           className="rounded-md border bg-background p-2 flex flex-wrap items-end gap-2"
         >
-          <div className="flex-1 min-w-[140px]">
+          <div className="min-w-0 flex-1 basis-[140px]">
             <p className="text-sm font-medium">{additional.name}</p>
             {!additional.active && <p className="text-xs text-muted-foreground">desativado</p>}
           </div>
           {canManage ? (
-            <div className="w-32">
+            <div className="w-28 max-w-full sm:w-32">
               <MoneyField
                 label="Valor (R$)"
                 value={additional.value}
@@ -314,7 +314,7 @@ function AdditionalsEditor({
           )}
           {canManage && (
             <>
-              <div className="flex items-center gap-2 pb-1">
+              <div className="flex items-center gap-2 pb-1 [&>button]:shrink-0">
                 <Switch
                   checked={additional.active}
                   disabled={busyId !== null}
@@ -339,7 +339,7 @@ function AdditionalsEditor({
       ))}
       {canManage && (
         <div className="flex flex-wrap gap-2 items-end">
-          <div className="space-y-1 flex-1 min-w-[160px]">
+          <div className="space-y-1 min-w-0 flex-1 basis-[160px]">
             <Label className="text-xs text-muted-foreground">Nome do novo adicional</Label>
             <Input
               value={newName}
@@ -348,7 +348,7 @@ function AdditionalsEditor({
               onKeyDown={(e) => e.key === "Enter" && void add()}
             />
           </div>
-          <div className="space-y-1 w-32">
+          <div className="w-28 max-w-full space-y-1 sm:w-32">
             <Label className="text-xs text-muted-foreground">Valor (R$)</Label>
             <Input
               type="number"
@@ -377,7 +377,7 @@ function AdditionalsEditor({
           if (!open && !deleting) setDeleteTarget(null);
         }}
       >
-        <AlertDialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-lg">
+        <AlertDialogContent className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-lg">
           <AlertDialogHeader>
             <AlertDialogTitle>Excluir o adicional "{deleteTarget?.name}"?</AlertDialogTitle>
             <AlertDialogDescription>
@@ -1121,7 +1121,7 @@ export default function HrPayrollSettings() {
 
 
   const inssYearAlert = inssMissingCurrentYear ? (
-    <div className="rounded-lg border border-amber-500/60 bg-amber-500/10 p-3 space-y-2">
+    <div className="rounded-lg border border-amber-500/60 bg-amber-500/10 p-2.5 sm:p-3 space-y-2">
       <p className="text-sm font-medium text-amber-700">
         A tabela do INSS de {inssCalendarYear} ainda não foi cadastrada.
       </p>
@@ -1199,7 +1199,7 @@ export default function HrPayrollSettings() {
       >
         <div className="p-6 flex items-center justify-center min-h-[60vh]">
           <Card className="max-w-md w-full">
-            <CardHeader>
+            <CardHeader className="px-4 sm:px-6">
               <CardTitle>Acesso Negado</CardTitle>
               <CardDescription>
                 Você não possui permissão para ver as configurações de RH.
@@ -1231,10 +1231,10 @@ export default function HrPayrollSettings() {
       userRole={isAdministrator ? "owner" : userRole}
       currentUser={currentUser}
     >
-      <div className="p-4 sm:p-6 sm:px-10 w-full space-y-6">
+      <div className="p-4 sm:p-6 lg:px-10 w-full space-y-6">
         <HrTabs companySlug={company.slug} companyId={company.id} currentUser={currentUser} isAdministrator={isAdministrator} />
         <div>
-          <h1 className="text-3xl font-bold text-gradient">Folha / Salários</h1>
+          <h1 className="text-2xl font-bold text-gradient sm:text-3xl">Folha / Salários</h1>
           <p className="text-muted-foreground mt-1">
             Configurações base da empresa para salários, horas extras, pagamento e
             deduções/benefícios.
@@ -1261,8 +1261,8 @@ export default function HrPayrollSettings() {
 
         {/* 1) Salários da cadeia */}
         <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
+          <CardHeader className="px-4 sm:px-6">
+            <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0">
               <Banknote className="w-5 h-5" />
               Salários da cadeia
             </CardTitle>
@@ -1274,7 +1274,7 @@ export default function HrPayrollSettings() {
               função criada aqui aparece lá, e vice-versa.
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-6">
+          <CardContent className="px-4 sm:px-6 space-y-6">
             {hr.sectors.length === 0 && (
               <p className="text-sm text-muted-foreground">
                 Nenhum setor cadastrado. Crie o primeiro em Estrutura organizacional.
@@ -1287,7 +1287,7 @@ export default function HrPayrollSettings() {
                   <p className="text-sm text-muted-foreground">Sem categorias neste setor.</p>
                 )}
                 {groupsBySector(sector.id).map((group: HrGroup) => (
-                  <div key={group.id} className="rounded-lg border p-3 space-y-3">
+                  <div key={group.id} className="rounded-lg border p-2.5 sm:p-3 space-y-3">
                     <div className="flex flex-col sm:flex-row sm:items-end gap-3">
                       <div className="flex-1">
                         <p className="font-medium">Categoria: {group.name}</p>
@@ -1313,7 +1313,7 @@ export default function HrPayrollSettings() {
                       onChanged={hr.reload}
                     />
                     {positionsOfGroup(group.id).map((position: HrPosition) => (
-                      <div key={position.id} className="rounded-md bg-muted/30 p-3 space-y-3">
+                      <div key={position.id} className="rounded-md bg-muted/30 p-2.5 sm:p-3 space-y-3">
                         <p className="text-sm font-medium">Cargo: {position.name}</p>
                         <AdditionalsEditor
                           companyId={company.id}
@@ -1324,9 +1324,9 @@ export default function HrPayrollSettings() {
                           onChanged={hr.reload}
                         />
                         {functionsOfPosition(position.id).map((fn: HrFunction) => (
-                          <div key={fn.id} className="rounded-md border bg-background p-3 space-y-3">
+                          <div key={fn.id} className="rounded-md border bg-background p-2.5 sm:p-3 space-y-3">
                             <div className="flex items-center justify-between gap-2">
-                              <p className="text-sm">
+                              <p className="min-w-0 break-words text-sm">
                                 Função: <span className="font-medium">{fn.name}</span>
                               </p>
                               {canManage && (
@@ -1353,7 +1353,7 @@ export default function HrPayrollSettings() {
                           </div>
                         ))}
                         {canManage && (
-                          <div className="flex gap-2">
+                          <div className="flex gap-2 [&>button]:shrink-0">
                             <Input
                               value={newFunctionName[position.id] || ""}
                               onChange={(e) =>
@@ -1362,6 +1362,7 @@ export default function HrPayrollSettings() {
                                   [position.id]: e.target.value,
                                 }))
                               }
+                              className="min-w-0 flex-1"
                               placeholder="Nova função (ex.: Cozinheiro de massas)"
                               onKeyDown={(e) => e.key === "Enter" && void addFunction(position.id)}
                             />
@@ -1389,8 +1390,8 @@ export default function HrPayrollSettings() {
 
         {/* 2) Horas extras */}
         <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
+          <CardHeader className="px-4 sm:px-6">
+            <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0">
               <Clock3 className="w-5 h-5" />
               Horas extras por setor
             </CardTitle>
@@ -1399,7 +1400,7 @@ export default function HrPayrollSettings() {
               banco de horas. O valor da hora extra é bruto ÷ jornada mensal × (1 + adicional).
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-4">
+          <CardContent className="px-4 sm:px-6 space-y-4">
             {hr.sectors.length === 0 && (
               <p className="text-sm text-muted-foreground">Nenhum setor cadastrado.</p>
             )}
@@ -1413,7 +1414,7 @@ export default function HrPayrollSettings() {
               return (
                 <div
                   key={sector.id}
-                  className="rounded-lg border p-3 flex flex-col sm:flex-row sm:items-center gap-3"
+                  className="rounded-lg border p-2.5 sm:p-3 flex flex-col sm:flex-row sm:items-center gap-3"
                 >
                   <div className="flex-1">
                     <p className="font-medium">{sector.name}</p>
@@ -1423,8 +1424,8 @@ export default function HrPayrollSettings() {
                         : "Hora extra não permitida neste setor"}
                     </p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <div className="flex items-center gap-2">
+                  <div className="flex max-w-full flex-wrap items-center gap-3">
+                    <div className="flex items-center gap-2 [&>button]:shrink-0">
                       <Switch
                         checked={rule.allows_overtime}
                         disabled={!canManage || busySectorId !== null}
@@ -1441,7 +1442,7 @@ export default function HrPayrollSettings() {
                         void saveOvertimeRule(sector.id, { pay_mode: v as "money" | "bank" })
                       }
                     >
-                      <SelectTrigger className="w-[170px]">
+                      <SelectTrigger className="w-[170px] max-w-full">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -1478,8 +1479,8 @@ export default function HrPayrollSettings() {
 
         {/* 3) Dias de pagamento */}
         <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
+          <CardHeader className="px-4 sm:px-6">
+            <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0">
               <CalendarClock className="w-5 h-5" />
               Dias de pagamento
             </CardTitle>
@@ -1487,7 +1488,7 @@ export default function HrPayrollSettings() {
               Pagamento único no mês ou com adiantamento no meio do mês.
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-4">
+          <CardContent className="px-4 sm:px-6 space-y-4">
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-2">
                 <Label>Forma de pagamento</Label>
@@ -1576,8 +1577,8 @@ export default function HrPayrollSettings() {
 
         {/* 4) Deduções e benefícios */}
         <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
+          <CardHeader className="px-4 sm:px-6">
+            <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0">
               <Briefcase className="w-5 h-5" />
               Deduções e benefícios
             </CardTitle>
@@ -1588,7 +1589,7 @@ export default function HrPayrollSettings() {
               atualizadas quando o governo publicar tabela nova.
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-4">
+          <CardContent className="px-4 sm:px-6 space-y-4">
             {inssYearAlert}
             <div className="flex flex-wrap gap-2">
               {ITEM_PRESETS.map((preset) => (
@@ -1613,19 +1614,19 @@ export default function HrPayrollSettings() {
               {hr.itemTypes.map((item) => (
                 <div
                   key={item.id}
-                  className="rounded-lg border p-3 flex flex-wrap items-center gap-3"
+                  className="rounded-lg border p-2.5 sm:p-3 flex flex-wrap items-center gap-3"
                 >
                   <Badge variant={item.kind === "deduction" ? "destructive" : "secondary"}>
                     {item.kind === "deduction" ? "Desconto" : "Benefício"}
                   </Badge>
-                  <span className="font-medium flex-1 min-w-[120px]">{item.name}</span>
+                  <span className="font-medium min-w-0 flex-1 basis-[120px]">{item.name}</span>
                   {item.calc === "inss" ? (
                     <span className="text-sm text-muted-foreground">
                       Tabela progressiva do governo · sobre o bruto
                       {inssCurrentYear ? ` · tabela de ${inssCurrentYear}` : ""}
                     </span>
                   ) : canManage ? (
-                    <div className="flex items-center gap-2">
+                    <div className="flex max-w-full flex-wrap items-center gap-2">
                       <Label className="text-sm text-muted-foreground">
                         {item.calc === "percent"
                           ? `% sobre ${item.applies_to === "base" ? "a base" : "o bruto"}`
@@ -1635,7 +1636,7 @@ export default function HrPayrollSettings() {
                         type="number"
                         min="0"
                         step="0.01"
-                        className="w-28"
+                        className="w-28 max-w-full"
                         value={itemValueDrafts[item.id] ?? String(item.value)}
                         onChange={(e) =>
                           setItemValueDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))
@@ -1662,7 +1663,7 @@ export default function HrPayrollSettings() {
                         : `${formatBRL(item.value)} fixo`}
                     </span>
                   )}
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 [&>button]:shrink-0">
                     <Switch
                       checked={item.active}
                       disabled={!canManage || togglingItemId !== null}
@@ -1686,7 +1687,7 @@ export default function HrPayrollSettings() {
               ))}
             </div>
             {canManage && (
-              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6 items-end rounded-lg border p-3">
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6 items-end rounded-lg border p-2.5 sm:p-3">
                 <div className="space-y-1 lg:col-span-2">
                   <Label>Nome</Label>
                   <Input
@@ -1695,7 +1696,7 @@ export default function HrPayrollSettings() {
                     placeholder="Ex.: Auxílio creche"
                   />
                 </div>
-                <div className="space-y-1">
+                <div className="max-w-full space-y-1">
                   <Label>Tipo</Label>
                   <Select
                     value={newItem.kind}
@@ -1712,7 +1713,7 @@ export default function HrPayrollSettings() {
                     </SelectContent>
                   </Select>
                 </div>
-                <div className="space-y-1">
+                <div className="max-w-full space-y-1">
                   <Label>Cálculo</Label>
                   <Select
                     value={newItem.calc}
@@ -1733,7 +1734,7 @@ export default function HrPayrollSettings() {
                     </SelectContent>
                   </Select>
                 </div>
-                <div className="space-y-1">
+                <div className="max-w-full space-y-1">
                   <Label>Valor</Label>
                   <Input
                     type="number"
@@ -1756,9 +1757,9 @@ export default function HrPayrollSettings() {
             )}
 
             {/* Tabela progressiva do INSS: faixas no banco, por ano */}
-            <div id="inss-brackets-editor" className="rounded-lg border p-3 space-y-3 scroll-mt-24">
+            <div id="inss-brackets-editor" className="rounded-lg border p-2.5 sm:p-3 space-y-3 scroll-mt-24">
               <div className="flex flex-wrap items-center gap-2">
-                <p className="font-medium flex-1 min-w-[160px]">Tabela do INSS (progressiva)</p>
+                <p className="font-medium min-w-0 flex-1 basis-[160px]">Tabela do INSS (progressiva)</p>
                 {inssCurrentYear && (
                   <Badge variant="secondary">vigente: {inssCurrentYear}</Badge>
                 )}
@@ -1786,6 +1787,7 @@ export default function HrPayrollSettings() {
                     <Button
                       size="sm"
                       variant="outline"
+                      className="h-auto min-h-9 max-w-full whitespace-normal text-left"
                       disabled={seedingInss}
                       onClick={() => void seedInss2026()}
                     >
@@ -1796,7 +1798,7 @@ export default function HrPayrollSettings() {
               ) : (
                 <>
                   <div className="flex flex-wrap items-end gap-2">
-                    <div className="space-y-1">
+                    <div className="max-w-full space-y-1">
                       <Label>Ano da tabela</Label>
                       <Select
                         value={inssEditingYear ? String(inssEditingYear) : undefined}
@@ -1805,7 +1807,7 @@ export default function HrPayrollSettings() {
                           setInssDraft(null);
                         }}
                       >
-                        <SelectTrigger className="w-32">
+                        <SelectTrigger className="w-32 max-w-full">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -1826,14 +1828,14 @@ export default function HrPayrollSettings() {
                       </Select>
                     </div>
                     {canManage && (
-                      <div className="flex items-end gap-2">
-                        <div className="space-y-1">
+                      <div className="flex flex-wrap items-end gap-2">
+                        <div className="max-w-full space-y-1">
                           <Label>Novo ano</Label>
                           <Input
                             type="number"
                             min="2000"
                             max="2100"
-                            className="w-28"
+                            className="w-28 max-w-full"
                             value={newInssYear}
                             onChange={(e) => setNewInssYear(e.target.value)}
                             placeholder="2027"
@@ -1855,9 +1857,9 @@ export default function HrPayrollSettings() {
                     {inssRows.map((row, index) => (
                       <div
                         key={index}
-                        className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-end"
+                        className="grid grid-cols-2 items-end gap-2 [&>*]:min-w-0 sm:grid-cols-4"
                       >
-                        <div className="space-y-1">
+                        <div className="max-w-full space-y-1">
                           <Label>Faixa {index + 1} · de (R$)</Label>
                           <Input
                             type="number"
@@ -1874,7 +1876,7 @@ export default function HrPayrollSettings() {
                             }
                           />
                         </div>
-                        <div className="space-y-1">
+                        <div className="max-w-full space-y-1">
                           <Label>até (R$)</Label>
                           <Input
                             type="number"
@@ -1891,7 +1893,7 @@ export default function HrPayrollSettings() {
                             }
                           />
                         </div>
-                        <div className="space-y-1">
+                        <div className="max-w-full space-y-1">
                           <Label>Alíquota (%)</Label>
                           <Input
                             type="number"
@@ -1972,8 +1974,8 @@ export default function HrPayrollSettings() {
 
         {/* 5) Funcionários e salários */}
         <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
+          <CardHeader className="px-4 sm:px-6">
+            <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0">
               <Users className="w-5 h-5" />
               Funcionários e salários
             </CardTitle>
@@ -1984,7 +1986,7 @@ export default function HrPayrollSettings() {
               salário.
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-3">
+          <CardContent className="px-4 sm:px-6 space-y-3">
             {inssYearAlert}
             {fixedRows.length === 0 && (
               <p className="text-sm text-muted-foreground">Nenhum colaborador fixo ativo.</p>
@@ -1995,7 +1997,7 @@ export default function HrPayrollSettings() {
               const chain = [group?.name, position?.name, fn?.name].filter(Boolean).join(" › ");
               const hasGross = breakdown.gross !== null && breakdown.gross > 0;
               return (
-                <div key={employee.id} className="rounded-lg border p-3 space-y-2">
+                <div key={employee.id} className="rounded-lg border p-2.5 sm:p-3 space-y-2">
                   <div className="flex flex-wrap items-center gap-3">
                     <Avatar className="w-11 h-11 shrink-0">
                       {employee.avatar_url && (
@@ -2003,7 +2005,7 @@ export default function HrPayrollSettings() {
                       )}
                       <AvatarFallback>{initials(employee.name)}</AvatarFallback>
                     </Avatar>
-                    <div className="flex-1 min-w-[160px]">
+                    <div className="min-w-0 flex-1 basis-[160px]">
                       <p className="font-medium">
                         {employee.name}
                         {registration && (
@@ -2013,11 +2015,11 @@ export default function HrPayrollSettings() {
                           </span>
                         )}
                       </p>
-                      <p className="text-xs text-muted-foreground">
+                      <p className="break-words text-xs text-muted-foreground">
                         {chain || "Sem categoria, cargo ou função vinculados"}
                       </p>
                     </div>
-                    <div className="text-right">
+                    <div className="min-w-0 max-w-full text-left sm:text-right">
                       {hasGross ? (
                         <>
                           <p className="font-bold">Bruto {formatBRL(breakdown.gross)}</p>
@@ -2052,7 +2054,7 @@ export default function HrPayrollSettings() {
                         </Badge>
                       )}
                     </div>
-                    <div className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center gap-1">
                       <Button
                         size="sm"
                         variant="ghost"
@@ -2083,8 +2085,8 @@ export default function HrPayrollSettings() {
                   {expanded && (
                     <div className="border-t pt-3 space-y-3 text-sm">
                       {breakdown.base !== null ? (
-                        <div className="space-y-1">
-                          <div className="flex justify-between gap-2">
+                        <div className="max-w-full space-y-1">
+                          <div className="flex justify-between gap-2 [&>span:first-child]:min-w-0 [&>span:first-child]:break-words [&>span:last-child]:shrink-0 [&>span:last-child]:whitespace-nowrap">
                             <span>
                               {breakdown.baseSource === "override"
                                 ? "Base própria do funcionário (substitui a base da categoria)"
@@ -2093,7 +2095,7 @@ export default function HrPayrollSettings() {
                             <span className="font-medium">{formatBRL(breakdown.base)}</span>
                           </div>
                           {breakdown.additionals.map((additional) => (
-                            <div key={additional.id} className="flex justify-between gap-2">
+                            <div key={additional.id} className="flex justify-between gap-2 [&>span:first-child]:min-w-0 [&>span:first-child]:break-words [&>span:last-child]:shrink-0 [&>span:last-child]:whitespace-nowrap">
                               <span className="text-muted-foreground">
                                 + {additional.name}{" "}
                                 <span className="text-xs">
@@ -2107,19 +2109,19 @@ export default function HrPayrollSettings() {
                             <p className="text-muted-foreground">Sem adicionais.</p>
                           )}
                           {commission.total > 0 && (
-                            <div className="flex justify-between gap-2">
+                            <div className="flex justify-between gap-2 [&>span:first-child]:min-w-0 [&>span:first-child]:break-words [&>span:last-child]:shrink-0 [&>span:last-child]:whitespace-nowrap">
                               <span className="text-muted-foreground">
                                 + Comissão por serviços do mês ({commission.reference}; entra na folha mensal, não na reserva)
                               </span>
                               <span>{formatBRL(commission.total)}</span>
                             </div>
                           )}
-                          <div className="flex justify-between gap-2 border-t pt-1 font-medium">
+                          <div className="flex justify-between gap-2 border-t pt-1 font-medium [&>span:first-child]:min-w-0 [&>span:first-child]:break-words [&>span:last-child]:shrink-0 [&>span:last-child]:whitespace-nowrap">
                             <span>Salário bruto (entra na reserva)</span>
                             <span>{formatBRL(breakdown.gross)}</span>
                           </div>
                           {itemLines.map(({ item, amount, inss }) => (
-                            <div key={item.id} className="flex justify-between gap-2">
+                            <div key={item.id} className="flex justify-between gap-2 [&>span:first-child]:min-w-0 [&>span:first-child]:break-words [&>span:last-child]:shrink-0 [&>span:last-child]:whitespace-nowrap">
                               <span className="text-muted-foreground">
                                 {item.kind === "benefit" ? "+" : "−"} {item.name}
                                 {item.calc === "percent" &&
@@ -2132,7 +2134,7 @@ export default function HrPayrollSettings() {
                               <span>{amount === null ? "—" : formatBRL(amount)}</span>
                             </div>
                           ))}
-                          <div className="flex justify-between gap-2 border-t pt-1 font-medium">
+                          <div className="flex justify-between gap-2 border-t pt-1 font-medium [&>span:first-child]:min-w-0 [&>span:first-child]:break-words [&>span:last-child]:shrink-0 [&>span:last-child]:whitespace-nowrap">
                             <span>
                               Líquido estimado{" "}
                               <Badge variant="outline" className="ml-1">
@@ -2184,7 +2186,7 @@ export default function HrPayrollSettings() {
                   return (
                     <div
                       key={employee.id}
-                      className="rounded-lg border p-3 flex flex-wrap items-center gap-3"
+                      className="rounded-lg border p-2.5 sm:p-3 flex flex-wrap items-center gap-3"
                     >
                       <Avatar className="w-10 h-10 shrink-0">
                         {employee.avatar_url && (
@@ -2192,7 +2194,7 @@ export default function HrPayrollSettings() {
                         )}
                         <AvatarFallback>{initials(employee.name)}</AvatarFallback>
                       </Avatar>
-                      <div className="flex-1 min-w-[160px]">
+                      <div className="min-w-0 flex-1 basis-[160px]">
                         <p className="font-medium">
                           {employee.name}
                           {registration && (
@@ -2220,8 +2222,8 @@ export default function HrPayrollSettings() {
 
         {/* 6) Reservas de salário na carteira */}
         <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
+          <CardHeader className="px-4 sm:px-6">
+            <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0">
               <Wallet className="w-5 h-5" />
               Reservas de salário na carteira
             </CardTitle>
@@ -2231,7 +2233,7 @@ export default function HrPayrollSettings() {
               salários ou o quadro de fixos.
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-3">
+          <CardContent className="px-4 sm:px-6 space-y-3">
             <p className="text-sm">
               Total mensal dos fixos ativos com salário configurado:{" "}
               <span className="font-bold">{formatBRL(monthlyTotal.total)}</span>{" "}
@@ -2256,7 +2258,7 @@ export default function HrPayrollSettings() {
               </p>
             )}
             {canManage && (
-              <Button onClick={() => void syncReserves()} disabled={syncing}>
+              <Button className="h-auto min-h-10 max-w-full whitespace-normal text-left" onClick={() => void syncReserves()} disabled={syncing}>
                 {syncing ? "Sincronizando..." : "Sincronizar reservas na carteira"}
               </Button>
             )}
@@ -2270,7 +2272,7 @@ export default function HrPayrollSettings() {
           if (!open && !deletingFunction) setDeleteFunctionTarget(null);
         }}
       >
-        <AlertDialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-lg">
+        <AlertDialogContent className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-lg">
           <AlertDialogHeader>
             <AlertDialogTitle>
               {deleteFunctionTarget?.blockedReason
@@ -2312,7 +2314,7 @@ export default function HrPayrollSettings() {
           if (!open && !deletingItem) setDeleteItemTarget(null);
         }}
       >
-        <AlertDialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-lg">
+        <AlertDialogContent className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-lg">
           <AlertDialogHeader>
             <AlertDialogTitle>Excluir "{deleteItemTarget?.name}"?</AlertDialogTitle>
             <AlertDialogDescription>
@@ -2342,7 +2344,7 @@ export default function HrPayrollSettings() {
           if (!open && !savingInss) setConfirmInssSave(false);
         }}
       >
-        <AlertDialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-lg">
+        <AlertDialogContent className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-lg">
           <AlertDialogHeader>
             <AlertDialogTitle>Salvar a tabela do INSS de {inssEditingYear}?</AlertDialogTitle>
             <AlertDialogDescription>

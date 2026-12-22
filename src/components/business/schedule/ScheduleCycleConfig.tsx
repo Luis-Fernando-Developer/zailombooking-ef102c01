@@ -34,18 +34,18 @@ export function ScheduleCycleConfig({ tenantId }: Props) {
 
   return (
     <Card>
-      <CardHeader>
+      <CardHeader className="px-4 sm:px-6">
         <CardTitle className="text-base">Ciclo da Escala</CardTitle>
         <CardDescription>Dias do mês em que cada ciclo começa e termina.</CardDescription>
       </CardHeader>
-      <CardContent className="flex flex-wrap gap-4 items-end">
-        <div className="space-y-1">
+      <CardContent className="px-4 sm:px-6 flex flex-wrap gap-4 items-end">
+        <div className="max-w-full space-y-1">
           <Label>Dia de início</Label>
-          <Input type="number" min={1} max={31} value={startDay} onChange={(e) => setStartDay(+e.target.value)} className="w-24" />
+          <Input type="number" min={1} max={31} value={startDay} onChange={(e) => setStartDay(+e.target.value)} className="w-24 max-w-full" />
         </div>
-        <div className="space-y-1">
+        <div className="max-w-full space-y-1">
           <Label>Dia de fim</Label>
-          <Input type="number" min={1} max={31} value={endDay} onChange={(e) => setEndDay(+e.target.value)} className="w-24" />
+          <Input type="number" min={1} max={31} value={endDay} onChange={(e) => setEndDay(+e.target.value)} className="w-24 max-w-full" />
         </div>
         <Button onClick={handleSave} disabled={busy}>
           <Save className="w-4 h-4 mr-1" /> Salvar

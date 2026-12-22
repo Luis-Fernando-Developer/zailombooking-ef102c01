@@ -2538,7 +2538,7 @@ export default function HrPayrollRuns() {
 
   return (
     <BusinessLayout companySlug={company.slug} companyName={company.name} companyId={company.id} userRole={userRole} currentUser={currentUser}>
-      <div className="mx-auto w-full max-w-6xl space-y-4 p-4">
+      <div className="mx-auto w-full max-w-6xl space-y-4 p-4 sm:p-6">
         <HrTabs companySlug={company.slug} companyId={company.id} currentUser={currentUser} isAdministrator={isAdministrator} />
         <div>
           <h1 className="text-xl font-semibold">Folha de pagamento e holerites</h1>
@@ -2549,7 +2549,7 @@ export default function HrPayrollRuns() {
 
         {!hr.payslipsReady && (
           <Card className="border-amber-500/50">
-            <CardContent className="flex gap-2 pt-6 text-sm">
+            <CardContent className="px-4 sm:px-6 flex gap-2 pt-6 text-sm">
               <AlertTriangle className="h-5 w-5 shrink-0 text-amber-500" />
               A migration 2278 (holerites) ainda não foi aplicada no banco. A tela só funciona depois dela e do redeploy.
             </CardContent>
@@ -2557,7 +2557,7 @@ export default function HrPayrollRuns() {
         )}
         {irrfMissingCurrentYear && (
           <Card className="border-amber-500/50">
-            <CardContent className="flex flex-wrap items-center gap-2 pt-6 text-sm">
+            <CardContent className="px-4 sm:px-6 flex flex-wrap items-center gap-2 pt-6 text-sm">
               <AlertTriangle className="h-5 w-5 shrink-0 text-amber-500" />
               <span>
                 A tabela do Imposto de Renda de {currentYear} ainda não foi cadastrada. O governo atualiza
@@ -2573,7 +2573,7 @@ export default function HrPayrollRuns() {
 
         {vacationAlertsPending.length > 0 && (
           <Card className="border-amber-500/50">
-            <CardContent className="flex flex-wrap items-center gap-2 pt-6 text-sm">
+            <CardContent className="px-4 sm:px-6 flex flex-wrap items-center gap-2 pt-6 text-sm">
               <Palmtree className="h-5 w-5 shrink-0 text-amber-500" />
               <span>
                 {vacationAlertsPending.length} colaborador(es) com férias próximas
@@ -2588,7 +2588,7 @@ export default function HrPayrollRuns() {
         )}
 
         <Tabs value={activeTab} onValueChange={setActiveTab}>
-          <TabsList className="flex-wrap">
+          <TabsList className="flex h-auto max-w-full flex-wrap justify-start">
             <TabsTrigger value="runs">Folhas e holerites</TabsTrigger>
             <TabsTrigger value="vacations">Férias</TabsTrigger>
             <TabsTrigger value="paternity">Licença-paternidade</TabsTrigger>
@@ -2598,18 +2598,18 @@ export default function HrPayrollRuns() {
 
           <TabsContent value="runs" className="space-y-4">
             <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2"><Banknote className="h-5 w-5" /> Nova folha</CardTitle>
+              <CardHeader className="px-4 sm:px-6">
+                <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0"><Banknote className="h-5 w-5" /> Nova folha</CardTitle>
                 <CardDescription>
                   Competência é o mês trabalhado. Pagamento mensal até o {settings.pay_business_day}º dia útil
                   do mês seguinte (sábado conta, domingo e feriado não; antecipa se cair em sábado/domingo/feriado).
                 </CardDescription>
               </CardHeader>
-              <CardContent className="flex flex-wrap items-end gap-3">
-                <div className="space-y-1">
+              <CardContent className="px-4 sm:px-6 flex flex-wrap items-end gap-3">
+                <div className="max-w-full space-y-1">
                   <Label>Mês</Label>
                   <Select value={competence.month} onValueChange={(v) => setCompetence((p) => ({ ...p, month: v }))}>
-                    <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
+                    <SelectTrigger className="w-40 max-w-full"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       {MONTHS.map((name, index) => (
                         <SelectItem key={name} value={String(index + 1)}>{name}</SelectItem>
@@ -2617,9 +2617,9 @@ export default function HrPayrollRuns() {
                     </SelectContent>
                   </Select>
                 </div>
-                <div className="space-y-1">
+                <div className="max-w-full space-y-1">
                   <Label>Ano</Label>
-                  <Input className="w-24" type="number" value={competence.year}
+                  <Input className="w-24 max-w-full" type="number" value={competence.year}
                     onChange={(e) => setCompetence((p) => ({ ...p, year: e.target.value }))} />
                 </div>
                 <Button disabled={!canManage || busy !== null} onClick={() => void createRun("monthly")}>
@@ -2638,17 +2638,17 @@ export default function HrPayrollRuns() {
               </CardContent>
             </Card>
 
-            <div className="grid gap-4 lg:grid-cols-[320px_1fr]">
+            <div className="grid gap-4 [&>*]:min-w-0 lg:grid-cols-[320px_1fr]">
               <Card>
-                <CardHeader><CardTitle>Folhas</CardTitle></CardHeader>
-                <CardContent className="space-y-2">
+                <CardHeader className="px-4 sm:px-6"><CardTitle>Folhas</CardTitle></CardHeader>
+                <CardContent className="px-4 sm:px-6 space-y-2">
                   {runs.length === 0 && <p className="text-sm text-muted-foreground">Nenhuma folha criada ainda.</p>}
                   {runs.map((run) => (
                     <button key={run.id} type="button" onClick={() => setSelectedRunId(run.id)}
                       className={`w-full rounded-lg border p-3 text-left ${run.id === selectedRunId ? "border-primary" : ""}`}>
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium">{PAYROLL_KIND_LABEL[run.kind]}</span>
-                        <Badge variant="secondary">{RUN_STATUS_LABEL[run.status] ?? run.status}</Badge>
+                        <span className="min-w-0 break-words font-medium">{PAYROLL_KIND_LABEL[run.kind]}</span>
+                        <Badge variant="secondary" className="shrink-0">{RUN_STATUS_LABEL[run.status] ?? run.status}</Badge>
                       </div>
                       <p className="text-sm text-muted-foreground">
                         {MONTHS[run.competence_month - 1]}/{run.competence_year}
@@ -2663,7 +2663,7 @@ export default function HrPayrollRuns() {
               </Card>
 
               <Card>
-                <CardHeader>
+                <CardHeader className="px-4 sm:px-6">
                   <CardTitle>
                     {selectedRun
                       ? `${PAYROLL_KIND_LABEL[selectedRun.kind]} — ${MONTHS[selectedRun.competence_month - 1]}/${selectedRun.competence_year}`
@@ -2678,7 +2678,7 @@ export default function HrPayrollRuns() {
                     </CardDescription>
                   )}
                 </CardHeader>
-                <CardContent className="space-y-4">
+                <CardContent className="px-4 sm:px-6 space-y-4">
                   {selectedRun && (
                     <>
                       {monthlyApurationStillOpen({ kind: selectedRun.kind, apurationEnd: selectedRun.apuration_end }) && (
@@ -2719,7 +2719,7 @@ export default function HrPayrollRuns() {
                       </div>
                       {(selectedRun.status === "published" || selectedRun.status === "paid") && (
                         <div className="flex flex-wrap items-end gap-2">
-                          <div className="min-w-56 flex-1 space-y-1">
+                          <div className="min-w-0 flex-1 basis-56 space-y-1">
                             <Label>Motivo da reabertura</Label>
                             <Input value={reopenReason} onChange={(e) => setReopenReason(e.target.value)}
                               placeholder="Ex.: hora extra lançada errada" />
@@ -2732,7 +2732,7 @@ export default function HrPayrollRuns() {
                         </div>
                       )}
 
-                      <div className="grid grid-cols-2 gap-3 text-sm md:grid-cols-4">
+                      <div className="grid grid-cols-2 gap-3 text-sm [&>*]:min-w-0 md:grid-cols-4">
                         <div className="rounded-lg border p-3">Funcionários<br /><strong>{totals.count}</strong></div>
                         <div className="rounded-lg border p-3">Total bruto<br /><strong>{formatBRL(totals.gross)}</strong></div>
                         <div className="rounded-lg border p-3">Total líquido<br /><strong>{formatBRL(totals.net)}</strong></div>
@@ -2772,13 +2772,13 @@ export default function HrPayrollRuns() {
                                     <summary className="cursor-pointer underline">Conta aberta</summary>
                                     <div className="mt-1 space-y-0.5">
                                       {items.filter((i) => i.payslip_id === slip.id).map((item) => (
-                                        <div key={item.id} className="flex justify-between gap-4">
+                                        <div key={item.id} className="flex justify-between gap-4 [&>span:first-child]:min-w-0 [&>span:first-child]:break-words [&>span:last-child]:shrink-0 [&>span:last-child]:whitespace-nowrap">
                                           <span>{item.kind === "deduction" ? "− " : item.kind === "info" ? "" : "+ "}{item.name}
                                             {item.reference ? ` (${item.reference})` : ""}</span>
                                           <span>{formatBRL(Number(item.amount))}</span>
                                         </div>
                                       ))}
-                                      <div className="flex justify-between gap-4 border-t pt-1">
+                                      <div className="flex justify-between gap-4 border-t pt-1 [&>span:first-child]:min-w-0 [&>span:first-child]:break-words [&>span:last-child]:shrink-0 [&>span:last-child]:whitespace-nowrap">
                                         <span>Bases INSS/FGTS {formatBRL(Number(slip.inss_base))} · IRRF {formatBRL(Number(slip.irrf_base))}</span>
                                         <span>FGTS {formatBRL(Number(slip.fgts_amount))}</span>
                                       </div>
@@ -2839,35 +2839,35 @@ export default function HrPayrollRuns() {
                           </div>
                         ))}
                         <div className="flex flex-wrap items-end gap-2">
-                          <div className="space-y-1">
+                          <div className="max-w-full space-y-1">
                             <Label>Funcionário</Label>
                             <Select value={varDraft.employee_id} onValueChange={(v) => setVarDraft((p) => ({ ...p, employee_id: v }))}>
-                              <SelectTrigger className="w-52"><SelectValue placeholder="Escolher" /></SelectTrigger>
+                              <SelectTrigger className="w-52 max-w-full"><SelectValue placeholder="Escolher" /></SelectTrigger>
                               <SelectContent>
                                 {employees.map((e) => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}
                               </SelectContent>
                             </Select>
                           </div>
-                          <div className="space-y-1">
+                          <div className="max-w-full space-y-1">
                             <Label>Tipo</Label>
                             <Select value={varDraft.kind} onValueChange={(v) => setVarDraft((p) => ({ ...p, kind: v }))}>
-                              <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
+                              <SelectTrigger className="w-36 max-w-full"><SelectValue /></SelectTrigger>
                               <SelectContent>
                                 <SelectItem value="earning">Provento</SelectItem>
                                 <SelectItem value="deduction">Desconto</SelectItem>
                               </SelectContent>
                             </Select>
                           </div>
-                          <div className="space-y-1">
+                          <div className="max-w-full space-y-1">
                             <Label>Nome</Label>
                             <Input value={varDraft.name} onChange={(e) => setVarDraft((p) => ({ ...p, name: e.target.value }))} placeholder="Ex.: Comissão" />
                           </div>
-                          <div className="space-y-1">
+                          <div className="max-w-full space-y-1">
                             <Label>Valor (R$)</Label>
-                            <Input type="number" min="0" step="0.01" className="w-32" value={varDraft.amount}
+                            <Input type="number" min="0" step="0.01" className="w-32 max-w-full" value={varDraft.amount}
                               onChange={(e) => setVarDraft((p) => ({ ...p, amount: e.target.value }))} />
                           </div>
-                          <label className="flex items-center gap-2 text-sm">
+                          <label className="flex max-w-full items-center gap-2 text-sm [&>button]:shrink-0">
                             <Switch checked={varDraft.taxable} onCheckedChange={(v) => setVarDraft((p) => ({ ...p, taxable: v }))} />
                             Entra no INSS/IRRF
                           </label>
@@ -2885,8 +2885,8 @@ export default function HrPayrollRuns() {
 
           <TabsContent value="vacations" className="space-y-4">
             <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
+              <CardHeader className="px-4 sm:px-6">
+                <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0">
                   <Palmtree className="h-5 w-5" /> Alerta de férias próximas
                 </CardTitle>
                 <CardDescription>
@@ -2897,7 +2897,7 @@ export default function HrPayrollRuns() {
                   depois do fim do concessivo, paga em dobro.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-2">
+              <CardContent className="px-4 sm:px-6 space-y-2">
                 {vacationAlerts.length === 0 && (
                   <p className="text-sm text-muted-foreground">
                     Ninguém na janela de alerta agora.
@@ -2995,8 +2995,8 @@ export default function HrPayrollRuns() {
               </CardContent>
             </Card>
             <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
+              <CardHeader className="px-4 sm:px-6">
+                <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0">
                   <Palmtree className="h-5 w-5" /> Registrar férias
                   <Popover open={vacInfoOpen} onOpenChange={setVacInfoOpen}>
                     <PopoverTrigger asChild>
@@ -3028,7 +3028,7 @@ export default function HrPayrollRuns() {
                   e só entra em vigor com a aprovação manual do RH.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-4">
+              <CardContent className="px-4 sm:px-6 space-y-4">
                 {(() => {
                   const sold = vacDraft.sold_days.trim() === "" ? 0 : Number(vacDraft.sold_days);
                   const planParts = vacDraft.type === "complete"
@@ -3081,18 +3081,18 @@ export default function HrPayrollRuns() {
                   return (
                     <>
                       <div className="flex flex-wrap items-end gap-2">
-                        <div className="space-y-1">
+                        <div className="max-w-full space-y-1">
                           <Label>Funcionário</Label>
                           <Select value={vacDraft.employee_id} onValueChange={(v) => setVacDraft((p) => ({ ...p, employee_id: v }))}>
-                            <SelectTrigger className="w-52"><SelectValue placeholder="Escolher" /></SelectTrigger>
+                            <SelectTrigger className="w-52 max-w-full"><SelectValue placeholder="Escolher" /></SelectTrigger>
                             <SelectContent>{employees.map((e) => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}</SelectContent>
                           </Select>
                         </div>
-                        <div className="space-y-1">
+                        <div className="max-w-full space-y-1">
                           <Label>Tipo de férias</Label>
                           <Select value={vacDraft.type}
                             onValueChange={(v) => setVacDraft((p) => ({ ...p, type: v as VacationType }))}>
-                            <SelectTrigger className="w-48"><SelectValue /></SelectTrigger>
+                            <SelectTrigger className="w-48 max-w-full"><SelectValue /></SelectTrigger>
                             <SelectContent>
                               <SelectItem value="complete">Férias completas</SelectItem>
                               <SelectItem value="fractional">Férias fracionadas</SelectItem>
@@ -3100,20 +3100,20 @@ export default function HrPayrollRuns() {
                           </Select>
                         </div>
                         {vacDraft.type === "complete" && (
-                          <div className="space-y-1">
+                          <div className="max-w-full space-y-1">
                             <Label>Início</Label>
                             <Input type="date" min={toISODate(new Date())} value={vacDraft.start_date}
                               onChange={(e) => setVacDraft((p) => ({ ...p, start_date: e.target.value }))} />
                           </div>
                         )}
-                        <div className="space-y-1">
+                        <div className="max-w-full space-y-1">
                           <Label>Dias vendidos (abono)</Label>
                           <Input type="number" min="0"
                             max={vacDraft.type === "fractional" ? summary.maxSellableDays : 10}
-                            className="w-28" value={vacDraft.sold_days}
+                            className="w-28 max-w-full" value={vacDraft.sold_days}
                             disabled={vacDraft.type === "fractional" && !summary.canSell && sold === 0}
                             onChange={(e) => setVacDraft((p) => ({ ...p, sold_days: e.target.value }))} />
-                          <p className="max-w-56 text-xs text-muted-foreground">
+                          <p className="max-w-full text-xs text-muted-foreground sm:max-w-56">
                             {vacDraft.type === "fractional"
                               ? summary.canSell
                                 ? `Pelo simulador, dá para vender até ${summary.maxSellableDays} dia(s) neste plano ` +
@@ -3126,7 +3126,7 @@ export default function HrPayrollRuns() {
                                 "O restante não é vendido sozinho."}
                           </p>
                         </div>
-                        <label className="flex items-center gap-2 text-sm">
+                        <label className="flex max-w-full items-center gap-2 text-sm [&>button]:shrink-0">
                           <Switch checked={vacDraft.advance_thirteenth}
                             onCheckedChange={(v) => setVacDraft((p) => ({ ...p, advance_thirteenth: v }))} />
                           Adiantamento de 50% do 13º
@@ -3150,7 +3150,7 @@ export default function HrPayrollRuns() {
                           )}
                           <div className="flex flex-wrap gap-3">
                             {vacDraft.parts.map((part, index) => (
-                              <div key={index} className="space-y-1 rounded-lg border p-3">
+                              <div key={index} className="w-full max-w-full space-y-1 rounded-lg border p-2.5 sm:w-auto sm:p-3">
                                 <div className="flex items-center justify-between gap-2">
                                   <Label>Parte {index + 1}</Label>
                                   {index === 2 && (
@@ -3162,8 +3162,8 @@ export default function HrPayrollRuns() {
                                     </Button>
                                   )}
                                 </div>
-                                <div className="flex items-end gap-2">
-                                  <div className="space-y-1">
+                                <div className="flex flex-wrap items-end gap-2">
+                                  <div className="min-w-0 flex-1 basis-[140px] space-y-1">
                                     <Label className="text-xs">Início</Label>
                                     <Input type="date" min={toISODate(new Date())} value={part.start_date}
                                       onChange={(e) => setVacDraft((p) => ({
@@ -3172,9 +3172,9 @@ export default function HrPayrollRuns() {
                                           i === index ? { ...pp, start_date: e.target.value } : pp),
                                       }))} />
                                   </div>
-                                  <div className="space-y-1">
+                                  <div className="max-w-full space-y-1">
                                     <Label className="text-xs">Dias de gozo</Label>
-                                    <Input type="number" min="0" max="30" className="w-24" value={part.days}
+                                    <Input type="number" min="0" max="30" className="w-24 max-w-full" value={part.days}
                                       onChange={(e) => setVacDraft((p) => ({
                                         ...p,
                                         parts: p.parts.map((pp, i) =>
@@ -3192,7 +3192,7 @@ export default function HrPayrollRuns() {
                               </div>
                             ))}
                             {vacDraft.parts.length < 3 && (
-                              <Button type="button" variant="outline" className="self-center"
+                              <Button type="button" variant="outline" className="self-center h-auto min-h-10 max-w-full whitespace-normal text-left"
                                 disabled={consumption.partDays.length + vacDraft.parts.length >= 3}
                                 title={consumption.partDays.length + vacDraft.parts.length >= 3
                                   ? "Este período já teria 3 partes contando as registradas"
@@ -3292,6 +3292,7 @@ export default function HrPayrollRuns() {
                         </Button>
                         <Button variant="outline" disabled={!canManage || busy !== null || planError !== null || startDateError !== null || startRuleError !== null}
                           title={startDateError ?? startRuleError ?? planError ?? undefined}
+                          className="h-auto min-h-10 max-w-full whitespace-normal text-left"
                           onClick={() => void createVacation("pre")}>
                           {busy === "vacation-pre" ? "Pré-programando..." : "Pré-programar (aguardar aprovação)"}
                         </Button>
@@ -3339,8 +3340,8 @@ export default function HrPayrollRuns() {
 
           <TabsContent value="paternity" className="space-y-4">
             <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
+              <CardHeader className="px-4 sm:px-6">
+                <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0">
                   <Baby className="h-5 w-5" /> Registrar licença-paternidade
                   <Popover open={patInfoOpen} onOpenChange={setPatInfoOpen}>
                     <PopoverTrigger asChild>
@@ -3367,9 +3368,9 @@ export default function HrPayrollRuns() {
                     " Empresa Cidadã está desligada na Configuração, então a prorrogação de 15 dias não aparece."}
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-4">
+              <CardContent className="px-4 sm:px-6 space-y-4">
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  <div className="space-y-1">
+                  <div className="max-w-full space-y-1">
                     <Label>Funcionário</Label>
                     <Select value={patDraft.employee_id}
                       onValueChange={(v) => setPatDraft((d) => ({ ...d, employee_id: v }))}>
@@ -3383,7 +3384,7 @@ export default function HrPayrollRuns() {
                       </SelectContent>
                     </Select>
                   </div>
-                  <div className="space-y-1">
+                  <div className="max-w-full space-y-1">
                     <Label>Fato gerador</Label>
                     <Select value={patDraft.event_type}
                       onValueChange={(v) => setPatDraft((d) => ({ ...d, event_type: v as PaternityEventType }))}>
@@ -3395,34 +3396,34 @@ export default function HrPayrollRuns() {
                       </SelectContent>
                     </Select>
                   </div>
-                  <div className="space-y-1">
+                  <div className="max-w-full space-y-1">
                     <Label>Data do fato (nascimento/adoção/guarda)</Label>
                     <Input type="date" value={patDraft.event_date}
                       onChange={(e) => setPatDraft((d) => ({ ...d, event_date: e.target.value }))} />
                   </div>
-                  <div className="space-y-1">
+                  <div className="max-w-full space-y-1">
                     <Label>Início da licença (vazio = data do fato)</Label>
                     <Input type="date" value={patDraft.start_date}
                       onChange={(e) => setPatDraft((d) => ({ ...d, start_date: e.target.value }))} />
                   </div>
-                  <div className="space-y-1">
+                  <div className="max-w-full space-y-1">
                     <Label>Dias de internação (mãe/recém-nascido)</Label>
                     <Input type="number" min="0" value={patDraft.hospitalization_days}
                       onChange={(e) => setPatDraft((d) => ({ ...d, hospitalization_days: e.target.value }))} />
                   </div>
-                  <div className="space-y-1">
+                  <div className="max-w-full space-y-1">
                     <Label>Dias de atestado (antecipação/prorrogação)</Label>
                     <Input type="number" min="0" value={patDraft.medical_extension_days}
                       onChange={(e) => setPatDraft((d) => ({ ...d, medical_extension_days: e.target.value }))} />
                   </div>
                   {patDraft.event_type === "maternity_equivalence" && (
                     <>
-                      <div className="space-y-1">
+                      <div className="max-w-full space-y-1">
                         <Label>Duração informada pelo RH (dias)</Label>
                         <Input type="number" min="0" value={patDraft.equivalence_days}
                           onChange={(e) => setPatDraft((d) => ({ ...d, equivalence_days: e.target.value }))} />
                       </div>
-                      <div className="space-y-1">
+                      <div className="max-w-full space-y-1">
                         <Label>Motivo eSocial</Label>
                         <Select value={patDraft.equivalence_reason}
                           onValueChange={(v) => setPatDraft((d) => ({ ...d, equivalence_reason: v }))}>
@@ -3437,13 +3438,13 @@ export default function HrPayrollRuns() {
                   )}
                 </div>
                 <div className="flex flex-wrap gap-4">
-                  <label className="flex items-center gap-2 text-sm">
+                  <label className="flex max-w-full items-center gap-2 text-sm [&>button]:shrink-0">
                     <Switch checked={patDraft.child_disability}
                       onCheckedChange={(v) => setPatDraft((d) => ({ ...d, child_disability: v }))} />
                     Criança/adolescente com deficiência (+1/3)
                   </label>
                   {settings.empresa_cidada && (
-                    <label className="flex items-center gap-2 text-sm">
+                    <label className="flex max-w-full items-center gap-2 text-sm [&>button]:shrink-0">
                       <Switch checked={patDraft.empresa_cidada}
                         onCheckedChange={(v) => setPatDraft((d) => ({ ...d, empresa_cidada: v }))} />
                       Prorrogação Empresa Cidadã (+15 dias)
@@ -3477,8 +3478,8 @@ export default function HrPayrollRuns() {
               </CardContent>
             </Card>
             <Card>
-              <CardHeader><CardTitle className="text-lg">Licenças registradas</CardTitle></CardHeader>
-              <CardContent className="space-y-2">
+              <CardHeader className="px-4 sm:px-6"><CardTitle className="text-lg">Licenças registradas</CardTitle></CardHeader>
+              <CardContent className="px-4 sm:px-6 space-y-2">
                 {paternityLeaves.length === 0 && (
                   <p className="text-sm text-muted-foreground">Nenhuma licença-paternidade registrada.</p>
                 )}
@@ -3516,8 +3517,8 @@ export default function HrPayrollRuns() {
 
           <TabsContent value="terminations" className="space-y-4">
             <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2"><UserMinus className="h-5 w-5" /> Registrar desligamento</CardTitle>
+              <CardHeader className="px-4 sm:px-6">
+                <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0"><UserMinus className="h-5 w-5" /> Registrar desligamento</CardTitle>
                 <CardDescription>
                   Calcula saldo de salário, aviso prévio, férias vencidas/proporcionais + 1/3 e 13º
                   proporcional, com INSS/IRRF e multa do FGTS informativa. Prazo legal: até 10 dias
@@ -3525,16 +3526,16 @@ export default function HrPayrollRuns() {
                   prazo). A escala e o ponto param de esperar batida depois do desligamento.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-4">
+              <CardContent className="px-4 sm:px-6 space-y-4">
                 <div className="flex flex-wrap items-end gap-2">
-                  <div className="space-y-1">
+                  <div className="max-w-full space-y-1">
                     <Label>Funcionário</Label>
                     <Select value={termDraft.employee_id} onValueChange={(v) => setTermDraft((p) => ({ ...p, employee_id: v }))}>
-                      <SelectTrigger className="w-52"><SelectValue placeholder="Escolher" /></SelectTrigger>
+                      <SelectTrigger className="w-52 max-w-full"><SelectValue placeholder="Escolher" /></SelectTrigger>
                       <SelectContent>{employees.map((e) => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}</SelectContent>
                     </Select>
                   </div>
-                  <div className="space-y-1">
+                  <div className="max-w-full space-y-1">
                     <div className="flex items-center gap-1">
                       <Label>Tipo</Label>
                       <Popover open={termInfoOpen} onOpenChange={setTermInfoOpen}>
@@ -3571,7 +3572,7 @@ export default function HrPayrollRuns() {
                         ? "none"
                         : p.notice_type === "none" ? "worked" : p.notice_type,
                     }))}>
-                      <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
+                      <SelectTrigger className="w-56 max-w-full"><SelectValue /></SelectTrigger>
                       <SelectContent>
                         {Object.entries(TERMINATION_LABEL).map(([value, label]) => (
                           <SelectItem key={value} value={value}>{label}</SelectItem>
@@ -3579,15 +3580,15 @@ export default function HrPayrollRuns() {
                       </SelectContent>
                     </Select>
                   </div>
-                  <div className="space-y-1">
+                  <div className="max-w-full space-y-1">
                     <Label>Último dia trabalhado</Label>
                     <Input type="date" value={termDraft.last_work_date}
                       onChange={(e) => setTermDraft((p) => ({ ...p, last_work_date: e.target.value }))} />
                   </div>
-                  <div className="space-y-1">
+                  <div className="max-w-full space-y-1">
                     <Label>Aviso prévio</Label>
                     <Select value={termDraft.notice_type} onValueChange={(v) => setTermDraft((p) => ({ ...p, notice_type: v }))}>
-                      <SelectTrigger className="w-44"><SelectValue /></SelectTrigger>
+                      <SelectTrigger className="w-44 max-w-full"><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="worked">Trabalhado</SelectItem>
                         <SelectItem value="indemnified">Indenizado</SelectItem>
@@ -3596,18 +3597,18 @@ export default function HrPayrollRuns() {
                       </SelectContent>
                     </Select>
                   </div>
-                  <div className="space-y-1">
+                  <div className="max-w-full space-y-1">
                     <Label>Dias de aviso (vazio = pela lei)</Label>
-                    <Input type="number" min="0" max="90" className="w-32" value={termDraft.notice_days}
+                    <Input type="number" min="0" max="90" className="w-32 max-w-full" value={termDraft.notice_days}
                       onChange={(e) => setTermDraft((p) => ({ ...p, notice_days: e.target.value }))} />
                   </div>
                   {termDraft.termination_type === "dismissal_without_cause" &&
                     termDraft.notice_type === "worked" && (
-                    <div className="space-y-1">
+                    <div className="max-w-full space-y-1">
                       <Label>Redução do aviso trabalhado</Label>
                       <Select value={termDraft.notice_reduction_choice}
                         onValueChange={(v) => setTermDraft((p) => ({ ...p, notice_reduction_choice: v }))}>
-                        <SelectTrigger className="w-64"><SelectValue /></SelectTrigger>
+                        <SelectTrigger className="w-64 max-w-full"><SelectValue /></SelectTrigger>
                         <SelectContent>
                           <SelectItem value="auto">Automática (2 horas por dia)</SelectItem>
                           <SelectItem value="two_hours">Manual: 2 horas por dia</SelectItem>
@@ -3617,31 +3618,31 @@ export default function HrPayrollRuns() {
                       </Select>
                     </div>
                   )}
-                  <div className="space-y-1">
+                  <div className="max-w-full space-y-1">
                     <Label>Saldo FGTS informado (R$)</Label>
-                    <Input type="number" min="0" step="0.01" className="w-40" value={termDraft.fgts_balance}
+                    <Input type="number" min="0" step="0.01" className="w-40 max-w-full" value={termDraft.fgts_balance}
                       onChange={(e) => setTermDraft((p) => ({ ...p, fgts_balance: e.target.value }))} />
                   </div>
-                  <div className="space-y-1">
+                  <div className="max-w-full space-y-1">
                     <Label>Pedidos de seguro-desemprego anteriores</Label>
-                    <Input type="number" min="0" max="50" className="w-32"
+                    <Input type="number" min="0" max="50" className="w-32 max-w-full"
                       value={termDraft.unemployment_previous_requests}
                       onChange={(e) => setTermDraft((p) => ({ ...p, unemployment_previous_requests: e.target.value }))} />
                   </div>
-                  <div className="space-y-1">
+                  <div className="max-w-full space-y-1">
                     <Label>Fechamento: liberar valores (dias após)</Label>
-                    <Input type="number" min="0" max="90" className="w-32"
+                    <Input type="number" min="0" max="90" className="w-32 max-w-full"
                       value={termDraft.settlement_release_days}
                       onChange={(e) => setTermDraft((p) => ({ ...p, settlement_release_days: e.target.value }))} />
                     {settlementExceedsLegalLimit(Number(termDraft.settlement_release_days) || 0) && (
-                      <p className="max-w-56 text-xs font-medium text-destructive">
+                      <p className="max-w-full text-xs font-medium text-destructive sm:max-w-56">
                         Atenção: passa do prazo legal de 10 dias corridos (CLT art. 477) e gera multa.
                       </p>
                     )}
                   </div>
-                  <div className="space-y-1">
+                  <div className="max-w-full space-y-1">
                     <Label>Motivo</Label>
-                    <Input className="w-52" value={termDraft.reason}
+                    <Input className="w-52 max-w-full" value={termDraft.reason}
                       onChange={(e) => setTermDraft((p) => ({ ...p, reason: e.target.value }))}
                       placeholder="Opcional" />
                   </div>
@@ -3764,40 +3765,40 @@ export default function HrPayrollRuns() {
 
           <TabsContent value="config" className="space-y-4">
             <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2"><CalendarDays className="h-5 w-5" /> Regras da empresa</CardTitle>
+              <CardHeader className="px-4 sm:px-6">
+                <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0"><CalendarDays className="h-5 w-5" /> Regras da empresa</CardTitle>
                 <CardDescription>
                   A empresa configura o fechamento; a lei trava o prazo máximo (5º dia útil), VT até 6%
                   da base, FGTS de 8% e as tabelas do INSS/IRRF.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-4">
+              <CardContent className="px-4 sm:px-6 space-y-4">
                 <div className="flex flex-wrap items-end gap-3">
-                  <div className="space-y-1">
+                  <div className="max-w-full space-y-1">
                     <Label>Data de pagamento</Label>
                     <Select value={settings.pay_rule}
                       onValueChange={(v) => void saveSettings({ pay_rule: v })}>
-                      <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
+                      <SelectTrigger className="w-56 max-w-full"><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="business_day">N-ésimo dia útil do mês seguinte</SelectItem>
                         <SelectItem value="fixed_day">Dia fixo do mês seguinte</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
-                  <div className="space-y-1">
+                  <div className="max-w-full space-y-1">
                     <Label>Dia útil (máx. legal: 5º)</Label>
-                    <Input type="number" min="1" max="5" className="w-28" defaultValue={settings.pay_business_day}
+                    <Input type="number" min="1" max="5" className="w-28 max-w-full" defaultValue={settings.pay_business_day}
                       onBlur={(e) => {
                         const value = Math.min(5, Math.max(1, Number(e.target.value) || 5));
                         if (value !== Number(e.target.value)) toast({ title: "Limite legal: até o 5º dia útil" });
                         void saveSettings({ pay_business_day: value });
                       }} />
                   </div>
-                  <div className="space-y-1">
+                  <div className="max-w-full space-y-1">
                     <Label>Apuração do ponto</Label>
                     <Select value={settings.apuration_cut_day ? String(settings.apuration_cut_day) : "closed"}
                       onValueChange={(v) => void saveSettings({ apuration_cut_day: v === "closed" ? null : Number(v) })}>
-                      <SelectTrigger className="w-52"><SelectValue /></SelectTrigger>
+                      <SelectTrigger className="w-52 max-w-full"><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="closed">Mês fechado (1º ao último dia)</SelectItem>
                         {Array.from({ length: 28 }, (_, i) => i + 1).map((day) => (
@@ -3806,28 +3807,28 @@ export default function HrPayrollRuns() {
                       </SelectContent>
                     </Select>
                   </div>
-                  <div className="space-y-1">
+                  <div className="max-w-full space-y-1">
                     <Label>Adiantamento sobre</Label>
                     <Select value={settings.advance_base}
                       onValueChange={(v) => void saveSettings({ advance_base: v })}>
-                      <SelectTrigger className="w-44"><SelectValue /></SelectTrigger>
+                      <SelectTrigger className="w-44 max-w-full"><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="base">Base da categoria</SelectItem>
                         <SelectItem value="gross">Bruto</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
-                  <label className="flex items-center gap-2 text-sm">
+                  <label className="flex max-w-full items-center gap-2 text-sm [&>button]:shrink-0">
                     <Switch checked={settings.meal_voucher_in_net}
                       onCheckedChange={(v) => void saveSettings({ meal_voucher_in_net: v })} />
                     Vale Alimentação soma no líquido (dinheiro)
                   </label>
-                  <label className="flex items-center gap-2 text-sm">
+                  <label className="flex max-w-full items-center gap-2 text-sm [&>button]:shrink-0">
                     <Switch checked={settings.empresa_cidada}
                       onCheckedChange={(v) => void saveSettings({ empresa_cidada: v })} />
                     Empresa aderiu ao Programa Empresa Cidadã (+15 dias de licença-paternidade)
                   </label>
-                  <label className="flex items-center gap-2 text-sm">
+                  <label className="flex max-w-full items-center gap-2 text-sm [&>button]:shrink-0">
                     <Switch checked={settings.paternity_2029_20_days_enabled}
                       onCheckedChange={(v) => void saveSettings({ paternity_2029_20_days_enabled: v })} />
                     Licença-paternidade de 20 dias em 2029 (só ligar com a meta fiscal confirmada)
@@ -3848,9 +3849,9 @@ export default function HrPayrollRuns() {
                     14 meses, 1 ano e 6 meses).
                   </p>
                   <div className="flex flex-wrap items-end gap-3">
-                    <div className="space-y-1">
+                    <div className="max-w-full space-y-1">
                       <Label>Liberar com (meses de admissão)</Label>
-                      <Input type="number" min="12" max="24" className="w-32"
+                      <Input type="number" min="12" max="24" className="w-32 max-w-full"
                         value={vacConfigDraft?.months ?? String(settings.vacation_release_months)}
                         onChange={(e) => setVacConfigDraft((d) => ({
                           months: e.target.value,
@@ -3858,9 +3859,9 @@ export default function HrPayrollRuns() {
                           alertMonths: d?.alertMonths ?? String(settings.vacation_alert_months),
                         }))} />
                     </div>
-                    <div className="space-y-1">
+                    <div className="max-w-full space-y-1">
                       <Label>Mais (dias)</Label>
-                      <Input type="number" min="0" max="31" className="w-24"
+                      <Input type="number" min="0" max="31" className="w-24 max-w-full"
                         value={vacConfigDraft?.days ?? String(settings.vacation_release_days)}
                         onChange={(e) => setVacConfigDraft((d) => ({
                           months: d?.months ?? String(settings.vacation_release_months),
@@ -3868,9 +3869,9 @@ export default function HrPayrollRuns() {
                           alertMonths: d?.alertMonths ?? String(settings.vacation_alert_months),
                         }))} />
                     </div>
-                    <div className="space-y-1">
+                    <div className="max-w-full space-y-1">
                       <Label>Alerta começa (meses antes)</Label>
-                      <Input type="number" min="0" max="12" className="w-32"
+                      <Input type="number" min="0" max="12" className="w-32 max-w-full"
                         value={vacConfigDraft?.alertMonths ?? String(settings.vacation_alert_months)}
                         onChange={(e) => setVacConfigDraft((d) => ({
                           months: d?.months ?? String(settings.vacation_release_months),
@@ -3895,8 +3896,8 @@ export default function HrPayrollRuns() {
                 <div className="space-y-2">
                   <p className="font-medium">Feriados municipais</p>
                   {hr.companyHolidays.map((h) => (
-                    <div key={h.id} className="flex items-center justify-between gap-2 text-sm">
-                      <span>{formatDateBR(h.holiday_date)} · {h.name}</span>
+                    <div key={h.id} className="flex items-center justify-between gap-2 text-sm [&>button]:shrink-0">
+                      <span className="min-w-0 break-words">{formatDateBR(h.holiday_date)} · {h.name}</span>
                       <Button size="icon" variant="ghost" disabled={busy !== null}
                         onClick={() => void deleteHoliday(h.id)} aria-label="Excluir feriado">
                         <Trash2 className="h-4 w-4 text-destructive" />
@@ -3904,12 +3905,12 @@ export default function HrPayrollRuns() {
                     </div>
                   ))}
                   <div className="flex flex-wrap items-end gap-2">
-                    <div className="space-y-1">
+                    <div className="max-w-full space-y-1">
                       <Label>Data</Label>
                       <Input type="date" value={holidayDraft.holiday_date}
                         onChange={(e) => setHolidayDraft((p) => ({ ...p, holiday_date: e.target.value }))} />
                     </div>
-                    <div className="space-y-1">
+                    <div className="max-w-full space-y-1">
                       <Label>Nome</Label>
                       <Input value={holidayDraft.name} placeholder="Ex.: Aniversário da cidade"
                         onChange={(e) => setHolidayDraft((p) => ({ ...p, name: e.target.value }))} />
@@ -3926,7 +3927,7 @@ export default function HrPayrollRuns() {
             </Card>
 
             <Card>
-              <CardHeader>
+              <CardHeader className="px-4 sm:px-6">
                 <CardTitle>Tabela do Imposto de Renda (IRRF)</CardTitle>
                 <CardDescription>
                   Tabela única do governo, vale para todas as empresas. Inclui dedução por dependente,
@@ -3934,11 +3935,11 @@ export default function HrPayrollRuns() {
                   Anos cadastrados: {irrfYears.join(", ") || "nenhum"}.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-3">
+              <CardContent className="px-4 sm:px-6 space-y-3">
                 <div className="flex flex-wrap items-end gap-2">
-                  <div className="space-y-1">
+                  <div className="max-w-full space-y-1">
                     <Label>Ano</Label>
-                    <Input type="number" className="w-28" value={irrfYear ?? ""}
+                    <Input type="number" className="w-28 max-w-full" value={irrfYear ?? ""}
                       onChange={(e) => setIrrfYear(e.target.value)} placeholder={String(currentYear)} />
                   </div>
                   <Button variant="outline" disabled={busy !== null}
@@ -3961,17 +3962,17 @@ export default function HrPayrollRuns() {
                   <div className="space-y-2">
                     {irrfDraft.map((row, index) => (
                       <div key={index} className="flex flex-wrap items-end gap-2">
-                        <div className="space-y-1"><Label>De</Label>
-                          <Input type="number" step="0.01" className="w-32" value={row.salary_from}
+                        <div className="max-w-full space-y-1"><Label>De</Label>
+                          <Input type="number" step="0.01" className="w-32 max-w-full" value={row.salary_from}
                             onChange={(e) => setIrrfDraft((d) => d!.map((r, i) => i === index ? { ...r, salary_from: e.target.value } : r))} /></div>
-                        <div className="space-y-1"><Label>Até (vazio = sem teto)</Label>
-                          <Input type="number" step="0.01" className="w-36" value={row.salary_to}
+                        <div className="max-w-full space-y-1"><Label>Até (vazio = sem teto)</Label>
+                          <Input type="number" step="0.01" className="w-36 max-w-full" value={row.salary_to}
                             onChange={(e) => setIrrfDraft((d) => d!.map((r, i) => i === index ? { ...r, salary_to: e.target.value } : r))} /></div>
-                        <div className="space-y-1"><Label>Alíquota %</Label>
-                          <Input type="number" step="0.01" className="w-28" value={row.rate}
+                        <div className="max-w-full space-y-1"><Label>Alíquota %</Label>
+                          <Input type="number" step="0.01" className="w-28 max-w-full" value={row.rate}
                             onChange={(e) => setIrrfDraft((d) => d!.map((r, i) => i === index ? { ...r, rate: e.target.value } : r))} /></div>
-                        <div className="space-y-1"><Label>Parcela a deduzir</Label>
-                          <Input type="number" step="0.01" className="w-36" value={row.deduction}
+                        <div className="max-w-full space-y-1"><Label>Parcela a deduzir</Label>
+                          <Input type="number" step="0.01" className="w-36 max-w-full" value={row.deduction}
                             onChange={(e) => setIrrfDraft((d) => d!.map((r, i) => i === index ? { ...r, deduction: e.target.value } : r))} /></div>
                       </div>
                     ))}
@@ -3991,7 +3992,7 @@ export default function HrPayrollRuns() {
         </Tabs>
 
         <Dialog open={decision !== null} onOpenChange={(open) => { if (!open) setDecision(null); }}>
-          <DialogContent>
+          <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-lg">
             <DialogHeader>
               <DialogTitle>
                 {decision?.kind === "rejected"
@@ -4006,7 +4007,7 @@ export default function HrPayrollRuns() {
                   : ""}
               </DialogDescription>
             </DialogHeader>
-            <div className="space-y-1">
+            <div className="max-w-full space-y-1">
               <Label>Motivo</Label>
               <Input value={decision?.reason ?? ""} placeholder="Ex.: período de pico, remarcar para outro mês"
                 onChange={(e) => setDecision((d) => d ? { ...d, reason: e.target.value } : d)} />
@@ -4021,7 +4022,7 @@ export default function HrPayrollRuns() {
         </Dialog>
 
         <Dialog open={confirm !== null} onOpenChange={(open) => { if (!open) setConfirm(null); }}>
-          <DialogContent>
+          <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-lg">
             <DialogHeader>
               <DialogTitle>{confirm?.title}</DialogTitle>
               <DialogDescription>{confirm?.description}</DialogDescription>

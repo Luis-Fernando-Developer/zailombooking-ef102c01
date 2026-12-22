@@ -236,15 +236,15 @@ export function AbsencesManager({ companyId, viewerRole, viewerEmployeeId }: Abs
 
   return (
     <Card className="card-glow">
-      <CardHeader>
+      <CardHeader className="px-4 sm:px-6">
         <CardTitle>Gestão de Ausências</CardTitle>
         <CardDescription>
           Registre férias, folgas, atestados e afastamentos dos colaboradores.
         </CardDescription>
       </CardHeader>
-      <CardContent className="space-y-6">
+      <CardContent className="px-4 sm:px-6 space-y-6">
         <div className="flex flex-wrap items-end gap-4">
-          <div className="flex-1 min-w-[200px]">
+          <div className="min-w-0 flex-1 basis-[200px]">
             <Label>Filtrar por Colaborador</Label>
             <Select value={filterEmployee} onValueChange={setFilterEmployee}>
               <SelectTrigger>
@@ -268,7 +268,7 @@ export function AbsencesManager({ companyId, viewerRole, viewerEmployeeId }: Abs
                 Registrar Ausência
               </Button>
             </DialogTrigger>
-            <DialogContent>
+            <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-lg">
               <DialogHeader>
                 <DialogTitle>Nova Ausência</DialogTitle>
               </DialogHeader>
@@ -311,7 +311,7 @@ export function AbsencesManager({ companyId, viewerRole, viewerEmployeeId }: Abs
                   </Select>
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 gap-4 [&>*]:min-w-0 min-[420px]:grid-cols-2">
                   <div>
                     <Label>Data Início</Label>
                     <Input
@@ -357,15 +357,15 @@ export function AbsencesManager({ companyId, viewerRole, viewerEmployeeId }: Abs
             filteredAbsences.map(absence => (
               <div 
                 key={absence.id}
-                className={`flex items-center justify-between p-4 rounded-lg border ${
+                className={`flex flex-col gap-3 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between sm:p-4 ${
                   isCurrentlyActive(absence.start_date, absence.end_date)
                     ? 'border-yellow-500/50 bg-yellow-500/10'
                     : 'border-primary/20 bg-card/50'
                 }`}
               >
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="font-medium">{absence.employee_name}</span>
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="min-w-0 break-words font-medium">{absence.employee_name}</span>
                     {getAbsenceTypeBadge(absence.absence_type)}
                     {isCurrentlyActive(absence.start_date, absence.end_date) && (
                       <Badge variant="outline" className="border-yellow-500 text-yellow-500">
@@ -373,17 +373,17 @@ export function AbsencesManager({ companyId, viewerRole, viewerEmployeeId }: Abs
                       </Badge>
                     )}
                   </div>
-                  <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground [&>svg]:shrink-0">
                     <Calendar className="w-4 h-4" />
                     {format(parseISO(absence.start_date), "dd/MM/yyyy", { locale: ptBR })} 
                     {' - '}
                     {format(parseISO(absence.end_date), "dd/MM/yyyy", { locale: ptBR })}
                   </div>
                   {absence.reason && (
-                    <p className="text-sm text-muted-foreground">{absence.reason}</p>
+                    <p className="break-words text-sm text-muted-foreground">{absence.reason}</p>
                   )}
                 </div>
-                <div className="flex items-center gap-1">
+                <div className="flex flex-wrap items-center gap-1 [&>button]:max-w-full">
                   {absence.employee_id && (
                     <Button
                       variant="outline"

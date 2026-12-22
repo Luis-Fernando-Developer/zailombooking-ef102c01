@@ -215,7 +215,7 @@ const NONE = "none";
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="space-y-1.5">
+    <div className="min-w-0 max-w-full space-y-1.5">
       <Label>{label}</Label>
       {children}
     </div>
@@ -1190,7 +1190,7 @@ export default function HrEsocial() {
   if (loading || permissionLoading) {
     return (
       <BusinessLayout companySlug={slug || ""} companyName="Carregando..." companyId="" userRole="loading">
-        <div className="p-10 text-center">Carregando...</div>
+        <div className="p-6 text-center sm:p-10">Carregando...</div>
       </BusinessLayout>
     );
   }
@@ -1206,7 +1206,7 @@ export default function HrEsocial() {
       >
         <div className="p-6 flex items-center justify-center min-h-[60vh]">
           <Card className="max-w-md w-full">
-            <CardHeader>
+            <CardHeader className="px-4 sm:px-6">
               <CardTitle>Acesso negado</CardTitle>
               <CardDescription>
                 O eSocial é restrito a quem gerencia RH/folha (proprietário,
@@ -1306,7 +1306,7 @@ export default function HrEsocial() {
       userRole={isAdministrator ? "owner" : userRole ?? "employee"}
       currentUser={user}
     >
-      <div className="p-4 sm:p-6 sm:px-10 space-y-6">
+      <div className="p-4 sm:p-6 lg:px-10 space-y-6">
         <HrTabs companySlug={company.slug} companyId={company.id} currentUser={user} isAdministrator={isAdministrator} />
         <div>
           <Button variant="ghost" asChild className="px-0 mb-2">
@@ -1315,8 +1315,8 @@ export default function HrEsocial() {
               Recursos Humanos
             </Link>
           </Button>
-          <h1 className="text-3xl font-bold flex items-center gap-2">
-            <Landmark className="w-7 h-7 text-primary" /> eSocial
+          <h1 className="flex items-center gap-2 text-2xl font-bold sm:text-3xl">
+            <Landmark className="h-7 w-7 shrink-0 text-primary" /> eSocial
           </h1>
           <p className="text-muted-foreground mt-1">
             Leiaute S-1.3: cadastro do empregador e dos funcionários,
@@ -1350,7 +1350,7 @@ export default function HrEsocial() {
         )}
 
         <Tabs defaultValue="configuracao">
-          <TabsList>
+          <TabsList className="flex h-auto max-w-full flex-wrap justify-start">
             <TabsTrigger value="configuracao">Configuração</TabsTrigger>
             <TabsTrigger value="funcionarios">Dados dos funcionários</TabsTrigger>
             <TabsTrigger value="jornada">Jornada dos vínculos</TabsTrigger>
@@ -1359,14 +1359,14 @@ export default function HrEsocial() {
 
           <TabsContent value="configuracao" className="space-y-6">
             <Card>
-              <CardHeader>
+              <CardHeader className="px-4 sm:px-6">
                 <CardTitle>Empregador</CardTitle>
                 <CardDescription>
                   Dados do S-1000 e do estabelecimento. Ambiente padrão:
                   produção restrita (testes).
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-4">
+              <CardContent className="px-4 sm:px-6 space-y-4">
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <Field label="Ambiente">
                     <Select
@@ -1425,7 +1425,7 @@ export default function HrEsocial() {
                 </div>
                 {settingsPendencies.length > 0 ? (
                   <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm">
-                    <p className="font-medium flex items-center gap-2">
+                    <p className="flex min-w-0 items-center gap-2 break-words font-medium [&>svg]:shrink-0">
                       <AlertTriangle className="w-4 h-4" /> Pendências do cadastro do empregador
                     </p>
                     <ul className="list-disc pl-5 mt-1 text-muted-foreground">
@@ -1442,8 +1442,8 @@ export default function HrEsocial() {
             </Card>
 
             <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
+              <CardHeader className="px-4 sm:px-6">
+                <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0">
                   <KeyRound className="w-5 h-5 text-primary" /> Certificado digital e cofre
                 </CardTitle>
                 <CardDescription>
@@ -1456,7 +1456,7 @@ export default function HrEsocial() {
                   eventos continua funcionando.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-4">
+              <CardContent className="px-4 sm:px-6 space-y-4">
                 <div className="grid gap-4 sm:grid-cols-3">
                   <Field label="Forma de envio">
                     <Select
@@ -1478,7 +1478,7 @@ export default function HrEsocial() {
                           Configurado no cofre
                         </Badge>
                       ) : manualMetadataNoted && !proxyMode ? (
-                        <Badge variant="outline">
+                        <Badge variant="outline" className="max-w-full whitespace-normal text-left">
                           Anotado manualmente, ainda não está no cofre
                         </Badge>
                       ) : (
@@ -1531,7 +1531,7 @@ export default function HrEsocial() {
                           </div>
                           {certificate ? (
                             <>
-                              <p className="text-sm">
+                              <p className="break-words text-sm">
                                 Titular: {certificate.holder ?? "—"}
                                 <br />
                                 Validade: {formatDate(certificate.expires_at)}
@@ -1612,7 +1612,7 @@ export default function HrEsocial() {
                     </Field>
                   </div>
                   {certificateFile && (
-                    <p className="text-sm text-muted-foreground">
+                    <p className="break-words text-sm text-muted-foreground">
                       Arquivo escolhido: {certificateFile.name} (
                       {Math.max(1, Math.round(certificateFile.size / 1024))} KB).
                       Ele só é enviado ao clicar em guardar no cofre.
@@ -1750,8 +1750,8 @@ export default function HrEsocial() {
 
           <TabsContent value="funcionarios" className="space-y-6">
             <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
+              <CardHeader className="px-4 sm:px-6">
+                <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0">
                   <Users className="w-5 h-5 text-primary" /> Funcionários fixos
                 </CardTitle>
                 <CardDescription>
@@ -1759,7 +1759,7 @@ export default function HrEsocial() {
                   editar os dados que os eventos exigem.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-2">
+              <CardContent className="px-4 sm:px-6 space-y-2">
                 {employees.length === 0 && (
                   <p className="py-8 text-center text-muted-foreground">
                     Nenhum funcionário fixo cadastrado.
@@ -1802,7 +1802,7 @@ export default function HrEsocial() {
 
             {selectedEmployee && (
               <Card>
-                <CardHeader>
+                <CardHeader className="px-4 sm:px-6">
                   <CardTitle>Dados de {selectedEmployee.name}</CardTitle>
                   <CardDescription>
                     Admissão: {formatDate(selectedEmployee.admission_date)}.
@@ -1810,7 +1810,7 @@ export default function HrEsocial() {
                       ` Falta: ${employeeEsocialPendencies(selectedEmployee).join("; ")}.`}
                   </CardDescription>
                 </CardHeader>
-                <CardContent className="space-y-4">
+                <CardContent className="px-4 sm:px-6 space-y-4">
                   <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                     <Field label="CPF"><Input value={employeeForm.cpf} onChange={setEmployeeField("cpf")} /></Field>
                     <Field label="PIS / NIT"><Input value={employeeForm.pis_nit} onChange={setEmployeeField("pis_nit")} /></Field>
@@ -1878,7 +1878,7 @@ export default function HrEsocial() {
                       </Select>
                     </Field>
                   </div>
-                  <Button disabled={savingEmployee} onClick={() => void saveEmployeeData()}>
+                  <Button className="h-auto min-h-10 max-w-full whitespace-normal text-left" disabled={savingEmployee} onClick={() => void saveEmployeeData()}>
                     {savingEmployee ? "Salvando..." : "Salvar dados do funcionário"}
                   </Button>
                 </CardContent>
@@ -1889,8 +1889,8 @@ export default function HrEsocial() {
 
           <TabsContent value="jornada" className="space-y-6">
             <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
+              <CardHeader className="px-4 sm:px-6">
+                <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0">
                   Jornada dos vínculos (EC 141/2026)
                   <Popover open={journeyInfoOpen} onOpenChange={setJourneyInfoOpen}>
                     <PopoverTrigger asChild>
@@ -1922,8 +1922,8 @@ export default function HrEsocial() {
                   no eSocial (exceção do código 2/7/9 com até 42h).
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-3">
-                <Button disabled={journeyBusy !== null || !journeySelected.size}
+              <CardContent className="px-4 sm:px-6 space-y-3">
+                <Button className="h-auto min-h-10 max-w-full whitespace-normal text-left" disabled={journeyBusy !== null || !journeySelected.size}
                   onClick={() => void generateJourneyMass()}>
                   {journeyBusy === "mass"
                     ? "Gerando..."
@@ -1945,7 +1945,7 @@ export default function HrEsocial() {
                     <div key={row.employee.id} className="border rounded-md p-3 space-y-2">
                       <div className="flex flex-wrap items-start gap-3">
                         <Checkbox
-                          className="mt-1 h-5 w-5"
+                          className="mt-1 h-5 w-5 shrink-0"
                           checked={journeySelected.has(row.employee.id)}
                           disabled={!row.derived.code}
                           onCheckedChange={(checked) => setJourneySelected((prev) => {
@@ -1956,7 +1956,7 @@ export default function HrEsocial() {
                           })}
                           aria-label={`Selecionar ${row.employee.name}`}
                         />
-                        <div className="flex-1 min-w-[220px] text-sm space-y-1">
+                        <div className="min-w-0 flex-1 basis-[220px] text-sm space-y-1">
                           <p className="font-medium">
                             {row.employee.name}
                             {row.employee.registration_number
@@ -1981,14 +1981,14 @@ export default function HrEsocial() {
                           ))}
                         </div>
                       </div>
-                      <div className="flex flex-wrap items-end gap-2 pl-8">
+                      <div className="flex flex-wrap items-end gap-2 pl-0 sm:pl-8">
                         <Field label="Ajuste manual do código">
                           <Select value={draft.code || NONE}
                             onValueChange={(v) => setOverrideDraft((d) => ({
                               ...d,
                               [row.employee.id]: { ...draft, code: v === NONE ? "" : v },
                             }))}>
-                            <SelectTrigger className="w-64"><SelectValue /></SelectTrigger>
+                            <SelectTrigger className="w-64 max-w-full"><SelectValue /></SelectTrigger>
                             <SelectContent>
                               <SelectItem value={NONE}>Automático pela escala</SelectItem>
                               {TP_JORNADA_MANUAL_CODES.map((code) => (
@@ -2000,7 +2000,7 @@ export default function HrEsocial() {
                           </Select>
                         </Field>
                         <Field label="Motivo do ajuste">
-                          <Input className="w-56" value={draft.reason}
+                          <Input className="w-56 max-w-full" value={draft.reason}
                             onChange={(e) => setOverrideDraft((d) => ({
                               ...d, [row.employee.id]: { ...draft, reason: e.target.value },
                             }))} />
@@ -2020,7 +2020,7 @@ export default function HrEsocial() {
 
           <TabsContent value="eventos" className="space-y-6">
             <Card>
-              <CardHeader>
+              <CardHeader className="px-4 sm:px-6">
                 <CardTitle>Gerar eventos do período</CardTitle>
                 <CardDescription>
                   S-1000 da empresa; S-2200 das admissões (já com jornada),
@@ -2033,14 +2033,14 @@ export default function HrEsocial() {
                   sobrescrito.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-4">
+              <CardContent className="px-4 sm:px-6 space-y-4">
                 <div className="flex flex-wrap items-end gap-3">
                   <Field label="Mês">
                     <Select
                       value={String(competenceMonth)}
                       onValueChange={(v) => setCompetenceMonth(Number(v))}
                     >
-                      <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
+                      <SelectTrigger className="w-40 max-w-full"><SelectValue /></SelectTrigger>
                       <SelectContent>
                         {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
                           <SelectItem key={m} value={String(m)}>
@@ -2053,7 +2053,7 @@ export default function HrEsocial() {
                   <Field label="Ano">
                     <Input
                       type="number"
-                      className="w-28"
+                      className="w-28 max-w-full"
                       value={competenceYear}
                       onChange={(e) => setCompetenceYear(Number(e.target.value) || now.getFullYear())}
                     />
@@ -2062,12 +2062,13 @@ export default function HrEsocial() {
                     <RefreshCw className={`w-4 h-4 mr-2 ${generating ? "animate-spin" : ""}`} />
                     {generating ? "Gerando..." : "Gerar eventos"}
                   </Button>
-                  <Button variant="outline" disabled={!exportable.length} onClick={downloadBatch}>
+                  <Button variant="outline" className="h-auto min-h-10 max-w-full whitespace-normal text-left" disabled={!exportable.length} onClick={downloadBatch}>
                     <Download className="w-4 h-4 mr-2" />
                     Baixar lote exportável ({exportable.length})
                   </Button>
                   <Button
                     variant="outline"
+                    className="h-auto min-h-10 max-w-full whitespace-normal text-left"
                     disabled={markingBatch || !exportable.some((e) => e.status === "validated")}
                     onClick={() =>
                       void markExported(
@@ -2082,7 +2083,7 @@ export default function HrEsocial() {
                 <div className="flex flex-wrap gap-3">
                   <Field label="Filtrar por status">
                     <Select value={statusFilter} onValueChange={setStatusFilter}>
-                      <SelectTrigger className="w-52"><SelectValue /></SelectTrigger>
+                      <SelectTrigger className="w-52 max-w-full"><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="all">Todos</SelectItem>
                         {(Object.keys(ESOCIAL_STATUS_LABELS) as EsocialEventStatus[]).map((s) => (
@@ -2093,7 +2094,7 @@ export default function HrEsocial() {
                   </Field>
                   <Field label="Filtrar por tipo">
                     <Select value={typeFilter} onValueChange={setTypeFilter}>
-                      <SelectTrigger className="w-64"><SelectValue /></SelectTrigger>
+                      <SelectTrigger className="w-64 max-w-full"><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="all">Todos</SelectItem>
                         {(Object.keys(ESOCIAL_EVENT_LABELS) as EsocialEventType[]).map((t) => (
@@ -2107,7 +2108,7 @@ export default function HrEsocial() {
             </Card>
 
             <Card>
-              <CardHeader>
+              <CardHeader className="px-4 sm:px-6">
                 <CardTitle>Fila e histórico</CardTitle>
                 <CardDescription>
                   {filteredEvents.length} de {events.length} evento(s) ·{" "}
@@ -2117,9 +2118,10 @@ export default function HrEsocial() {
                   funcionando.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-3">
+              <CardContent className="px-4 sm:px-6 space-y-3">
                 <div className="flex flex-wrap items-center gap-3">
                   <Button
+                    className="h-auto min-h-10 max-w-full whitespace-normal text-left"
                     disabled={
                       transmitting || !validatedEvents.length || vaultKnownBlocked
                     }
@@ -2238,7 +2240,7 @@ export default function HrEsocial() {
                   return (
                     <div key={event.id} className="rounded-lg border p-4 space-y-2">
                       <div className="flex flex-wrap items-center gap-2 justify-between">
-                        <p className="font-medium flex items-center gap-2">
+                        <p className="flex min-w-0 items-center gap-2 break-words font-medium [&>svg]:shrink-0">
                           <FileCode2 className="w-4 h-4 text-primary" />
                           {ESOCIAL_EVENT_LABELS[event.event_type as EsocialEventType] ?? event.event_type}
                           {event.employee_id && employeeName[event.employee_id]
@@ -2260,7 +2262,7 @@ export default function HrEsocial() {
                           {ESOCIAL_STATUS_LABELS[event.status as EsocialEventStatus] ?? event.status}
                         </Badge>
                       </div>
-                      <p className="text-sm text-muted-foreground">
+                      <p className="break-words text-sm text-muted-foreground">
                         Referência {event.reference_key} · gerado em {formatDate(event.created_at)}
                         {event.exported_at ? ` · exportado em ${formatDate(event.exported_at)}` : ""}
                         {event.transmitted_at ? ` · transmitido em ${formatDate(event.transmitted_at)}` : ""}
@@ -2331,7 +2333,7 @@ export default function HrEsocial() {
           if (!open && !removingSlot) setRemoveTarget(null);
         }}
       >
-        <AlertDialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-lg">
+        <AlertDialogContent className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-lg">
           <AlertDialogHeader>
             <AlertDialogTitle>
               Remover {removeTarget ? SLOT_LABELS[removeTarget].toLowerCase() : ""} do cofre?
@@ -2364,7 +2366,7 @@ export default function HrEsocial() {
           if (!transmitting) setTransmitConfirmOpen(open);
         }}
       >
-        <AlertDialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-lg">
+        <AlertDialogContent className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-lg">
           <AlertDialogHeader>
             <AlertDialogTitle>Transmitir eventos validados?</AlertDialogTitle>
             <AlertDialogDescription asChild>

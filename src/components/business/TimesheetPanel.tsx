@@ -457,8 +457,8 @@ export function TimesheetPanel({
 
   return (
     <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2">
+      <CardHeader className="px-4 sm:px-6">
+        <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0">
           <FileClock className="h-5 w-5" /> Folha de ponto
         </CardTitle>
         <CardDescription>
@@ -467,10 +467,10 @@ export function TimesheetPanel({
             : "Folha de ponto de cada funcionário no período, com saldo de horas e impressão."}
         </CardDescription>
       </CardHeader>
-      <CardContent className="space-y-4">
+      <CardContent className="px-4 sm:px-6 space-y-4">
         <div className="flex flex-wrap items-end gap-3">
           {!fixedEmployeeId && (
-            <div className="min-w-56 flex-1">
+            <div className="min-w-0 flex-1 basis-56">
               <Label>Funcionário</Label>
               <Select value={employeeId} onValueChange={setEmployeeId}>
                 <SelectTrigger><SelectValue placeholder="Selecione" /></SelectTrigger>
@@ -484,11 +484,11 @@ export function TimesheetPanel({
               </Select>
             </div>
           )}
-          <div>
+          <div className="min-w-0 flex-1 basis-32 sm:flex-none">
             <Label>De</Label>
             <Input type="date" value={start} onChange={(e) => setStart(e.target.value)} />
           </div>
-          <div>
+          <div className="min-w-0 flex-1 basis-32 sm:flex-none">
             <Label>Até</Label>
             <Input type="date" value={end} onChange={(e) => setEnd(e.target.value)} />
           </div>
@@ -512,7 +512,7 @@ export function TimesheetPanel({
           )}
         </div>
         {alertTotals.suppressed > 0 && (
-          <Badge variant="destructive">
+          <Badge variant="destructive" className="max-w-full whitespace-normal text-left">
             <AlertTriangle className="mr-1 h-3 w-3" />
             Intervalo suprimido: {formatMinutes(alertTotals.suppressed)} no período
             {" "}(indenizatório {formatMinutes(Math.round(alertTotals.indemnity))}
@@ -520,13 +520,13 @@ export function TimesheetPanel({
           </Badge>
         )}
         {alertTotals.interjornadaDays > 0 && (
-          <Badge variant="destructive">
+          <Badge variant="destructive" className="max-w-full whitespace-normal text-left">
             <AlertTriangle className="mr-1 h-3 w-3" />
             Interjornada &lt; 11h em {alertTotals.interjornadaDays} dia(s)
           </Badge>
         )}
         {totals.incomplete > 0 && (
-          <Badge variant="destructive">
+          <Badge variant="destructive" className="max-w-full whitespace-normal text-left">
             <AlertTriangle className="mr-1 h-3 w-3" />
             {totals.incomplete} dia(s) com batida pendente —{" "}
             {fixedEmployeeId
@@ -536,7 +536,7 @@ export function TimesheetPanel({
         )}
         <p className="text-sm text-muted-foreground">{summaryLine}</p>
         {alertLine && (
-          <p className="text-sm text-destructive flex items-start gap-1.5">
+          <p className="flex items-start gap-1.5 break-words text-sm text-destructive">
             <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" /> {alertLine}
           </p>
         )}
@@ -549,7 +549,7 @@ export function TimesheetPanel({
             Nenhum registro de ponto neste período para este funcionário.
           </p>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="max-w-full overflow-x-auto">
             <Table>
               <TableHeader>
                 <TableRow>

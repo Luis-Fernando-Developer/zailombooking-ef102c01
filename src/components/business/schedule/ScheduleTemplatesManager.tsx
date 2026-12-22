@@ -67,7 +67,7 @@ export function ScheduleTemplatesManager({ tenantId }: Props) {
 
   return (
     <Card>
-      <CardHeader className="flex flex-row items-start justify-between">
+      <CardHeader className="flex flex-col gap-3 px-4 sm:flex-row sm:items-start sm:justify-between sm:px-6">
         <div>
           <CardTitle className="text-base">Modelos de Escala</CardTitle>
           <CardDescription>Padrões reutilizáveis (5x2, 6x1, 12x36, etc.)</CardDescription>
@@ -76,19 +76,19 @@ export function ScheduleTemplatesManager({ tenantId }: Props) {
           <Button size="sm" onClick={newDraft}><Plus className="w-4 h-4 mr-1" /> Novo modelo</Button>
         )}
       </CardHeader>
-      <CardContent className="space-y-4">
+      <CardContent className="px-4 sm:px-6 space-y-4">
         {!draft && (
           <div className="space-y-2">
             {items.length === 0 && <p className="text-sm text-muted-foreground">Nenhum modelo cadastrado.</p>}
             {items.map((t) => (
-              <div key={t.id} className="flex items-center justify-between border border-border rounded-md p-3">
-                <div>
-                  <p className="font-medium text-sm">{t.name}</p>
+              <div key={t.id} className="flex flex-col gap-2 rounded-md border border-border p-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <p className="break-words font-medium text-sm">{t.name}</p>
                   <p className="text-xs text-muted-foreground">
                     Ciclo de {t.cycle_length_days} dia(s) · {(t.pattern_days ?? []).filter((p) => p.work).length} dia(s) de trabalho
                   </p>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex shrink-0 flex-wrap gap-2">
                   <Button variant="outline" size="sm" onClick={() => editDraft(t)}>Editar</Button>
                   <Button variant="ghost" size="sm" onClick={() => handleDelete(t.id)}>
                     <Trash2 className="w-4 h-4" />
@@ -100,8 +100,8 @@ export function ScheduleTemplatesManager({ tenantId }: Props) {
         )}
 
         {draft && (
-          <div className="space-y-4 border border-border rounded-md p-4">
-            <div className="grid sm:grid-cols-2 gap-3">
+          <div className="space-y-4 rounded-md border border-border p-3 sm:p-4">
+            <div className="grid gap-3 [&>*]:min-w-0 sm:grid-cols-2">
               <div className="space-y-1">
                 <Label>Nome</Label>
                 <Input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="Ex.: 6x1" />
@@ -126,12 +126,12 @@ export function ScheduleTemplatesManager({ tenantId }: Props) {
                     <span className="text-xs text-muted-foreground">{d.work ? "Trabalha" : "Folga"}</span>
                     {d.work && (
                       <>
-                        <Input type="time" value={d.start ?? ""} onChange={(e) => updateDay(idx, { start: e.target.value })} className="w-28" />
+                        <Input type="time" value={d.start ?? ""} onChange={(e) => updateDay(idx, { start: e.target.value })} className="w-24 max-w-full sm:w-28" />
                         <span className="text-xs">→</span>
-                        <Input type="time" value={d.end ?? ""} onChange={(e) => updateDay(idx, { end: e.target.value })} className="w-28" />
+                        <Input type="time" value={d.end ?? ""} onChange={(e) => updateDay(idx, { end: e.target.value })} className="w-24 max-w-full sm:w-28" />
                         <span className="text-xs text-muted-foreground ml-2">Intervalo</span>
-                        <Input type="time" value={d.break_start ?? ""} onChange={(e) => updateDay(idx, { break_start: e.target.value || null })} className="w-28" />
-                        <Input type="time" value={d.break_end ?? ""} onChange={(e) => updateDay(idx, { break_end: e.target.value || null })} className="w-28" />
+                        <Input type="time" value={d.break_start ?? ""} onChange={(e) => updateDay(idx, { break_start: e.target.value || null })} className="w-24 max-w-full sm:w-28" />
+                        <Input type="time" value={d.break_end ?? ""} onChange={(e) => updateDay(idx, { break_end: e.target.value || null })} className="w-24 max-w-full sm:w-28" />
                       </>
                     )}
                   </div>
@@ -139,7 +139,7 @@ export function ScheduleTemplatesManager({ tenantId }: Props) {
               </div>
             </div>
 
-            <div className="flex gap-2 justify-end">
+            <div className="flex flex-wrap gap-2 justify-end">
               <Button variant="ghost" onClick={() => setDraft(null)} disabled={busy}>Cancelar</Button>
               <Button onClick={handleSave} disabled={busy || !draft.name.trim()}>
                 <Save className="w-4 h-4 mr-1" /> Salvar

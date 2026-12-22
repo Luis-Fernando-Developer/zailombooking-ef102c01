@@ -116,8 +116,8 @@ export function BreaksManager({ companyId, canManage = true }: BreaksManagerProp
   return (
     <div className="space-y-6">
       <Card className="card-glow">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
+        <CardHeader className="px-4 sm:px-6">
+          <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0">
             <Coffee className="w-5 h-5 text-primary" />
             Intervalos dos Colaboradores
           </CardTitle>
@@ -125,7 +125,7 @@ export function BreaksManager({ companyId, canManage = true }: BreaksManagerProp
             Configure pausas fixas ou flexíveis para colaboradores escalados no ciclo vigente.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-6">
+        <CardContent className="px-4 sm:px-6 space-y-6">
           {/* Lista de colaboradores */}
           <div>
             <Label className="flex items-center gap-2 mb-3">
@@ -158,7 +158,7 @@ export function BreaksManager({ companyId, canManage = true }: BreaksManagerProp
                         disabled={!canManage}
                       />
                       <div className="flex-1 min-w-0">
-                        <Label htmlFor={`emp-${e.id}`} className="cursor-pointer font-medium block">
+                        <Label htmlFor={`emp-${e.id}`} className="block cursor-pointer break-words font-medium">
                           {e.name}
                         </Label>
                         {e.role && (
@@ -233,7 +233,7 @@ export function BreaksManager({ companyId, canManage = true }: BreaksManagerProp
                         type="time"
                         value={startTime}
                         onChange={(e) => setStartTime(e.target.value)}
-                        className="w-32"
+                        className="w-32 max-w-full"
                       />
                     </div>
                     <div>
@@ -242,7 +242,7 @@ export function BreaksManager({ companyId, canManage = true }: BreaksManagerProp
                         type="time"
                         value={endTime}
                         onChange={(e) => setEndTime(e.target.value)}
-                        className="w-32"
+                        className="w-32 max-w-full"
                       />
                     </div>
                   </div>
@@ -256,7 +256,7 @@ export function BreaksManager({ companyId, canManage = true }: BreaksManagerProp
                         max={480}
                         value={durationMin}
                         onChange={(e) => setDurationMin(Number(e.target.value) || 0)}
-                        className="w-28"
+                        className="w-28 max-w-full"
                       />
                     </div>
                     <div>
@@ -265,7 +265,7 @@ export function BreaksManager({ companyId, canManage = true }: BreaksManagerProp
                         type="time"
                         value={windowStart}
                         onChange={(e) => setWindowStart(e.target.value)}
-                        className="w-32"
+                        className="w-32 max-w-full"
                       />
                     </div>
                     <div>
@@ -274,7 +274,7 @@ export function BreaksManager({ companyId, canManage = true }: BreaksManagerProp
                         type="time"
                         value={windowEnd}
                         onChange={(e) => setWindowEnd(e.target.value)}
-                        className="w-32"
+                        className="w-32 max-w-full"
                       />
                     </div>
                   </div>

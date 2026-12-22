@@ -137,13 +137,13 @@ export function ScheduleRulesConfig({ companyId }: ScheduleRulesConfigProps) {
     <div className="space-y-6">
       {/* Configurações de Agendamento */}
       <Card className="card-glow">
-        <CardHeader>
+        <CardHeader className="px-4 sm:px-6">
           <CardTitle>Configurações de Agendamento</CardTitle>
           <CardDescription>
             Configure como os slots de horário são gerados para os clientes.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4">
+        <CardContent className="px-4 sm:px-6 space-y-4">
           <div>
             <Label>Duração do Slot (minutos)</Label>
             <Input
@@ -159,7 +159,7 @@ export function ScheduleRulesConfig({ companyId }: ScheduleRulesConfigProps) {
             </p>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4 [&>*]:min-w-0 md:grid-cols-2">
             <div>
               <Label>Antecedência Mínima (horas)</Label>
               <Input
@@ -190,14 +190,14 @@ export function ScheduleRulesConfig({ companyId }: ScheduleRulesConfigProps) {
 
       {/* Regras de Intervalo */}
       <Card className="card-glow">
-        <CardHeader>
+        <CardHeader className="px-4 sm:px-6">
           <CardTitle>Regras de Intervalo</CardTitle>
           <CardDescription>
             Configure as regras de intervalo/pausa para os colaboradores.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="flex items-center gap-3">
+        <CardContent className="px-4 sm:px-6 space-y-4">
+          <div className="flex items-center gap-3 [&>button]:shrink-0">
             <Switch
               checked={settings.allow_simultaneous_breaks}
               onCheckedChange={(checked) => handleSettingChange('allow_simultaneous_breaks', checked)}

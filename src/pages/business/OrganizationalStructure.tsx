@@ -16,8 +16,14 @@ import {
 } from "@/components/ui/alert-dialog";
 import { supabase } from "@/lib/supabaseClient";
 import { queueJourneyEvents } from "@/lib/esocialJourneyQueue";
+import {
+  transitionEffectiveDate, transitionNotice, type SectorTransitionMode,
+} from "@/lib/sectorTransition";
 import { useToast } from "@/hooks/use-toast";
-import { formatBRL, formatRegistration } from "@/lib/hrSalary";
+import {
+  formatBRL, formatRegistration, moveSalaryResult,
+  IRREDUCIBILITY_ADDITIONAL_NAME, type MoveSalaryResult,
+} from "@/lib/hrSalary";
 
 // Estrutura organizacional em árvore: setor > categoria (grupo) >
 // cargo > função > funcionários. Funcionário aparece em um lugar só:
@@ -36,10 +42,11 @@ type Employee = {
   termination_effective_date: string | null;
   org_group_id: string | null; org_position_id: string | null; org_function_id: string | null;
   avatar_url: string | null; registration_number: number | null;
+  base_salary_override?: number | null;
 };
 type OrgPosition = { id: string; group_id: string; name: string; max_members: number | null };
 type OrgFunction = { id: string; position_id: string; name: string };
-type AdditionalTotal = { scope: string; scope_id: string; value: number; active: boolean };
+type AdditionalTotal = { id?: string; scope: string; scope_id: string; name?: string; value: number; active: boolean };
 type CommissionRuleRow = { sector_id: string; enabled: boolean; mode: CommissionMode; value: number };
 type DeleteTarget = { kind: "sector" | "group" | "position" | "function"; id: string; name: string; blockedReason: string | null; warning: string | null };
 type MoveTarget = { kind: "group" | "position"; id: string; name: string; currentParentId: string };
@@ -58,6 +65,7 @@ export default function OrganizationalStructure() {
   const [positions, setPositions] = useState<OrgPosition[]>([]);
   const [orgFunctions, setOrgFunctions] = useState<OrgFunction[]>([]);
   const [additionals, setAdditionals] = useState<AdditionalTotal[]>([]);
+  const [benefitNames, setBenefitNames] = useState<string[]>([]);
   const [overtimeSectorIds, setOvertimeSectorIds] = useState<string[]>([]);
   const [commissionRules, setCommissionRules] = useState<Record<string, CommissionRuleRow>>({});
   const [commissionDrafts, setCommissionDrafts] = useState<Record<string, { mode: CommissionMode; value: string }>>({});
@@ -72,6 +80,9 @@ export default function OrganizationalStructure() {
   const [destPositionId, setDestPositionId] = useState("");
   const [destFunctionId, setDestFunctionId] = useState("");
   const [movingEmployee, setMovingEmployee] = useState(false);
+  // Troca de setor x escala: padrão termina o ciclo vigente; o RH pode
+  // escolher mudar já a partir de hoje no diálogo de mover.
+  const [scheduleMoveMode, setScheduleMoveMode] = useState<SectorTransitionMode>("cycle_end");
   const [newPositions, setNewPositions] = useState<Record<string, string>>({});
   const [newFunctions, setNewFunctions] = useState<Record<string, string>>({});
   const [newSector, setNewSector] = useState("");
@@ -87,7 +98,7 @@ export default function OrganizationalStructure() {
     // carrega sem o número em vez de quebrar.
     const full = await supabase
       .from("employees")
-      .select(`${baseColumns},registration_number`)
+      .select(`${baseColumns},registration_number,base_salary_override`)
       .eq("company_id", companyId)
       .order("name");
     if (!full.error) return (full.data || []) as Employee[];
@@ -140,15 +151,16 @@ export default function OrganizationalStructure() {
       const { data: employeeData, error: employeeError } = await supabase.from("employees").select("id,role").eq("company_id", companyData.id).eq("user_id", auth.user.id).maybeSingle();
       if (employeeError) throw employeeError;
       setCurrentEmployee(employeeData);
-      const [sectorResult, groupData, employeeData2, positionResult, functionResult, additionalsResult, overtimeResult, commissionResult] = await Promise.all([
+      const [sectorResult, groupData, employeeData2, positionResult, functionResult, additionalsResult, overtimeResult, commissionResult, benefitResult] = await Promise.all([
         supabase.from("company_sectors").select("id,name,description").eq("company_id", companyData.id).order("position").order("name"),
         loadGroups(companyData.id),
         loadEmployees(companyData.id),
         supabase.from("company_group_positions").select("id,group_id,name,max_members").eq("company_id", companyData.id).order("position").order("name"),
         supabase.from("company_group_position_functions").select("id,position_id,name").eq("company_id", companyData.id).order("position").order("name"),
-        supabase.from("hr_salary_additionals").select("scope,scope_id,value,active").eq("company_id", companyData.id),
+        supabase.from("hr_salary_additionals").select("id,scope,scope_id,name,value,active").eq("company_id", companyData.id),
         supabase.from("company_overtime_rules").select("sector_id").eq("company_id", companyData.id),
         supabase.from("company_sector_commission_rules").select("sector_id,enabled,mode,value").eq("company_id", companyData.id),
+        supabase.from("company_payroll_item_types").select("name,kind,active").eq("company_id", companyData.id),
       ]);
       if (sectorResult.error) throw sectorResult.error;
       if (positionResult.error) throw positionResult.error;
@@ -172,6 +184,8 @@ export default function OrganizationalStructure() {
       }
       setCommissionRules(rules);
       setCommissionDrafts(Object.fromEntries(Object.values(rules).map((r) => [r.sector_id, { mode: r.mode, value: String(r.value).replace(".", ",") }])));
+      setBenefitNames(benefitResult.error ? [] : ((benefitResult.data || []) as any[])
+        .filter((b) => b.kind === "benefit" && b.active !== false).map((b) => b.name));
       setSectors(sectorResult.data || []);
       setGroups(groupData);
       setPositions(positionResult.data || []);
@@ -401,22 +415,181 @@ export default function OrganizationalStructure() {
     }
   }
 
+  // Irredutibilidade: bruto atual x bruto do novo encaixe (sem o
+  // complemento). Null quando falta base dos dois lados (sem salário
+  // configurado não há o que manter).
+  function moveSalaryPreview(
+    employee: Employee,
+    destGroupId: string | null,
+    destPositionId: string | null,
+    destFunctionId: string | null,
+  ): (MoveSalaryResult & { newBase: number | null }) | null {
+    const grossFor = (
+      groupId: string | null, positionId: string | null, functionId: string | null,
+      includeComplement: boolean,
+    ): { gross: number | null; base: number | null } => {
+      const group = groups.find(g => g.id === groupId);
+      const base = employee.base_salary_override != null
+        ? Number(employee.base_salary_override)
+        : group?.base_salary != null ? Number(group.base_salary) : null;
+      if (base === null) return { gross: null, base: null };
+      const extras = additionals
+        .filter(a => a.active)
+        .filter(a => includeComplement || a.name !== IRREDUCIBILITY_ADDITIONAL_NAME)
+        .filter(a =>
+          (a.scope === "group" && a.scope_id === groupId)
+          || (a.scope === "position" && a.scope_id === positionId)
+          || (a.scope === "function" && a.scope_id === functionId)
+          || (a.scope === "employee" && a.scope_id === employee.id))
+        .reduce((sum, a) => sum + Number(a.value ?? 0), 0);
+      return { gross: Math.round((base + extras) * 100) / 100, base };
+    };
+    const current = grossFor(employee.org_group_id, employee.org_position_id, employee.org_function_id, true);
+    const next = grossFor(destGroupId, destPositionId, destFunctionId, false);
+    if (current.gross === null || next.gross === null) return null;
+    return { ...moveSalaryResult(current.gross, next.gross), newBase: next.base };
+  }
+
+  const sectorOfGroup = (groupId: string | null) =>
+    groupId ? groups.find(g => g.id === groupId)?.sector_id ?? null : null;
+
   async function moveEmployee(
     employeeId: string,
     groupId: string | null,
     positionId: string | null,
     functionId: string | null,
+    mode: SectorTransitionMode = "cycle_end",
   ): Promise<boolean> {
     if (!company) return false;
+    const employee = employees.find(e => e.id === employeeId);
+    const fromSectorId = sectorOfGroup(employee?.org_group_id ?? null);
+    const toSectorId = sectorOfGroup(groupId);
+    const salaryMove = employee
+      ? moveSalaryPreview(employee, groupId, positionId, functionId)
+      : null;
     const { error } = await supabase.rpc("org_move_employee", {
       _company_id: company.id, _employee_id: employeeId,
       _target_group_id: groupId, _target_position_id: positionId,
       _target_function_id: functionId,
-      _reason: "Movimentação pela estrutura organizacional",
+      _reason: salaryMove
+        ? `Movimentação pela estrutura organizacional. Salário bruto ${formatBRL(salaryMove.currentGross)} -> ${formatBRL(salaryMove.finalGross)}`
+          + (salaryMove.complement > 0
+            ? ` (novo encaixe ${formatBRL(salaryMove.newGrossWithoutComplement)} + complemento por irredutibilidade ${formatBRL(salaryMove.complement)})`
+            : " (sem complemento; complemento anterior absorvido se havia)")
+          + (benefitNames.length ? `. Benefícios mantidos: ${benefitNames.join(", ")}` : "")
+        : "Movimentação pela estrutura organizacional",
     });
     if (error) {
       toast({ title: "Movimentação não permitida", description: error.message, variant: "destructive" });
       return false;
+    }
+    // Irredutibilidade: grava/recalcula o complemento pessoal para o
+    // bruto não cair. Ele é adicional individual nomeado, então entra
+    // no holerite como verba própria e na reserva da carteira pela
+    // mesma fórmula do bruto. Benefícios da empresa não são tocados.
+    if (employee && salaryMove) {
+      const existing = additionals.find(a =>
+        a.scope === "employee" && a.scope_id === employeeId
+        && a.name === IRREDUCIBILITY_ADDITIONAL_NAME);
+      if (salaryMove.complement > 0) {
+        const payload = {
+          company_id: company.id, scope: "employee", scope_id: employeeId,
+          name: IRREDUCIBILITY_ADDITIONAL_NAME,
+          value: salaryMove.complement, active: true,
+        };
+        const { error: complementError } = existing?.id
+          ? await supabase.from("hr_salary_additionals")
+              .update({ value: salaryMove.complement, active: true, updated_at: new Date().toISOString() })
+              .eq("id", existing.id)
+          : await supabase.from("hr_salary_additionals").insert(payload);
+        if (complementError) {
+          toast({
+            title: "Movido, mas o complemento salarial não foi gravado",
+            description: `Sem ele o bruto cairia para ${formatBRL(salaryMove.newGrossWithoutComplement)}. Lance o adicional "${IRREDUCIBILITY_ADDITIONAL_NAME}" de ${formatBRL(salaryMove.complement)} em Folha / Salários.`,
+            variant: "destructive",
+          });
+        } else {
+          toast({
+            title: "Salário mantido",
+            description: `Novo encaixe ${formatBRL(salaryMove.newGrossWithoutComplement)} + complemento por irredutibilidade ${formatBRL(salaryMove.complement)} = mantém ${formatBRL(salaryMove.finalGross)}.`,
+          });
+        }
+      } else if (existing?.id && existing.active) {
+        await supabase.from("hr_salary_additionals")
+          .update({ value: 0, active: false, updated_at: new Date().toISOString() })
+          .eq("id", existing.id);
+        toast({
+          title: "Salário atualizado",
+          description: `Bruto ${formatBRL(salaryMove.currentGross)} -> ${formatBRL(salaryMove.finalGross)}; complemento anterior absorvido.`,
+        });
+      }
+    }
+    // Mudou de setor: registra a vigência na escala. Padrão termina o
+    // ciclo vigente (folga de domingo já programada não quebra); "já a
+    // partir de hoje" encerra a escala antiga dele de hoje em diante,
+    // sem apagar dias passados nem batidas.
+    if (employee && fromSectorId !== toSectorId && toSectorId) {
+      const today = new Date().toISOString().slice(0, 10);
+      let cycleEnd: string | null = null;
+      const { data: futureEntries } = await supabase
+        .from("schedule_entries").select("schedule_id,entry_date")
+        .eq("employee_id", employeeId).gte("entry_date", today);
+      const scheduleIds = [...new Set(((futureEntries ?? []) as any[]).map(r => r.schedule_id))];
+      if (scheduleIds.length) {
+        const { data: activeSchedules } = await supabase
+          .from("schedules").select("id,period_end,status,sector_id")
+          .in("id", scheduleIds)
+          .in("status", ["approved", "partially_approved"]);
+        for (const sch of (activeSchedules ?? []) as any[]) {
+          const end = String(sch.period_end).slice(0, 10);
+          if (!cycleEnd || end > cycleEnd) cycleEnd = end;
+        }
+        if (mode === "immediate") {
+          const oldScheduleIds = ((activeSchedules ?? []) as any[])
+            .filter(sch => !sch.sector_id || sch.sector_id === fromSectorId)
+            .map(sch => sch.id);
+          // Também rascunhos do setor antigo: não geram dia duplicado.
+          const { data: draftSchedules } = await supabase
+            .from("schedules").select("id,sector_id")
+            .in("id", scheduleIds).eq("status", "draft");
+          for (const sch of (draftSchedules ?? []) as any[]) {
+            if (!sch.sector_id || sch.sector_id === fromSectorId) oldScheduleIds.push(sch.id);
+          }
+          if (oldScheduleIds.length) {
+            await supabase.from("schedule_entries").delete()
+              .eq("employee_id", employeeId)
+              .in("schedule_id", [...new Set(oldScheduleIds)])
+              .gte("entry_date", today);
+          }
+          await supabase.from("schedule_employee_assignments")
+            .update({ valid_to: new Date(Date.now() - 86400000).toISOString().slice(0, 10) })
+            .eq("company_id", company.id).eq("employee_id", employeeId)
+            .eq("sector_id", fromSectorId).is("valid_to", null);
+        }
+      }
+      const effectiveDate = transitionEffectiveDate(mode, today, cycleEnd);
+      const { error: transitionError } = await supabase
+        .from("schedule_sector_transitions").insert({
+          company_id: company.id,
+          employee_id: employeeId,
+          from_sector_id: fromSectorId,
+          to_sector_id: toSectorId,
+          effective_date: effectiveDate,
+          mode,
+        });
+      const toSectorName = sectors.find(sec => sec.id === toSectorId)?.name ?? "novo setor";
+      if (transitionError) {
+        toast({
+          title: "Funcionário movido, mas a vigência da escala não foi registrada",
+          description: "A tabela de troca de setor ainda não está no banco (migration 2306). Gere a escala do novo setor só a partir do próximo ciclo para não duplicar dias.",
+          variant: "destructive",
+        });
+      } else {
+        toast({
+          title: "Escala do novo setor",
+          description: transitionNotice(employee.name, toSectorName, effectiveDate, today),
+        });
+      }
     }
     // Mudou de setor/escala: S-2206 na fila se código/horas mudarem.
     const queued = await queueJourneyEvents({
@@ -438,6 +611,7 @@ export default function OrganizationalStructure() {
     setDestGroupId(employee.org_group_id || "");
     setDestPositionId(employee.org_position_id || "");
     setDestFunctionId(employee.org_function_id || "");
+    setScheduleMoveMode("cycle_end");
     setMoveEmployeeTarget(employee);
   }
 
@@ -449,6 +623,7 @@ export default function OrganizationalStructure() {
       destGroupId || null,
       destGroupId ? destPositionId || null : null,
       destGroupId && destPositionId ? destFunctionId || null : null,
+      scheduleMoveMode,
     );
     setMovingEmployee(false);
     if (!ok) return;
@@ -559,7 +734,7 @@ export default function OrganizationalStructure() {
             </p>
           </div>
           {isAdmin && (
-            <div className="flex gap-2 w-full md:w-auto">
+            <div className="flex flex-col sm:flex-row gap-2 w-full md:w-auto min-w-0">
               <Input value={newSector} onChange={e => setNewSector(e.target.value)} placeholder="Nome do novo setor" onKeyDown={e => e.key === "Enter" && createSector()} />
               <Button onClick={createSector} disabled={busyKey !== null || !newSector.trim()} className="shrink-0 min-h-[40px]">
                 <Plus className="w-4 h-4 mr-2" />{busyKey === "sector" ? "Criando..." : "Criar setor"}
@@ -746,7 +921,7 @@ export default function OrganizationalStructure() {
                             )}
 
                             {isAdmin && (
-                              <div className="flex gap-2 ml-2 sm:ml-4">
+                              <div className="flex flex-wrap gap-2 ml-2 sm:ml-4 min-w-0">
                                 <Input
                                   value={newFunctions[position.id] || ""}
                                   onChange={e => setNewFunctions(prev => ({ ...prev, [position.id]: e.target.value }))}
@@ -962,8 +1137,59 @@ export default function OrganizationalStructure() {
                 {destFunctions.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
               </select>
             </div>
+            {moveEmployeeTarget && (() => {
+              const preview = moveSalaryPreview(
+                moveEmployeeTarget, destGroupId || null,
+                destGroupId ? destPositionId || null : null,
+                destGroupId && destPositionId ? destFunctionId || null : null,
+              );
+              if (!preview || moveEmployeeUnchanged) return null;
+              return (
+                <div className="rounded-md border p-3 space-y-1 text-sm break-words min-w-0">
+                  <p className="font-medium">Salário na troca (nunca cai dentro da empresa)</p>
+                  {preview.complement > 0 ? (
+                    <p>Novo encaixe {formatBRL(preview.newGrossWithoutComplement)}
+                      {" "}+ complemento por irredutibilidade {formatBRL(preview.complement)}
+                      {" "}= <strong>mantém {formatBRL(preview.finalGross)}</strong>.</p>
+                  ) : (
+                    <p>Bruto {formatBRL(preview.currentGross)} →{" "}
+                      <strong>{formatBRL(preview.finalGross)}</strong>
+                      {preview.finalGross > preview.currentGross ? " (sobe)" : " (igual)"},
+                      sem complemento.</p>
+                  )}
+                  <p className="text-muted-foreground">
+                    {benefitNames.length
+                      ? `Benefícios da empresa continuam: ${benefitNames.join(", ")}. Nenhum benefício é removido nesta troca.`
+                      : "Nenhum benefício é removido nesta troca."}
+                  </p>
+                </div>
+              );
+            })()}
+            {moveEmployeeTarget && sectorOfGroup(moveEmployeeTarget.org_group_id) !== sectorOfGroup(destGroupId || null) && destGroupId && (
+              <fieldset className="space-y-2 rounded-md border p-3 min-w-0">
+                <legend className="text-sm font-medium px-1">Escala na troca de setor</legend>
+                <label className="flex items-start gap-2 text-sm break-words">
+                  <input type="radio" name="schedule-move-mode" className="mt-1 shrink-0"
+                    checked={scheduleMoveMode === "cycle_end"}
+                    disabled={movingEmployee}
+                    onChange={() => setScheduleMoveMode("cycle_end")} />
+                  <span><strong>Terminar o ciclo atual</strong> (recomendado): segue a escala
+                  vigente até o fim do período já programado e entra no novo setor no
+                  próximo ciclo. A folga de domingo já marcada não muda.</span>
+                </label>
+                <label className="flex items-start gap-2 text-sm break-words">
+                  <input type="radio" name="schedule-move-mode" className="mt-1 shrink-0"
+                    checked={scheduleMoveMode === "immediate"}
+                    disabled={movingEmployee}
+                    onChange={() => setScheduleMoveMode("immediate")} />
+                  <span><strong>Mudar já a partir de hoje</strong>: encerra a escala antiga
+                  dele de hoje em diante (dias passados e batidas ficam) e ele passa a
+                  entrar na geração do novo setor.</span>
+                </label>
+              </fieldset>
+            )}
             {moveEmployeeTarget && (
-              <p className="text-sm rounded-md bg-muted/50 p-3">
+              <p className="text-sm rounded-md bg-muted/50 p-3 break-words">
                 De: <strong>{chainLabel(moveEmployeeTarget.org_group_id, moveEmployeeTarget.org_position_id, moveEmployeeTarget.org_function_id)}</strong>
                 <br />
                 Para: <strong>{chainLabel(destGroupId || null, destGroupId ? destPositionId || null : null, destGroupId && destPositionId ? destFunctionId || null : null)}</strong>

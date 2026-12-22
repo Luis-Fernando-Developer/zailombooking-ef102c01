@@ -45,6 +45,10 @@ import {
   breakDurationError, defaultBreakMinutes, splitBreakParts,
 } from "@/lib/breakRules";
 import {
+  filterEntriesByTransitions, latestTransitionByEmployee, transitionNotice,
+  type SectorTransition,
+} from "@/lib/sectorTransition";
+import {
   AlertTriangle, CalendarRange, CheckCircle2, Clock, FileText, Info, Loader2,
   RefreshCw, Save, Sparkles, Trash2, Upload, Users, XCircle,
 } from "lucide-react";
@@ -542,6 +546,10 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
   const [preview, setPreview] = useState<Preview | null>(null);
   const [conflict, setConflict] = useState<string>("");
   const [confirming, setConfirming] = useState(false);
+  // Trocas de setor com vigência futura (migration 2306): quem termina o
+  // ciclo antigo antes de entrar neste setor.
+  const [transitions, setTransitions] = useState<SectorTransition[]>([]);
+  const [transitionsReady, setTransitionsReady] = useState<boolean | null>(null);
 
   // Equipe por setor: funcionário fixo ativo -> categoria (org_group_id)
   // -> company_groups.sector_id. Sem categoria/setor = pendência.
@@ -646,6 +654,14 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
             .eq("company_id", companyId).order("uploaded_at", { ascending: false }),
         ]);
         setBreakDbReady(!probeRes.error);
+        const { data: transitionRows, error: transitionError } = await supabase
+          .from("schedule_sector_transitions").select("*")
+          .eq("company_id", companyId)
+          .order("created_at", { ascending: false });
+        setTransitionsReady(!transitionError);
+        setTransitions(transitionError
+          ? []
+          : [...latestTransitionByEmployee((transitionRows ?? []) as any[]).values()]);
         if (agreementRes.error) {
           setAgreementsReady(false);
           setAgreements([]);
@@ -1338,7 +1354,7 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
         };
       });
 
-      const result = generateSectorSchedule({
+      const generated = generateSectorSchedule({
         config,
         employees: employeesInput as any,
         periodStart,
@@ -1346,6 +1362,50 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
         mode: genMode,
         lockedEntries: [],
       } as any);
+      // Troca de setor: quem ainda termina o ciclo antigo não entra neste
+      // setor antes da vigência (e ninguém fica em dois setores no mesmo
+      // dia). A fonte é o vínculo atual + a transição registrada.
+      const teamTransitions = transitions.filter((t) => teamIds.includes(t.employeeId));
+      const result = {
+        ...generated,
+        entries: filterEntriesByTransitions(
+          (generated.entries as any[]).map((e) => ({ ...e, date: String(e.date).slice(0, 10) })),
+          teamTransitions,
+          sector.id,
+        ),
+      };
+      // Trava de duplicidade: dia já escalado em outra escala (setor
+      // antigo/legada) para a mesma pessoa recusa a prévia em português.
+      const { data: existingEntries } = await supabase
+        .from("schedule_entries").select("employee_id,entry_date,schedule_id")
+        .in("employee_id", teamIds)
+        .gte("entry_date", periodStart).lte("entry_date", periodEnd);
+      if (existingEntries?.length) {
+        const { data: existingSchedules } = await supabase
+          .from("schedules").select("id,name,sector_id,status")
+          .in("id", [...new Set((existingEntries as any[]).map((r) => r.schedule_id))])
+          .in("status", ["approved", "partially_approved", "draft", "pending_approval"]);
+        const otherSchedules = new Map(
+          ((existingSchedules ?? []) as any[])
+            .filter((sch) => sch.sector_id !== sector.id)
+            .map((sch) => [sch.id, sch]),
+        );
+        const generatedDays = new Set(
+          result.entries.map((e: any) => `${e.employeeId}|${e.date}`),
+        );
+        const clash = (existingEntries as any[]).find((r) =>
+          otherSchedules.has(r.schedule_id)
+          && generatedDays.has(`${r.employee_id}|${String(r.entry_date).slice(0, 10)}`));
+        if (clash) {
+          const who = team.find((e) => e.id === clash.employee_id)?.name ?? "Um funcionário";
+          const other = otherSchedules.get(clash.schedule_id);
+          const msg = `${who} já tem dia escalado em "${other?.name}" neste período (${fmtDate(String(clash.entry_date).slice(0, 10))}). Ele termina o ciclo da escala atual antes de entrar neste setor — gere a partir do dia seguinte ao fim daquele período, ou mova com "mudar já a partir de hoje" na Estrutura Organizacional. Nada foi gerado por cima.`;
+          setConflict(msg);
+          setPreview(null);
+          toast({ title: "Funcionário em duas escalas no mesmo dia", description: msg, variant: "destructive" });
+          return;
+        }
+      }
 
       // Comparação com a escala anterior do setor, quando houver.
       const prev = ((prevRes.data ?? []) as any[])[0] ?? null;
@@ -1849,7 +1909,7 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
   return (
     <div className="space-y-6">
       {!dbReady && (
-        <div className="flex gap-2 border border-amber-500/40 bg-amber-500/10 rounded-md p-3 text-sm">
+        <div className="flex gap-2 border border-amber-500/40 bg-amber-500/10 rounded-md p-3 text-sm break-words">
           <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
           <p>
             As tabelas da nova escala ainda não estão no banco (migration 2292).
@@ -1860,7 +1920,7 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
       )}
 
       {dbReady && (breakDbReady === false || agreementsReady === false) && (
-        <div className="flex gap-2 border border-amber-500/40 bg-amber-500/10 rounded-md p-3 text-sm">
+        <div className="flex gap-2 border border-amber-500/40 bg-amber-500/10 rounded-md p-3 text-sm break-words">
           <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
           <p>
             A atualização do banco do novo intervalo (migration 2305) ainda não
@@ -1892,7 +1952,7 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
             <div className="space-y-1">
               <Label>Horas semanais</Label>
               <Input type="number" min="1" max="60" step="0.5" inputMode="decimal"
@@ -2219,7 +2279,7 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
 
       {/* Pendências */}
       {(withoutSector.length > 0 || sectorsWithoutConfig.length > 0 || sectors.length === 0) && (
-        <div className="flex gap-2 border border-amber-500/40 bg-amber-500/10 rounded-md p-3 text-sm">
+        <div className="flex gap-2 border border-amber-500/40 bg-amber-500/10 rounded-md p-3 text-sm break-words">
           <Users className="w-5 h-5 text-amber-600 shrink-0" />
           <div className="space-y-1">
             {sectors.length === 0 && (
@@ -2261,7 +2321,7 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
                 const cfg = savedConfigs[s.id];
                 const size = teamBySector.get(s.id)?.length ?? 0;
                 return (
-                  <Button key={s.id} size="sm"
+                  <Button key={s.id} size="sm" className="max-w-full whitespace-normal h-auto py-2 text-left"
                     variant={s.id === selectedSectorId ? "default" : "outline"}
                     onClick={() => setSelectedSectorId(s.id)}>
                     {s.name} · {size} pessoa(s)
@@ -2271,7 +2331,7 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
               })}
             </div>
 
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
               <div className="space-y-1">
                 <Label>Modelo</Label>
                 <Select value={form.model}
@@ -2543,8 +2603,8 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
             </p>
           ) : (
             <>
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                <div className="space-y-1 col-span-2 md:col-span-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+                <div className="space-y-1 sm:col-span-2 md:col-span-1 min-w-0">
                   <Label>Setor</Label>
                   <Select value={genSectorId} onValueChange={setGenSectorId}>
                     <SelectTrigger><SelectValue placeholder="Escolha o setor" /></SelectTrigger>
@@ -2567,7 +2627,7 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
                   <Input type="date" value={periodEnd}
                     onChange={(e) => setPeriodEnd(e.target.value)} />
                 </div>
-                <div className="space-y-1 col-span-2 md:col-span-1">
+                <div className="space-y-1 sm:col-span-2 md:col-span-1 min-w-0">
                   <Label>Modo</Label>
                   <Select value={genMode} onValueChange={(v) => setGenMode(v as GenerationMode)}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
@@ -2584,10 +2644,32 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
                   : "Gerar novo distribui as fases respeitando os limites de folga e a regra de domingo, mantendo a fase de quem já tem quando dá."}
                 {" "}A prévia usa a configuração <strong>salva</strong> do setor.
               </p>
+              {transitionsReady === false && (
+                <div className="flex gap-2 border border-amber-500/40 bg-amber-500/10 rounded-md p-3 text-sm break-words">
+                  <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
+                  <p className="break-words min-w-0">
+                    A vigência da troca de setor ainda não está no banco (migration 2306):
+                    quem mudou de setor entra na geração pelo vínculo atual, sem a espera
+                    do fim do ciclo. A trava de dia duplicado continua valendo.
+                  </p>
+                </div>
+              )}
+              {transitions
+                .filter((t) => t.toSectorId === genSectorId && t.effectiveDate > today)
+                .map((t) => {
+                  const who = employees.find((e) => e.id === t.employeeId)?.name ?? "Funcionário";
+                  const sectorName = sectors.find((sec) => sec.id === genSectorId)?.name ?? "setor";
+                  return (
+                    <div key={t.employeeId} className="flex gap-2 border border-border bg-muted/40 rounded-md p-3 text-sm">
+                      <Info className="w-5 h-5 text-muted-foreground shrink-0" />
+                      <p className="break-words min-w-0">{transitionNotice(who, sectorName, t.effectiveDate, today)}</p>
+                    </div>
+                  );
+                })}
               {conflict && (
                 <div className="flex gap-2 border border-destructive/50 bg-destructive/10 rounded-md p-3 text-sm">
                   <XCircle className="w-5 h-5 text-destructive shrink-0" />
-                  <p>{conflict}</p>
+                  <p className="break-words min-w-0">{conflict}</p>
                 </div>
               )}
               <div className="flex justify-end">

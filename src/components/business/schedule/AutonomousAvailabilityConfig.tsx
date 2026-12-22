@@ -189,7 +189,7 @@ export function AutonomousAvailabilityConfig({ companyId, restrictToEmployeeId, 
   if (employees.length === 0) {
     return (
       <Card className="card-glow">
-        <CardContent className="py-8 text-center">
+        <CardContent className="px-4 sm:px-6 py-8 text-center">
           <p className="text-muted-foreground">
             Nenhum colaborador cadastrado. Adicione colaboradores para configurar disponibilidade.
           </p>
@@ -205,17 +205,17 @@ export function AutonomousAvailabilityConfig({ companyId, restrictToEmployeeId, 
     <div className="space-y-6">
       {readOnly && !restrictToEmployeeId && (
         <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
+          <CardHeader className="px-4 sm:px-6">
+            <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0">
               <Users className="w-5 h-5 text-primary" />
               Colaboradores Autônomos
             </CardTitle>
-            <CardDescription className="flex items-center gap-1.5">
+            <CardDescription className="flex items-start gap-1.5 [&>svg]:mt-0.5 [&>svg]:shrink-0">
               <Lock className="w-3.5 h-3.5" />
               Apenas o próprio autônomo pode editar sua disponibilidade. Esta visualização é somente leitura.
             </CardDescription>
           </CardHeader>
-          <CardContent>
+          <CardContent className="px-4 sm:px-6">
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {employees.map((emp) => (
                 <div
@@ -228,7 +228,7 @@ export function AutonomousAvailabilityConfig({ companyId, restrictToEmployeeId, 
                   }`}
                 >
                   <div className="flex items-center gap-3">
-                    <Avatar className="h-10 w-10 border border-primary/30">
+                    <Avatar className="h-10 w-10 shrink-0 border border-primary/30">
                       <AvatarImage src={emp.avatar_url || undefined} />
                       <AvatarFallback className="bg-primary/10 text-primary">
                         {getInitials(emp.name)}
@@ -254,15 +254,15 @@ export function AutonomousAvailabilityConfig({ companyId, restrictToEmployeeId, 
       )}
 
     <Card className="card-glow">
-      <CardHeader>
+      <CardHeader className="px-4 sm:px-6">
         <CardTitle>Disponibilidade por Data</CardTitle>
         <CardDescription>
           Colaboradores podem definir sua disponibilidade por data específica.
         </CardDescription>
       </CardHeader>
-      <CardContent className="space-y-6">
+      <CardContent className="px-4 sm:px-6 space-y-6">
         <div className="flex flex-wrap items-end gap-4">
-          <div className="flex-1 min-w-[200px]">
+          <div className="min-w-0 flex-1 basis-[200px]">
             <Label>Selecione o Colaborador</Label>
             <Select value={selectedEmployee} onValueChange={setSelectedEmployee}>
               <SelectTrigger>
@@ -286,7 +286,7 @@ export function AutonomousAvailabilityConfig({ companyId, restrictToEmployeeId, 
                 Adicionar Disponibilidade
               </Button>
             </DialogTrigger>
-            <DialogContent className="max-w-md">
+            <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-md">
               <DialogHeader>
                 <DialogTitle>Nova Disponibilidade</DialogTitle>
               </DialogHeader>
@@ -298,12 +298,12 @@ export function AutonomousAvailabilityConfig({ companyId, restrictToEmployeeId, 
                     selected={newAvailability.date}
                     onSelect={(date) => date && setNewAvailability(prev => ({ ...prev, date }))}
                     locale={ptBR}
-                    className="rounded-md border"
+                    className="max-w-full overflow-x-auto rounded-md border"
                     disabled={(date) => date < new Date()}
                   />
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0 sm:gap-4">
                   <div>
                     <Label>Início</Label>
                     <Input
@@ -322,7 +322,7 @@ export function AutonomousAvailabilityConfig({ companyId, restrictToEmployeeId, 
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0 sm:gap-4">
                   <div>
                     <Label>Intervalo - Início</Label>
                     <Input
@@ -362,10 +362,10 @@ export function AutonomousAvailabilityConfig({ companyId, restrictToEmployeeId, 
             availabilities.map(avail => (
               <div 
                 key={avail.id}
-                className="flex items-center justify-between p-4 rounded-lg border border-primary/20 bg-card/50"
+                className="flex items-center justify-between gap-2 rounded-lg border border-primary/20 bg-card/50 p-3 sm:p-4"
               >
-                <div>
-                  <p className="font-medium">
+                <div className="min-w-0">
+                  <p className="break-words font-medium">
                     {format(new Date(avail.available_date + 'T00:00:00'), "EEEE, dd 'de' MMMM", { locale: ptBR })}
                   </p>
                   <p className="text-sm text-muted-foreground">

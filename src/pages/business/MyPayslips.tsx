@@ -184,7 +184,7 @@ export default function MyPayslips() {
 
   return (
     <BusinessLayout companySlug={company.slug} companyName={company.name} companyId={company.id} userRole={userRole} currentUser={currentUser}>
-      <div className="mx-auto w-full max-w-5xl space-y-4 p-4">
+      <div className="mx-auto w-full max-w-5xl space-y-4 p-4 sm:p-6">
         <div className="print:hidden">
           <h1 className="text-xl font-semibold">Meus holerites</h1>
           <p className="text-sm text-muted-foreground">
@@ -195,8 +195,8 @@ export default function MyPayslips() {
           const summary = summarizeCommissions(myCommissions);
           return (
             <Card className="print:hidden">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
+              <CardHeader className="px-4 sm:px-6">
+                <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0">
                   <Banknote className="h-5 w-5" /> Minha comissão do mês
                 </CardTitle>
                 <CardDescription>
@@ -204,15 +204,15 @@ export default function MyPayslips() {
                   <strong>{formatBRL(summary.total)}</strong>
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-1 text-sm">
+              <CardContent className="px-4 sm:px-6 space-y-1 text-sm">
                 {myCommissions.slice(0, 10).map((c, i) => (
-                  <div key={i} className="flex justify-between gap-2">
+                  <div key={i} className="flex justify-between gap-2 [&>span:first-child]:min-w-0 [&>span:first-child]:break-words [&>span:last-child]:shrink-0 [&>span:last-child]:whitespace-nowrap">
                     <span className="text-muted-foreground">Serviço em {formatDateBR(c.service_date)}</span>
                     <span>{formatBRL(Number(c.amount))}</span>
                   </div>
                 ))}
                 {myConfirmations.map((c, i) => (
-                  <div key={`conf-${i}`} className="flex justify-between gap-2">
+                  <div key={`conf-${i}`} className="flex justify-between gap-2 [&>span:first-child]:min-w-0 [&>span:first-child]:break-words [&>span:last-child]:shrink-0 [&>span:last-child]:whitespace-nowrap">
                     <span className={c.status === "contested" ? "text-destructive" : "text-muted-foreground"}>
                       {c.status === "contested"
                         ? `Contestado pelo cliente: ${c.contest_reason || ""}`
@@ -237,8 +237,8 @@ export default function MyPayslips() {
           const expiry = expiryStatus(myTimeBank, new Date().toLocaleDateString("en-CA"));
           return (
             <Card className="print:hidden">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
+              <CardHeader className="px-4 sm:px-6">
+                <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0">
                   <Clock className="h-5 w-5" /> Meu banco de horas
                 </CardTitle>
                 <CardDescription>
@@ -250,9 +250,9 @@ export default function MyPayslips() {
                       : ""}
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-1 text-sm">
+              <CardContent className="px-4 sm:px-6 space-y-1 text-sm">
                 {myTimeBank.slice(0, 10).map((e) => (
-                  <div key={e.id} className="flex justify-between gap-2">
+                  <div key={e.id} className="flex justify-between gap-2 [&>span:first-child]:min-w-0 [&>span:first-child]:break-words [&>span:last-child]:shrink-0 [&>span:last-child]:whitespace-nowrap">
                     <span className="text-muted-foreground">
                       {formatDateBR(e.entry_date)} · {TIME_BANK_KIND_LABEL[e.kind]}
                       {e.reason ? ` · ${e.reason}` : ""}
@@ -276,8 +276,8 @@ export default function MyPayslips() {
         )}
         {myEmployee && (
           <Card className="print:hidden">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
+            <CardHeader className="px-4 sm:px-6">
+              <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0">
                 <Palmtree className="h-5 w-5" /> Minhas férias
               </CardTitle>
               <CardDescription>
@@ -286,7 +286,7 @@ export default function MyPayslips() {
                 responsável.
               </CardDescription>
             </CardHeader>
-            <CardContent className="space-y-4">
+            <CardContent className="px-4 sm:px-6 space-y-4">
               <div className="space-y-2">
                 {myVacations.length === 0 && (
                   <p className="text-sm text-muted-foreground">Nenhuma férias programada ainda.</p>
@@ -300,7 +300,7 @@ export default function MyPayslips() {
                       {v.advance_thirteenth ? " · com 50% do 13º" : ""}
                       {v.decision_reason ? ` · ${v.decision_reason}` : ""}
                     </span>
-                    <span className="flex items-center gap-2">
+                    <span className="flex shrink-0 items-center gap-2">
                       <Badge variant="secondary">{VACATION_STATUS_LABEL[v.status] ?? v.status}</Badge>
                     </span>
                   </div>
@@ -310,18 +310,18 @@ export default function MyPayslips() {
           </Card>
         )}
         {!myEmployee && (
-          <Card><CardContent className="pt-6 text-sm text-muted-foreground">
+          <Card><CardContent className="px-4 sm:px-6 pt-6 text-sm text-muted-foreground">
             Seu login ainda não está vinculado a um funcionário desta empresa,
             por isso nenhum holerite aparece aqui. Peça ao RH para vincular
             seu cadastro. (Na tela RH → Holerites, o RH continua vendo todos.)
           </CardContent></Card>
         )}
         {myEmployee && payslips.length === 0 && (
-          <Card><CardContent className="pt-6 text-sm text-muted-foreground">
+          <Card><CardContent className="px-4 sm:px-6 pt-6 text-sm text-muted-foreground">
             Nenhum holerite disponibilizado ainda. Quando o RH disponibilizar, ele aparece aqui antes do pagamento.
           </CardContent></Card>
         )}
-        <div className="grid gap-4 lg:grid-cols-[300px_1fr]">
+        <div className="grid gap-4 [&>*]:min-w-0 lg:grid-cols-[300px_1fr]">
           <div className="space-y-2 print:hidden">
             {payslips.map((slip) => {
               const run = runs.get(slip.run_id);
@@ -329,10 +329,10 @@ export default function MyPayslips() {
                 <button key={slip.id} type="button" onClick={() => setSelectedId(slip.id)}
                   className={`w-full rounded-lg border p-3 text-left ${slip.id === selectedId ? "border-primary" : ""}`}>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium">
+                    <span className="min-w-0 break-words font-medium">
                       {run ? PAYROLL_KIND_LABEL[run.kind] : "Holerite"}
                     </span>
-                    {!slip.acknowledged_at && <Badge>Novo</Badge>}
+                    {!slip.acknowledged_at && <Badge className="shrink-0">Novo</Badge>}
                   </div>
                   <p className="text-sm text-muted-foreground">
                     {run ? `${MONTHS[run.competence_month - 1]}/${run.competence_year}` : ""} ·
@@ -348,8 +348,8 @@ export default function MyPayslips() {
 
           {selected && (
             <Card className="print:border-none print:shadow-none">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
+              <CardHeader className="px-4 sm:px-6">
+                <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0">
                   <ReceiptText className="h-5 w-5" />
                   {selectedRun ? PAYROLL_KIND_LABEL[selectedRun.kind] : "Holerite"}
                   {selectedRun ? ` — ${MONTHS[selectedRun.competence_month - 1]}/${selectedRun.competence_year}` : ""}
@@ -363,34 +363,34 @@ export default function MyPayslips() {
                   Disponibilizado em {formatDateBR(selected.published_at)}
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-3">
+              <CardContent className="px-4 sm:px-6 space-y-3">
                 <div className="space-y-1 text-sm">
                   {selectedItems.filter((i) => i.kind !== "info").map((item) => (
-                    <div key={item.id} className="flex justify-between gap-4">
+                    <div key={item.id} className="flex justify-between gap-4 [&>span:first-child]:min-w-0 [&>span:first-child]:break-words [&>span:last-child]:shrink-0 [&>span:last-child]:whitespace-nowrap">
                       <span>{item.kind === "deduction" ? "− " : "+ "}{item.name}
                         {item.reference ? <span className="text-muted-foreground"> ({item.reference})</span> : ""}</span>
                       <span>{formatBRL(Number(item.amount))}</span>
                     </div>
                   ))}
-                  <div className="flex justify-between gap-4 border-t pt-2 font-medium">
+                  <div className="flex justify-between gap-4 border-t pt-2 font-medium [&>span:first-child]:min-w-0 [&>span:first-child]:break-words [&>span:last-child]:shrink-0 [&>span:last-child]:whitespace-nowrap">
                     <span>Total de proventos</span><span>{formatBRL(Number(selected.gross_total))}</span>
                   </div>
-                  <div className="flex justify-between gap-4">
+                  <div className="flex justify-between gap-4 [&>span:first-child]:min-w-0 [&>span:first-child]:break-words [&>span:last-child]:shrink-0 [&>span:last-child]:whitespace-nowrap">
                     <span>Total de descontos</span><span>{formatBRL(Number(selected.deductions_total))}</span>
                   </div>
-                  <div className="flex justify-between gap-4 border-t pt-2 text-base font-semibold">
+                  <div className="flex justify-between gap-4 border-t pt-2 text-base font-semibold [&>span:first-child]:min-w-0 [&>span:first-child]:break-words [&>span:last-child]:shrink-0 [&>span:last-child]:whitespace-nowrap">
                     <span>Líquido a receber</span><span>{formatBRL(Number(selected.net_total))}</span>
                   </div>
                 </div>
                 {selectedItems.some((i) => i.kind === "info") && (
                   <div className="space-y-1 border-t pt-2 text-sm text-muted-foreground">
                     {selectedItems.filter((i) => i.kind === "info").map((item) => (
-                      <div key={item.id} className="flex justify-between gap-4">
+                      <div key={item.id} className="flex justify-between gap-4 [&>span:first-child]:min-w-0 [&>span:first-child]:break-words [&>span:last-child]:shrink-0 [&>span:last-child]:whitespace-nowrap">
                         <span>{item.name}{item.reference ? ` (${item.reference})` : ""}</span>
                         <span>{Number(item.amount) > 0 ? formatBRL(Number(item.amount)) : ""}</span>
                       </div>
                     ))}
-                    <div className="flex justify-between gap-4">
+                    <div className="flex justify-between gap-4 [&>span:first-child]:min-w-0 [&>span:first-child]:break-words [&>span:last-child]:shrink-0 [&>span:last-child]:whitespace-nowrap">
                       <span>Bases: INSS/FGTS {formatBRL(Number(selected.inss_base))} · IRRF {formatBRL(Number(selected.irrf_base))}</span>
                       <span>FGTS {formatBRL(Number(selected.fgts_amount))}</span>
                     </div>
@@ -419,7 +419,7 @@ export default function MyPayslips() {
                     <Printer className="mr-2 h-4 w-4" /> Imprimir / salvar PDF
                   </Button>
                   {selected.acknowledged_at ? (
-                    <Badge variant="secondary" className="items-center gap-1">
+                    <Badge variant="secondary" className="max-w-full items-center gap-1 whitespace-normal text-left">
                       <CheckCircle2 className="h-4 w-4" />
                       Ciência registrada em {formatDateBR(selected.acknowledged_at)}
                     </Badge>

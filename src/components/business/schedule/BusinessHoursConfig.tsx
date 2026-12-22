@@ -148,19 +148,19 @@ export function BusinessHoursConfig({ companyId }: BusinessHoursConfigProps) {
 
   return (
     <Card className="card-glow">
-      <CardHeader>
+      <CardHeader className="px-4 sm:px-6">
         <CardTitle>Horário de Funcionamento</CardTitle>
         <CardDescription>
           Configure os horários de abertura e fechamento do estabelecimento por dia da semana.
           Os intervalos dos colaboradores são gerenciados na aba <strong>Intervalos</strong>.
         </CardDescription>
       </CardHeader>
-      <CardContent className="space-y-6">
+      <CardContent className="px-4 sm:px-6 space-y-6">
         <div className="space-y-4">
           {hours.map((hour, index) => (
             <div 
               key={hour.day_of_week} 
-              className={`p-4 rounded-lg border transition-colors ${
+              className={`rounded-lg border p-3 transition-colors sm:p-4 ${
                 hour.is_open ? 'border-primary/30 bg-card/50' : 'border-muted bg-muted/20'
               }`}
             >
@@ -179,19 +179,19 @@ export function BusinessHoursConfig({ companyId }: BusinessHoursConfigProps) {
                 {hour.is_open && (
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-2">
                     <Label className="text-sm text-muted-foreground">Horário:</Label>
-                    <div className="flex items-center gap-2">
+                    <div className="flex w-full items-center gap-2">
                       <Input
                         type="time"
                         value={hour.open_time}
                         onChange={(e) => handleHourChange(index, 'open_time', e.target.value)}
-                        className="w-32 sm:w-28"
+                        className="min-w-0 flex-1 sm:w-28 sm:flex-none"
                       />
                       <span className="text-muted-foreground">às</span>
                       <Input
                         type="time"
                         value={hour.close_time}
                         onChange={(e) => handleHourChange(index, 'close_time', e.target.value)}
-                        className="w-32 sm:w-28"
+                        className="min-w-0 flex-1 sm:w-28 sm:flex-none"
                       />
                     </div>
                   </div>

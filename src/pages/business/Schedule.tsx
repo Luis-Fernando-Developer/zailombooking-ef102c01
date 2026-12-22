@@ -163,62 +163,62 @@ export default function BusinessSchedule() {
       companyId={company.id}
       userRole={role}
     >
-      <div className="space-y-6 px-10 w-full py-8">
+      <div className="w-full space-y-6 px-4 py-6 sm:px-6 sm:py-8 lg:px-10">
         <div>
-          <h1 className="text-3xl font-bold text-gradient">Horários e Disponibilidade</h1>
+          <h1 className="text-2xl font-bold text-gradient sm:text-3xl">Horários e Disponibilidade</h1>
           <p className="text-muted-foreground mt-2">
             Configure horários de funcionamento, jornadas e ausências
           </p>
         </div>
 
         <Tabs defaultValue={defaultTab} className="w-full">
-          <TabsList className="grid lg:w-full items-center justify-center h-full" style={{ gridTemplateColumns: `repeat(${visibleTabsCount}, minmax(0, 1fr))` }}>
+          <TabsList className="grid h-full w-full max-w-full items-center justify-center" style={{ gridTemplateColumns: `repeat(${visibleTabsCount}, minmax(0, 1fr))` }}>
             {canSeeBusinessHours && (
-              <TabsTrigger value="business-hours" className="flex items-end justify-center h-full px-2 py-0 gap-2">
-                <Clock className="w-4 h-full" />
-                <span className="hidden sm:flex pt-0.5 sm:items-center sm:justify-center h-full">Estabelecimento</span>
+              <TabsTrigger value="business-hours" className="flex h-full min-w-0 items-center justify-center gap-2 px-1 py-2 sm:px-2">
+                <Clock className="h-4 w-4 shrink-0" />
+                <span className="hidden h-full pt-0.5 lg:flex lg:items-center lg:justify-center">Estabelecimento</span>
               </TabsTrigger>
             )}
             {canSeeFixed && (
-              <TabsTrigger value="fixed-schedules" className="flex items-center gap-2">
-                <Users className="w-4 h-full" />
-                <span className="hidden sm:flex pt-0.5 sm:items-center sm:justify-center h-full">Fixos</span>
+              <TabsTrigger value="fixed-schedules" className="flex min-w-0 items-center justify-center gap-2 px-1 sm:px-3">
+                <Users className="h-4 w-4 shrink-0" />
+                <span className="hidden h-full pt-0.5 lg:flex lg:items-center lg:justify-center">Fixos</span>
               </TabsTrigger>
             )}
             {canSeeAutonomous && (
-              <TabsTrigger value="autonomous" className="flex items-center gap-2">
-                <Calendar className="w-4 h-full" />
-                <span className="hidden sm:flex pt-0.5 sm:items-center sm:justify-center h-full">Autônomos</span>
+              <TabsTrigger value="autonomous" className="flex min-w-0 items-center justify-center gap-2 px-1 sm:px-3">
+                <Calendar className="h-4 w-4 shrink-0" />
+                <span className="hidden h-full pt-0.5 lg:flex lg:items-center lg:justify-center">Autônomos</span>
               </TabsTrigger>
             )}
             {canSeeAbsences && (
-              <TabsTrigger value="absences" className="flex items-center gap-2">
-                <UserX className="w-4 h-full" />
-                <span className="hidden sm:flex pt-0.5 sm:items-center sm:justify-center h-full">Ausências</span>
+              <TabsTrigger value="absences" className="flex min-w-0 items-center justify-center gap-2 px-1 sm:px-3">
+                <UserX className="h-4 w-4 shrink-0" />
+                <span className="hidden h-full pt-0.5 lg:flex lg:items-center lg:justify-center">Ausências</span>
               </TabsTrigger>
             )}
             {canSeeBlocked && (
-              <TabsTrigger value="blocked" className="flex items-center gap-2">
-                <Ban className="w-4 h-full" />
-                <span className="hidden sm:flex pt-0.5 sm:items-center sm:justify-center h-full">Bloqueios</span>
+              <TabsTrigger value="blocked" className="flex min-w-0 items-center justify-center gap-2 px-1 sm:px-3">
+                <Ban className="h-4 w-4 shrink-0" />
+                <span className="hidden h-full pt-0.5 lg:flex lg:items-center lg:justify-center">Bloqueios</span>
               </TabsTrigger>
             )}
             {canSeeScales && (
-              <TabsTrigger value="scales" className="flex items-center gap-2">
-                <CalendarRange className="w-4 h-full" />
-                <span className="hidden sm:flex pt-0.5 sm:items-center sm:justify-center h-full">Escalas</span>
+              <TabsTrigger value="scales" className="flex min-w-0 items-center justify-center gap-2 px-1 sm:px-3">
+                <CalendarRange className="h-4 w-4 shrink-0" />
+                <span className="hidden h-full pt-0.5 lg:flex lg:items-center lg:justify-center">Escalas</span>
               </TabsTrigger>
             )}
             {canSeeBreaks && (
-              <TabsTrigger value="breaks" className="flex items-center gap-2">
-                <Coffee className="w-4 h-full" />
-                <span className="hidden sm:flex pt-0.5 sm:items-center sm:justify-center h-full">Intervalos</span>
+              <TabsTrigger value="breaks" className="flex min-w-0 items-center justify-center gap-2 px-1 sm:px-3">
+                <Coffee className="h-4 w-4 shrink-0" />
+                <span className="hidden h-full pt-0.5 lg:flex lg:items-center lg:justify-center">Intervalos</span>
               </TabsTrigger>
             )}
             {canSeeRules && (
-              <TabsTrigger value="rules" className="flex items-center gap-2">
-                <Settings className="w-4 h-full" />
-                <span className="hidden sm:flex pt-0.5 sm:items-center sm:justify-center h-full">Regras</span>
+              <TabsTrigger value="rules" className="flex min-w-0 items-center justify-center gap-2 px-1 sm:px-3">
+                <Settings className="h-4 w-4 shrink-0" />
+                <span className="hidden h-full pt-0.5 lg:flex lg:items-center lg:justify-center">Regras</span>
               </TabsTrigger>
             )}
           </TabsList>

@@ -172,27 +172,6 @@ export async function ensureScheduleRevisionRequested(scheduleId: string, tenant
   return (data ?? null) as ScheduleRow | null;
 }
 
-export async function createSchedule(input: {
-  tenant_id: string;
-  name: string;
-  period_start: string;
-  period_end: string;
-  template_id?: string | null;
-}) {
-  const { data: { user } } = await supabase.auth.getUser();
-  const { data, error } = await supabase.from("schedules").insert({
-    tenant_id: input.tenant_id,
-    name: input.name,
-    period_start: input.period_start,
-    period_end: input.period_end,
-    template_id: input.template_id ?? null,
-    status: "draft",
-    created_by: user?.id ?? null,
-  }).select("*").single();
-  if (error) throw error;
-  return data as ScheduleRow;
-}
-
 export async function deleteSchedule(id: string) {
   const { error } = await supabase.from("schedules").delete().eq("id", id);
   if (error) throw error;

@@ -40,7 +40,7 @@ export function ExportScheduleDialog({ open, onOpenChange, schedule, tenantId }:
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Baixar escala</DialogTitle>
           <DialogDescription>Escolha o formato e os dados a exportar.</DialogDescription>
@@ -62,18 +62,18 @@ export function ExportScheduleDialog({ open, onOpenChange, schedule, tenantId }:
 
           <div className="space-y-2">
             <Label>Nome do colaborador</Label>
-            <RadioGroup value={nameFormat} onValueChange={(v) => setNameFormat(v as NameFormat)} className="grid grid-cols-2 gap-2">
+            <RadioGroup value={nameFormat} onValueChange={(v) => setNameFormat(v as NameFormat)} className="grid grid-cols-1 gap-2 min-[420px]:grid-cols-2">
               <label className="flex items-center gap-2 text-sm"><RadioGroupItem value="first" /> Primeiro nome</label>
               <label className="flex items-center gap-2 text-sm"><RadioGroupItem value="second" /> Sobrenome</label>
               <label className="flex items-center gap-2 text-sm"><RadioGroupItem value="last" /> Último nome</label>
               <label className="flex items-center gap-2 text-sm"><RadioGroupItem value="full" /> Nome completo</label>
-              <label className="flex items-center gap-2 text-sm col-span-2"><RadioGroupItem value="nickname" /> Apelido (fallback: nome + sobrenome)</label>
+              <label className="flex items-center gap-2 text-sm min-[420px]:col-span-2"><RadioGroupItem value="nickname" /> Apelido (fallback: nome + sobrenome)</label>
             </RadioGroup>
           </div>
 
           <div className="space-y-2">
             <Label>Incluir horário de entrada e saída?</Label>
-            <RadioGroup value={includeHours} onValueChange={(v) => setIncludeHours(v as "yes" | "no")} className="flex gap-4">
+            <RadioGroup value={includeHours} onValueChange={(v) => setIncludeHours(v as "yes" | "no")} className="flex flex-wrap gap-4">
               <label className="flex items-center gap-2 text-sm"><RadioGroupItem value="yes" /> Sim</label>
               <label className="flex items-center gap-2 text-sm"><RadioGroupItem value="no" /> Não (apenas "T")</label>
             </RadioGroup>

@@ -209,13 +209,13 @@ export function BlockedSlotsManager({ companyId, readOnly = false }: BlockedSlot
 
   return (
     <Card className="card-glow">
-      <CardHeader>
+      <CardHeader className="px-4 sm:px-6">
         <CardTitle>Bloqueios de Horário</CardTitle>
         <CardDescription>
           Bloqueie datas ou horários específicos (feriados, eventos, manutenção, etc).
         </CardDescription>
       </CardHeader>
-      <CardContent className="space-y-6">
+      <CardContent className="px-4 sm:px-6 space-y-6">
         {!readOnly && (
         <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
           <DialogTrigger asChild>
@@ -224,7 +224,7 @@ export function BlockedSlotsManager({ companyId, readOnly = false }: BlockedSlot
               Adicionar Bloqueio
             </Button>
           </DialogTrigger>
-          <DialogContent>
+          <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-lg">
             <DialogHeader>
               <DialogTitle>Novo Bloqueio</DialogTitle>
             </DialogHeader>
@@ -276,7 +276,7 @@ export function BlockedSlotsManager({ companyId, readOnly = false }: BlockedSlot
                 />
               </div>
 
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 [&>button]:shrink-0">
                 <Switch
                   checked={newSlot.all_day}
                   onCheckedChange={(checked) => setNewSlot(prev => ({ ...prev, all_day: checked }))}
@@ -285,7 +285,7 @@ export function BlockedSlotsManager({ companyId, readOnly = false }: BlockedSlot
               </div>
 
               {!newSlot.all_day && (
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0 sm:gap-4">
                   <div>
                     <Label>Início</Label>
                     <Input
@@ -334,29 +334,29 @@ export function BlockedSlotsManager({ companyId, readOnly = false }: BlockedSlot
               return (
                 <div 
                   key={slot.id}
-                  className="flex items-center justify-between p-4 rounded-lg border border-destructive/30 bg-destructive/5"
+                  className="flex items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 sm:p-4"
                 >
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
                       {isCompanyWide(slot) ? (
                         <Badge className="bg-destructive text-white">
                           <Building className="w-3 h-3 mr-1" />
                           Toda Empresa
                         </Badge>
                       ) : (
-                        <Badge variant="outline">
+                        <Badge variant="outline" className="max-w-full whitespace-normal text-left break-words">
                           <User className="w-3 h-3 mr-1" />
                           {slot.employee_name}
                         </Badge>
                       )}
                     </div>
-                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                    <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground [&>svg]:shrink-0">
                       <Calendar className="w-4 h-4" />
                       {date}
                       <span>({time})</span>
                     </div>
                     {slot.reason && (
-                      <p className="text-sm text-muted-foreground">{slot.reason}</p>
+                      <p className="break-words text-sm text-muted-foreground">{slot.reason}</p>
                     )}
                   </div>
                   {!readOnly && (

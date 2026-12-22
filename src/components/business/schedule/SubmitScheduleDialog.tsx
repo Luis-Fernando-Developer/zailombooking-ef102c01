@@ -78,7 +78,7 @@ export function SubmitScheduleDialog({ open, onOpenChange, tenantId, scheduleId,
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Enviar escala para aprovação</DialogTitle>
           <DialogDescription>{scheduleName}</DialogDescription>
@@ -87,7 +87,7 @@ export function SubmitScheduleDialog({ open, onOpenChange, tenantId, scheduleId,
         <RadioGroup value={mode} onValueChange={(v) => setMode(v as typeof mode)} className="space-y-3">
           <div className="flex items-start gap-3 p-3 rounded-lg border">
             <RadioGroupItem value="levels_above" id="r-levels" className="mt-1" />
-            <div className="flex-1">
+            <div className="min-w-0 flex-1">
               <Label htmlFor="r-levels" className="font-medium cursor-pointer">
                 Enviar para cargos de nível maior
               </Label>
@@ -99,7 +99,7 @@ export function SubmitScheduleDialog({ open, onOpenChange, tenantId, scheduleId,
 
           <div className="flex items-start gap-3 p-3 rounded-lg border">
             <RadioGroupItem value="specific_users" id="r-specific" className="mt-1" />
-            <div className="flex-1">
+            <div className="min-w-0 flex-1">
               <Label htmlFor="r-specific" className="font-medium cursor-pointer">
                 Setor específico — selecionar pessoas
               </Label>
@@ -157,7 +157,7 @@ function SectorPicker({
     return (
       <div className="border rounded-md p-3 space-y-2">
         <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Selecione o setor</p>
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 gap-2 min-[420px]:grid-cols-2">
           {sectors.map((s) => (
             <button
               key={s}
@@ -165,7 +165,7 @@ function SectorPicker({
               onClick={() => setSector(s)}
               className="text-left text-sm px-3 py-2 rounded-md border hover:bg-muted/50 transition-colors"
             >
-              <div className="font-medium">{s}</div>
+              <div className="break-words font-medium">{s}</div>
               <div className="text-xs text-muted-foreground">{grouped[s].length} pessoa(s)</div>
             </button>
           ))}
@@ -177,7 +177,7 @@ function SectorPicker({
   const users = grouped[sector] ?? [];
   return (
     <div className="border rounded-md p-3 space-y-2">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{sector}</p>
         <button type="button" className="text-xs underline text-muted-foreground" onClick={() => setSector(null)}>
           ← trocar setor
@@ -187,7 +187,7 @@ function SectorPicker({
         {users.map((u) => (
           <label key={u.user_id} className="flex items-center gap-2 text-sm cursor-pointer hover:bg-muted/50 rounded px-2 py-1">
             <Checkbox checked={selectedUserIds.has(u.user_id)} onCheckedChange={() => toggleUser(u.user_id)} />
-            <span>{u.name}</span>
+            <span className="min-w-0 break-words">{u.name}</span>
           </label>
         ))}
       </div>

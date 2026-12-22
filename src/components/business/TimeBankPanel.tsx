@@ -191,17 +191,17 @@ export function TimeBankPanel({
   return (
     <div className="space-y-6">
       <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2"><Clock className="h-5 w-5" /> Banco de horas</CardTitle>
+        <CardHeader className="px-4 sm:px-6">
+          <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0"><Clock className="h-5 w-5" /> Banco de horas</CardTitle>
           <CardDescription>
             Saldo acumulado das horas extras dos setores em banco de horas. Crédito nasce do ponto;
             retorno de intervalo além do devido debita do saldo (intervalo excedente, pode ficar
             devendo); compensação é registrada aqui com motivo. Saldo positivo na rescisão é pago no acerto.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4">
+        <CardContent className="px-4 sm:px-6 space-y-4">
           <div className="flex flex-wrap items-end gap-3">
-            <div className="min-w-56 flex-1">
+            <div className="min-w-0 flex-1 basis-56">
               <Label>Funcionário</Label>
               <Select value={employeeId} onValueChange={setEmployeeId}>
                 <SelectTrigger><SelectValue placeholder="Selecione" /></SelectTrigger>
@@ -214,7 +214,7 @@ export function TimeBankPanel({
                 </SelectContent>
               </Select>
             </div>
-            <Button onClick={() => void sync()} disabled={busy !== null}>
+            <Button className="h-auto min-h-10 max-w-full whitespace-normal text-left" onClick={() => void sync()} disabled={busy !== null}>
               <RefreshCw className="mr-2 h-4 w-4" />
               {busy === "sync" ? "Sincronizando..." : "Sincronizar créditos do ponto"}
             </Button>
@@ -242,7 +242,7 @@ export function TimeBankPanel({
             )}
           </div>
 
-          <div className="grid gap-3 rounded-md border p-3 sm:grid-cols-4">
+          <div className="grid gap-3 rounded-md border p-2.5 [&>*]:min-w-0 sm:grid-cols-4 sm:p-3">
             <div>
               <Label>Data da compensação</Label>
               <Input type="date" value={comp.date}
@@ -271,7 +271,7 @@ export function TimeBankPanel({
               </p>
             ) : mine.map((e) => (
               <div key={e.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm">
-                <span>
+                <span className="min-w-0 break-words">
                   {fmtDate(e.entry_date)} · {timeBankEntryLabel(e)}
                   {e.reason ? ` · ${e.reason}` : ""}
                   {e.kind === "credit" && e.expires_at ? ` · compensar até ${fmtDate(e.expires_at)}` : ""}
@@ -279,7 +279,7 @@ export function TimeBankPanel({
                     ? ` · folha-alvo ${competenceLabel({ year: e.target_year, month: e.target_month })}`
                     : ""}
                 </span>
-                <span className={e.minutes >= 0 ? "font-medium text-emerald-600" : "font-medium text-destructive"}>
+                <span className={`shrink-0 whitespace-nowrap ${e.minutes >= 0 ? "font-medium text-emerald-600" : "font-medium text-destructive"}`}>
                   {e.minutes >= 0 ? "+" : ""}{formatBankMinutes(e.minutes)}
                 </span>
               </div>
@@ -289,8 +289,8 @@ export function TimeBankPanel({
       </Card>
 
       <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
+        <CardHeader className="px-4 sm:px-6">
+          <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0">
             Configuração da empresa e ciclo do saldo
             <Popover>
               <PopoverTrigger asChild>
@@ -299,7 +299,7 @@ export function TimeBankPanel({
                   <Info className="h-4 w-4" />
                 </button>
               </PopoverTrigger>
-              <PopoverContent className="max-w-sm text-sm">
+              <PopoverContent className="max-w-[calc(100vw-2rem)] text-sm sm:max-w-sm">
                 O saldo usa o mesmo corte de apuração da folha — não existe um
                 segundo calendário. Exemplo: corte dia 15 e defasagem de 1 mês:
                 horas de 01/12 a 15/12 apuram em dezembro e entram na folha de
@@ -317,7 +317,7 @@ export function TimeBankPanel({
             o saldo fica disponível para compensar ou pagar.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4">
+        <CardContent className="px-4 sm:px-6 space-y-4">
           {cycleMissing && (
             <p className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
               A migration 2303 (ciclo do saldo) ainda não foi aplicada no banco:
@@ -325,15 +325,15 @@ export function TimeBankPanel({
             </p>
           )}
           <div className="flex flex-wrap items-end gap-4">
-            <div>
+            <div className="max-w-full">
               <Label>Prazo de compensação (meses)</Label>
-              <Input className="w-28" inputMode="numeric" value={months}
+              <Input className="w-28 max-w-full" inputMode="numeric" value={months}
                 onChange={(e) => setMonths(e.target.value)} />
             </div>
-            <div>
+            <div className="max-w-full">
               <Label>Corte de apuração do ponto</Label>
               <Select value={cutDay} onValueChange={setCutDay}>
-                <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
+                <SelectTrigger className="w-56 max-w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="closed">Mês fechado (1º ao último dia)</SelectItem>
                   {Array.from({ length: 28 }, (_, i) => i + 1).map((day) => (
@@ -344,10 +344,10 @@ export function TimeBankPanel({
                 </SelectContent>
               </Select>
             </div>
-            <div>
+            <div className="max-w-full">
               <Label>Defasagem até a folha-alvo</Label>
               <Select value={lag} onValueChange={setLag}>
-                <SelectTrigger className="w-52"><SelectValue /></SelectTrigger>
+                <SelectTrigger className="w-52 max-w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="0">Sem defasagem (folha da apuração)</SelectItem>
                   <SelectItem value="1">1 mês depois</SelectItem>
@@ -355,7 +355,7 @@ export function TimeBankPanel({
                 </SelectContent>
               </Select>
             </div>
-            <label className="flex items-center gap-2 text-sm">
+            <label className="flex max-w-full items-center gap-2 text-sm [&>button]:shrink-0">
               <Switch checked={allowNegative} onCheckedChange={setAllowNegative} />
               Permitir saldo negativo na compensação manual (com alerta)
             </label>

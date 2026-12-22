@@ -285,3 +285,41 @@ export function inssProgressive(
     competenceYear: sorted[0].competence_year,
   };
 }
+
+/** Nome da verba pessoal que mantém o bruto na troca interna. */
+export const IRREDUCIBILITY_ADDITIONAL_NAME = "Complemento por irredutibilidade";
+
+export interface MoveSalaryResult {
+  /** Bruto antes da troca (inclui complemento antigo, se houver). */
+  currentGross: number;
+  /** Bruto do novo encaixe sem o complemento. */
+  newGrossWithoutComplement: number;
+  /** Complemento necessário depois da troca (0 = absorvido). */
+  complement: number;
+  /** Bruto final: nunca menor que o atual dentro da mesma empresa. */
+  finalGross: number;
+}
+
+/**
+ * Irredutibilidade salarial na movimentação interna (2026-12-22):
+ * salário pode subir ou ficar igual, nunca cair dentro da mesma
+ * empresa. Se o novo encaixe paga menos, a diferença vira adicional
+ * pessoal "Complemento por irredutibilidade"; se paga igual ou mais,
+ * o complemento antigo é absorvido (recalculado, sem duplicar).
+ * Ex.: 2.800 -> categoria 2.307 mantém 2.800 (complemento 493);
+ * depois -> 3.200 sobe sem complemento; depois -> 2.500 mantém 3.200.
+ */
+export function moveSalaryResult(
+  currentGross: number,
+  newGrossWithoutComplement: number,
+): MoveSalaryResult {
+  const current = roundMoney(currentGross);
+  const next = roundMoney(newGrossWithoutComplement);
+  const finalGross = Math.max(current, next);
+  return {
+    currentGross: current,
+    newGrossWithoutComplement: next,
+    complement: roundMoney(finalGross - next),
+    finalGross,
+  };
+}

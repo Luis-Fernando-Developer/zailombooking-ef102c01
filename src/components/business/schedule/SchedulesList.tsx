@@ -2,13 +2,11 @@ import { useEffect, useState } from "react";
 import { format, parseISO } from "date-fns";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
-import { Plus, Trash2, Edit3, Download, Undo2 } from "lucide-react";
+import { Trash2, Edit3, Download, Undo2 } from "lucide-react";
 import {
-  fetchSchedules, createSchedule, deleteSchedule, revokeSchedule,
+  fetchSchedules, deleteSchedule, revokeSchedule,
   ScheduleRow, SCHEDULE_STATUS_LABEL,
 } from "@/lib/api/schedules";
 import { ScheduleMatrixEditor } from "./ScheduleMatrixEditor";
@@ -19,30 +17,11 @@ interface Props { tenantId: string; canManage: boolean; currentEmployeeId?: stri
 export function SchedulesList({ tenantId, canManage, currentEmployeeId }: Props) {
   const { toast } = useToast();
   const [items, setItems] = useState<ScheduleRow[]>([]);
-  const [creating, setCreating] = useState(false);
-  const [name, setName] = useState("");
-  const [start, setStart] = useState("");
-  const [end, setEnd] = useState("");
-  const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<ScheduleRow | null>(null);
   const [exporting, setExporting] = useState<ScheduleRow | null>(null);
 
   const load = () => fetchSchedules(tenantId).then(setItems).catch(() => {});
   useEffect(() => { load(); }, [tenantId]);
-
-  const handleCreate = async () => {
-    if (!name.trim() || !start || !end) return;
-    setBusy(true);
-    try {
-      const s = await createSchedule({ tenant_id: tenantId, name: name.trim(), period_start: start, period_end: end });
-      setCreating(false);
-      setName(""); setStart(""); setEnd("");
-      await load();
-      setEditing(s);
-    } catch (e: any) {
-      toast({ title: "Erro", description: e.message, variant: "destructive" });
-    } finally { setBusy(false); }
-  };
 
   const handleDelete = async (id: string) => {
     if (!confirm("Excluir esta escala?")) return;
@@ -68,54 +47,34 @@ export function SchedulesList({ tenantId, canManage, currentEmployeeId }: Props)
 
   return (
     <Card>
-      <CardHeader className="flex flex-row items-start justify-between">
-        <div>
-          <CardTitle className="text-base">Escalas Mensais</CardTitle>
-          <CardDescription>Crie, edite e envie escalas para aprovação.</CardDescription>
+      <CardHeader>
+        <div className="min-w-0">
+          <CardTitle className="text-base">Escalas geradas</CardTitle>
+          <CardDescription className="break-words">
+            Escalas nascem da prévia por setor acima (5x2 / 12x36). Aqui você confere,
+            ajusta o rascunho e envia para aprovação — não existe mais criar escala
+            manual selecionando colaboradores.
+          </CardDescription>
         </div>
-        {canManage && !creating && (
-          <Button size="sm" onClick={() => setCreating(true)}><Plus className="w-4 h-4 mr-1" /> Nova escala</Button>
-        )}
       </CardHeader>
       <CardContent className="space-y-3">
-        {creating && (
-          <div className="border border-border rounded-md p-3 space-y-3">
-            <div className="grid sm:grid-cols-3 gap-2">
-              <div className="space-y-1">
-                <Label>Nome</Label>
-                <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Janeiro/2026" />
-              </div>
-              <div className="space-y-1">
-                <Label>Início</Label>
-                <Input type="date" value={start} onChange={(e) => setStart(e.target.value)} />
-              </div>
-              <div className="space-y-1">
-                <Label>Fim</Label>
-                <Input type="date" value={end} onChange={(e) => setEnd(e.target.value)} />
-              </div>
-            </div>
-            <div className="flex gap-2 justify-end">
-              <Button variant="ghost" onClick={() => setCreating(false)}>Cancelar</Button>
-              <Button onClick={handleCreate} disabled={busy || !name.trim() || !start || !end}>Criar</Button>
-            </div>
-          </div>
-        )}
-
-        {items.length === 0 && !creating && (
-          <p className="text-sm text-muted-foreground text-center py-6">Nenhuma escala criada ainda.</p>
+        {items.length === 0 && (
+          <p className="text-sm text-muted-foreground text-center py-6 break-words">
+            Nenhuma escala gerada ainda. Configure o setor acima e gere a prévia.
+          </p>
         )}
 
         <div className="space-y-2">
           {items.map((s) => (
-            <div key={s.id} className="flex items-center justify-between border border-border rounded-md p-3">
-              <div>
-                <p className="font-medium text-sm">{s.name}</p>
+            <div key={s.id} className="flex flex-col gap-3 border border-border rounded-md p-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0">
+                <p className="font-medium text-sm break-words">{s.name}</p>
                 <p className="text-xs text-muted-foreground">
                   {format(parseISO(s.period_start), "dd/MM/yy")} → {format(parseISO(s.period_end), "dd/MM/yy")} ·{" "}
                   <span className="px-1.5 py-0.5 rounded bg-muted">{SCHEDULE_STATUS_LABEL[s.status]}</span>
                 </p>
               </div>
-              <div className="flex gap-2 flex-wrap justify-end">
+              <div className="flex gap-2 flex-wrap sm:justify-end">
                 <Button variant="outline" size="sm" onClick={() => setExporting(s)}>
                   <Download className="w-4 h-4 mr-1" /> Baixar
                 </Button>

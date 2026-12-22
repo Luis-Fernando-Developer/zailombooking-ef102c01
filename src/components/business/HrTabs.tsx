@@ -73,7 +73,7 @@ export function HrTabs({ companySlug, companyId, currentUser, isAdministrator }:
   return (
     <nav
       aria-label="Áreas de Recursos Humanos"
-      className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      className="-mx-1 flex max-w-full gap-1 overflow-x-auto px-1 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
       {tabs.map((tab) => {
         const active = isActive(tab.path);

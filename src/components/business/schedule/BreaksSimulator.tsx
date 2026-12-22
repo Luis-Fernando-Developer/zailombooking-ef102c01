@@ -139,8 +139,8 @@ export function BreaksSimulator({ companyId, employees, breaks, canManage }: Pro
 
   return (
     <Card className="card-glow">
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2">
+      <CardHeader className="px-4 sm:px-6">
+        <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0">
           <Activity className="w-5 h-5 text-primary" />
           Simulador de cobertura & distribuição
         </CardTitle>
@@ -150,7 +150,7 @@ export function BreaksSimulator({ companyId, employees, breaks, canManage }: Pro
           pausas flexíveis automaticamente para reduzir gargalos.
         </CardDescription>
       </CardHeader>
-      <CardContent className="space-y-4">
+      <CardContent className="px-4 sm:px-6 space-y-4">
         <div className="flex flex-wrap items-end gap-3">
           <div>
             <Label className="text-sm mb-1 block">Dia da semana</Label>
@@ -178,7 +178,7 @@ export function BreaksSimulator({ companyId, employees, breaks, canManage }: Pro
               type="time"
               value={dayStart}
               onChange={(e) => setDayStart(e.target.value)}
-              className="w-28"
+              className="w-28 max-w-full"
             />
           </div>
           <div>
@@ -187,7 +187,7 @@ export function BreaksSimulator({ companyId, employees, breaks, canManage }: Pro
               type="time"
               value={dayEnd}
               onChange={(e) => setDayEnd(e.target.value)}
-              className="w-28"
+              className="w-28 max-w-full"
             />
           </div>
           <div>
@@ -198,11 +198,11 @@ export function BreaksSimulator({ companyId, employees, breaks, canManage }: Pro
               max={employees.length || 1}
               value={minCoverage}
               onChange={(e) => setMinCoverage(Math.max(1, Number(e.target.value) || 1))}
-              className="w-24"
+              className="w-24 max-w-full"
             />
           </div>
           {canManage && (
-            <Button onClick={handleDistribute} variant="secondary">
+            <Button onClick={handleDistribute} variant="secondary" className="h-auto min-h-10 max-w-full whitespace-normal text-left">
               <Wand2 className="w-4 h-4 mr-2" />
               Distribuir flex automaticamente
             </Button>
@@ -228,7 +228,7 @@ export function BreaksSimulator({ companyId, employees, breaks, canManage }: Pro
           </p>
         ) : (
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
               <span>Slot ({slotMin} min)</span>
               <span>Ativos / Escalados • Pico em pausa: {peak}</span>
             </div>
@@ -238,7 +238,7 @@ export function BreaksSimulator({ companyId, employees, breaks, canManage }: Pro
                 return (
                   <div
                     key={s.time}
-                    className="grid grid-cols-[60px_1fr_80px] items-center gap-3 px-3 py-1.5"
+                    className="grid grid-cols-[52px_minmax(0,1fr)_64px] items-center gap-2 px-2 py-1.5 sm:grid-cols-[60px_minmax(0,1fr)_80px] sm:gap-3 sm:px-3"
                   >
                     <span className="text-xs font-mono text-muted-foreground">{s.time}</span>
                     <div className="h-2 rounded-full bg-muted overflow-hidden">
@@ -276,7 +276,7 @@ export function BreaksSimulator({ companyId, employees, breaks, canManage }: Pro
             </div>
             <div className="flex flex-wrap gap-2">
               {assignments.map((a) => (
-                <Badge key={a.employee_id} variant="secondary" className="font-normal">
+                <Badge key={a.employee_id} variant="secondary" className="max-w-full whitespace-normal break-words text-left font-normal">
                   {empName.get(a.employee_id) ?? a.employee_id.slice(0, 6)}: {a.start_time}–
                   {a.end_time}
                 </Badge>

@@ -239,7 +239,7 @@ export function EmployeeScheduleConfig({ companyId, excludeEmployeeId, excludeRo
   if (employees.length === 0) {
     return (
       <Card className="card-glow">
-        <CardContent className="py-8 text-center">
+        <CardContent className="px-4 sm:px-6 py-8 text-center">
           <p className="text-muted-foreground">
             Nenhum colaborador cadastrado. Adicione colaboradores para configurar jornadas.
           </p>
@@ -250,14 +250,14 @@ export function EmployeeScheduleConfig({ companyId, excludeEmployeeId, excludeRo
 
   return (
     <Card className="card-glow">
-      <CardHeader>
+      <CardHeader className="px-4 sm:px-6">
         <CardTitle>Jornada dos Colaboradores</CardTitle>
         <CardDescription>
           Configure a jornada de trabalho semanal para cada colaborador, incluindo horário de intervalo.
         </CardDescription>
       </CardHeader>
-      <CardContent className="space-y-6">
-        <div className="max-w-sm">
+      <CardContent className="px-4 sm:px-6 space-y-6">
+        <div className="w-full max-w-sm">
           <Label>Selecione o Colaborador</Label>
           <Select value={selectedEmployee} onValueChange={setSelectedEmployee}>
             <SelectTrigger>
@@ -286,8 +286,8 @@ export function EmployeeScheduleConfig({ companyId, excludeEmployeeId, excludeRo
                 }`}
               >
                 <CollapsibleTrigger asChild>
-                  <div className="flex items-center justify-between p-4 cursor-pointer hover:bg-primary/5">
-                    <div className="flex items-center gap-3">
+                  <div className="flex items-center justify-between gap-2 p-3 cursor-pointer hover:bg-primary/5 sm:p-4">
+                    <div className="flex min-w-0 flex-wrap items-center gap-3 [&>button]:shrink-0">
                       <Switch
                         checked={schedule.is_working}
                         onCheckedChange={(checked) => handleScheduleChange(index, 'is_working', checked)}
@@ -297,23 +297,23 @@ export function EmployeeScheduleConfig({ companyId, excludeEmployeeId, excludeRo
                         {DAYS_OF_WEEK[schedule.day_of_week].label}
                       </span>
                       {schedule.is_working && (
-                        <span className="text-sm text-muted-foreground">
+                        <span className="whitespace-nowrap text-sm text-muted-foreground">
                           {schedule.start_time} - {schedule.end_time}
                         </span>
                       )}
                     </div>
                     {openDays.includes(index) ? (
-                      <ChevronUp className="w-4 h-4 text-muted-foreground" />
+                      <ChevronUp className="h-4 w-4 shrink-0 text-muted-foreground" />
                     ) : (
-                      <ChevronDown className="w-4 h-4 text-muted-foreground" />
+                      <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
                     )}
                   </div>
                 </CollapsibleTrigger>
 
                 <CollapsibleContent>
                   {schedule.is_working && (
-                    <div className="px-4 pb-4 space-y-4 border-t border-primary/10 pt-4">
-                      <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-4 border-t border-primary/10 px-3 pb-4 pt-4 sm:px-4">
+                      <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0 sm:gap-4">
                         <div>
                           <Label className="text-sm">Entrada</Label>
                           <Input
@@ -332,7 +332,7 @@ export function EmployeeScheduleConfig({ companyId, excludeEmployeeId, excludeRo
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-4">
+                      <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0 sm:gap-4">
                         <div>
                           <Label className="text-sm">Início do Intervalo</Label>
                           <Input

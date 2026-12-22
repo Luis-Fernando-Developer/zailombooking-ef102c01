@@ -744,7 +744,7 @@ export default function HrTimeClock() {
       >
         <div className="flex min-h-[60vh] items-center justify-center p-6">
           <Card className="w-full max-w-md">
-            <CardHeader>
+            <CardHeader className="px-4 sm:px-6">
               <CardTitle>Acesso Negado</CardTitle>
               <CardDescription>Você não possui permissão para visualizar o ponto.</CardDescription>
             </CardHeader>
@@ -764,11 +764,11 @@ export default function HrTimeClock() {
       userRole={isAdministrator ? "owner" : userRole}
       currentUser={currentUser as never}
     >
-      <div className="w-full space-y-6 p-4 sm:p-6 sm:px-10">
+      <div className="w-full space-y-6 p-4 sm:p-6 lg:px-10">
         <HrTabs companySlug={company.slug} companyId={company.id} currentUser={currentUser} isAdministrator={isAdministrator} />
         <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
           <div>
-            <h1 className="text-3xl font-bold text-gradient">Ponto</h1>
+            <h1 className="text-2xl font-bold text-gradient sm:text-3xl">Ponto</h1>
             <p className="mt-1 text-muted-foreground">
               Quiosque selfie + PIN, espelho com auditoria e resumo ligado à folha.
             </p>
@@ -799,7 +799,7 @@ export default function HrTimeClock() {
 
         {migrationMissing && (
           <Card className="border-amber-500/50">
-            <CardHeader>
+            <CardHeader className="px-4 sm:px-6">
               <CardTitle>Migration 2270 ainda não aplicada</CardTitle>
               <CardDescription>
                 Aplique a migration do ponto no Supabase para ativar aparelhos, registros e resumo.
@@ -810,7 +810,7 @@ export default function HrTimeClock() {
         )}
 
         <div className="flex flex-wrap items-end gap-3">
-          <div className="space-y-1">
+          <div className="min-w-0 flex-1 basis-32 space-y-1 sm:flex-none">
             <Label className="text-xs text-muted-foreground">Início</Label>
             <Input
               type="date"
@@ -818,14 +818,14 @@ export default function HrTimeClock() {
               onChange={(e) => setPeriodStart(e.target.value)}
             />
           </div>
-          <div className="space-y-1">
+          <div className="min-w-0 flex-1 basis-32 space-y-1 sm:flex-none">
             <Label className="text-xs text-muted-foreground">Fim</Label>
             <Input type="date" value={periodEnd} onChange={(e) => setPeriodEnd(e.target.value)} />
           </div>
-          <div className="space-y-1">
+          <div className="max-w-full space-y-1">
             <Label className="text-xs text-muted-foreground">Colaborador</Label>
             <Select value={employeeFilter} onValueChange={setEmployeeFilter}>
-              <SelectTrigger className="w-56">
+              <SelectTrigger className="w-56 max-w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -841,7 +841,7 @@ export default function HrTimeClock() {
         </div>
 
         <Tabs defaultValue="today">
-          <TabsList>
+          <TabsList className="flex h-auto max-w-full flex-wrap justify-start">
             <TabsTrigger value="today">Hoje</TabsTrigger>
             <TabsTrigger value="mirror">Espelho e resumo</TabsTrigger>
             <TabsTrigger value="devices">Aparelhos e PINs</TabsTrigger>
@@ -852,13 +852,13 @@ export default function HrTimeClock() {
 
           <TabsContent value="today">
             <Card>
-              <CardHeader>
+              <CardHeader className="px-4 sm:px-6">
                 <CardTitle>Hoje ({formatDateBR(today)})</CardTitle>
                 <CardDescription>
                   Quem entrou, quem está em intervalo, quem já saiu e quem faltou ou atrasou.
                 </CardDescription>
               </CardHeader>
-              <CardContent>
+              <CardContent className="px-4 sm:px-6">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -881,13 +881,13 @@ export default function HrTimeClock() {
                           <TableRow key={employee.id}>
                             <TableCell>
                               <div className="flex items-center gap-2">
-                                <Avatar className="h-8 w-8">
+                                <Avatar className="h-8 w-8 shrink-0">
                                   {employee.avatar_url && (
                                     <AvatarImage src={employee.avatar_url} alt="" />
                                   )}
                                   <AvatarFallback>{initials(employee.name)}</AvatarFallback>
                                 </Avatar>
-                                <span className="font-medium">{employee.name}</span>
+                                <span className="min-w-0 break-words font-medium">{employee.name}</span>
                               </div>
                             </TableCell>
                             <TableCell>
@@ -949,7 +949,7 @@ export default function HrTimeClock() {
                 ["Faltas / incompletos", `${totals.absences} / ${totals.incomplete}`],
               ].map(([label, value]) => (
                 <Card key={label}>
-                  <CardContent className="p-5">
+                  <CardContent className="p-4 sm:p-5">
                     <p className="text-sm text-muted-foreground">{label}</p>
                     <p className="mt-1 text-2xl font-bold">{value}</p>
                   </CardContent>
@@ -958,14 +958,14 @@ export default function HrTimeClock() {
             </div>
 
             <Card>
-              <CardHeader>
+              <CardHeader className="px-4 sm:px-6">
                 <CardTitle>Resumo diário</CardTitle>
                 <CardDescription>
                   Alimenta jornada, hora extra e banco de horas da base de RH. Dia incompleto não
                   gera horas até ser resolvido.
                 </CardDescription>
               </CardHeader>
-              <CardContent>
+              <CardContent className="px-4 sm:px-6">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -1034,13 +1034,13 @@ export default function HrTimeClock() {
             </Card>
 
             <Card>
-              <CardHeader>
+              <CardHeader className="px-4 sm:px-6">
                 <CardTitle>Registros e selfies</CardTitle>
                 <CardDescription>
                   Registro original nunca é apagado; correção e anulação ficam no histórico.
                 </CardDescription>
               </CardHeader>
-              <CardContent>
+              <CardContent className="px-4 sm:px-6">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -1132,21 +1132,21 @@ export default function HrTimeClock() {
 
           <TabsContent value="devices" className="space-y-6">
             <Card>
-              <CardHeader>
+              <CardHeader className="px-4 sm:px-6">
                 <CardTitle>Aparelhos de ponto</CardTitle>
                 <CardDescription>
                   Crie o aparelho, copie o token (ele só aparece uma vez) e ative o tablet em{" "}
-                  <span className="font-medium">{kioskUrl}</span>.
+                  <span className="break-all font-medium">{kioskUrl}</span>.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-4">
+              <CardContent className="px-4 sm:px-6 space-y-4">
                 {canManage && (
                   <div className="flex flex-wrap gap-2">
                     <Input
                       value={deviceName}
                       onChange={(e) => setDeviceName(e.target.value)}
                       placeholder="Nome do aparelho (ex.: Recepção)"
-                      className="max-w-xs"
+                      className="min-w-0 flex-1 basis-[180px] sm:max-w-xs"
                     />
                     <Button
                       onClick={() => void createDevice()}
@@ -1235,7 +1235,7 @@ export default function HrTimeClock() {
             </Card>
 
             <Card>
-              <CardHeader>
+              <CardHeader className="px-4 sm:px-6">
                 <CardTitle>PINs dos colaboradores</CardTitle>
                 <CardDescription>
                   O colaborador define o próprio PIN no tablet com um código de credencial de uso
@@ -1244,7 +1244,7 @@ export default function HrTimeClock() {
                   hash; cinco erros bloqueiam por 15 minutos.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-4">
+              <CardContent className="px-4 sm:px-6 space-y-4">
                 {newPinCode && (
                   <div className="rounded-md border border-primary/40 bg-primary/5 p-4">
                     <p className="text-sm font-medium">
@@ -1342,8 +1342,8 @@ export default function HrTimeClock() {
 
           <TabsContent value="closing" className="space-y-6">
             <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
+              <CardHeader className="px-4 sm:px-6">
+                <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0">
                   {periodIsClosed ? <Lock className="h-5 w-5" /> : <Unlock className="h-5 w-5" />}
                   Fechamento do período
                 </CardTitle>
@@ -1352,9 +1352,9 @@ export default function HrTimeClock() {
                   no histórico.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-4">
+              <CardContent className="px-4 sm:px-6 space-y-4">
                 <div className="flex flex-wrap items-end gap-3">
-                  <div className="space-y-1">
+                  <div className="min-w-0 flex-1 basis-32 space-y-1 sm:flex-none">
                     <Label className="text-xs text-muted-foreground">Início</Label>
                     <Input
                       type="date"
@@ -1362,7 +1362,7 @@ export default function HrTimeClock() {
                       onChange={(e) => setCloseStart(e.target.value)}
                     />
                   </div>
-                  <div className="space-y-1">
+                  <div className="min-w-0 flex-1 basis-32 space-y-1 sm:flex-none">
                     <Label className="text-xs text-muted-foreground">Fim</Label>
                     <Input
                       type="date"
@@ -1374,7 +1374,7 @@ export default function HrTimeClock() {
                     {periodIsClosed ? "Período fechado" : "Período aberto"}
                   </Badge>
                 </div>
-                <div className="space-y-1">
+                <div className="max-w-full space-y-1">
                   <Label className="text-xs text-muted-foreground">
                     Motivo (obrigatório para reabrir)
                   </Label>
@@ -1385,7 +1385,7 @@ export default function HrTimeClock() {
                   />
                 </div>
                 {canManage && (
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     <Button
                       onClick={() => void closePeriod()}
                       disabled={periodIsClosed || busyAction !== null}
@@ -1436,7 +1436,7 @@ export default function HrTimeClock() {
       </div>
 
       <Dialog open={adjustOpen} onOpenChange={setAdjustOpen}>
-        <DialogContent>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Ajustar ponto</DialogTitle>
             <DialogDescription>
@@ -1444,7 +1444,7 @@ export default function HrTimeClock() {
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
-            <div className="space-y-1">
+            <div className="max-w-full space-y-1">
               <Label>Colaborador</Label>
               <Select value={adjustEmployeeId} onValueChange={setAdjustEmployeeId}>
                 <SelectTrigger>
@@ -1459,8 +1459,8 @@ export default function HrTimeClock() {
                 </SelectContent>
               </Select>
             </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
+            <div className="grid grid-cols-1 gap-3 [&>*]:min-w-0 min-[420px]:grid-cols-2">
+              <div className="max-w-full space-y-1">
                 <Label>Data</Label>
                 <Input
                   type="date"
@@ -1471,7 +1471,7 @@ export default function HrTimeClock() {
                   }}
                 />
               </div>
-              <div className="space-y-1">
+              <div className="max-w-full space-y-1">
                 <Label>Tipo de registro</Label>
                 <Select
                   value={adjustPunchType}
@@ -1489,7 +1489,7 @@ export default function HrTimeClock() {
                   </SelectContent>
                 </Select>
               </div>
-              <div className="space-y-1">
+              <div className="max-w-full space-y-1">
                 <Label>Ajuste</Label>
                 <Select
                   value={adjustType}
@@ -1507,7 +1507,7 @@ export default function HrTimeClock() {
               </div>
               {adjustType !== "void_punch" && (
                 <>
-                  <div className="space-y-1">
+                  <div className="max-w-full space-y-1">
                     <Label>Horário</Label>
                     <Input
                       type="time"
@@ -1515,7 +1515,7 @@ export default function HrTimeClock() {
                       onChange={(e) => setAdjustTime(e.target.value)}
                     />
                   </div>
-                  <div className="space-y-1">
+                  <div className="max-w-full space-y-1">
                     <Label>Data do horário</Label>
                     <Input
                       type="date"
@@ -1549,7 +1549,7 @@ export default function HrTimeClock() {
                 </Button>
               </p>
             )}
-            <div className="space-y-1">
+            <div className="max-w-full space-y-1">
               <Label>Motivo</Label>
               <Textarea
                 value={adjustReason}
