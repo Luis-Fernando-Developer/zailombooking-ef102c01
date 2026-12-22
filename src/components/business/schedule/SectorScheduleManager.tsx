@@ -49,6 +49,10 @@ import {
   type SectorTransition,
 } from "@/lib/sectorTransition";
 import {
+  applyInterjornadaAdjustment, detectInterjornada, fromMinutes, toMinutes,
+  type InterjornadaAdjustment, type InterjornadaConflict, type ShiftBoundary,
+} from "@/lib/interjornada";
+import {
   AlertTriangle, CalendarRange, CheckCircle2, Clock, FileText, Info, Loader2,
   RefreshCw, Save, Sparkles, Trash2, Upload, Users, XCircle,
 } from "lucide-react";
@@ -135,6 +139,9 @@ interface Preview {
   config: SectorScheduleConfig;
   team: Employee[];
   sourceSchedule: { id: string; name: string; period_start: string; period_end: string } | null;
+  interjornada: Array<{
+    employeeId: string; name: string; conflict: InterjornadaConflict;
+  }>;
   comparison: Array<{
     employeeId: string; name: string;
     prevOff: number | null; newOff: number;
@@ -546,6 +553,9 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
   const [preview, setPreview] = useState<Preview | null>(null);
   const [conflict, setConflict] = useState<string>("");
   const [confirming, setConfirming] = useState(false);
+  // Ajuste de interjornada 11h escolhido por funcionário na prévia.
+  const [interjornadaChoices, setInterjornadaChoices] = useState<
+    Record<string, InterjornadaAdjustment>>({});
   // Trocas de setor com vigência futura (migration 2306): quem termina o
   // ciclo antigo antes de entrar neste setor.
   const [transitions, setTransitions] = useState<SectorTransition[]>([]);
@@ -1445,7 +1455,64 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
         }
       }
 
+      // Interjornada 11h: última saída aprovada antes da primeira
+      // entrada do ciclo novo x primeira entrada gerada, por pessoa.
+      const interjornada: Preview["interjornada"] = [];
+      {
+        const { data: prevRows } = await supabase
+          .from("schedule_entries")
+          .select("id,schedule_id,employee_id,entry_date,start_time,end_time,end_day_offset,notes")
+          .in("employee_id", teamIds)
+          .eq("entry_type", "T")
+          .gte("entry_date", addDaysISO(periodStart, -3))
+          .lte("entry_date", periodEnd);
+        const prevIds = [...new Set(((prevRows ?? []) as any[]).map((r) => r.schedule_id))];
+        const { data: prevSchedules } = prevIds.length
+          ? await supabase.from("schedules").select("id,name,status,sector_id")
+            .in("id", prevIds).in("status", ["approved", "partially_approved"])
+          : { data: [] as any[] };
+        const approvedPrev = new Map(((prevSchedules ?? []) as any[]).map((x) => [x.id, x.name]));
+        for (const member of team) {
+          const mine = (result.entries as any[])
+            .filter((e) => e.employeeId === member.id && e.entryType === "T" && e.startTime)
+            .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+          const first = mine[0];
+          if (!first) continue;
+          const firstEntry: ShiftBoundary = {
+            date: String(first.date).slice(0, 10), time: first.startTime,
+            minutes: toMinutes(String(first.date).slice(0, 10), first.startTime),
+          };
+          let lastExit: ShiftBoundary | null = null;
+          let lastRow: any = null;
+          for (const r of (prevRows ?? []) as any[]) {
+            if (r.employee_id !== member.id || !approvedPrev.has(r.schedule_id) || !r.end_time) continue;
+            const date = String(r.entry_date).slice(0, 10);
+            const exitMinutes = toMinutes(date, timeHHMM(r.end_time), r.end_day_offset ?? 0);
+            if (exitMinutes > firstEntry.minutes) continue;
+            if (!lastExit || exitMinutes > lastExit.minutes) {
+              const exit = fromMinutes(exitMinutes);
+              lastExit = { date: exit.date, time: exit.time, minutes: exitMinutes,
+                entryId: r.id, scheduleId: r.schedule_id,
+                scheduleName: approvedPrev.get(r.schedule_id) };
+              lastRow = r;
+            }
+          }
+          const nextWork = mine.find((e) => String(e.date).slice(0, 10) > firstEntry.date);
+          const conflict = detectInterjornada({
+            lastExit, firstEntry,
+            firstEndMinutes: first.endTime
+              ? toMinutes(firstEntry.date, first.endTime, first.endDayOffset ?? 0) : null,
+            lastStartMinutes: lastRow?.start_time
+              ? toMinutes(String(lastRow.entry_date).slice(0, 10), timeHHMM(lastRow.start_time)) : null,
+            nextWorkDate: nextWork ? String(nextWork.date).slice(0, 10) : null,
+          });
+          if (conflict) interjornada.push({ employeeId: member.id, name: member.name, conflict });
+        }
+      }
+      setInterjornadaChoices({});
+
       setPreview({
+        interjornada,
         sectorId: sector.id,
         sectorName: sector.name,
         model: sectorForm.model,
@@ -1478,6 +1545,16 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
   // --- Confirmar: grava rascunho + entries + atribuições ----------------------
   const confirmPreview = async () => {
     if (!preview || confirming) return;
+    const missingChoice = preview.interjornada.find(
+      (item) => !interjornadaChoices[item.employeeId]);
+    if (missingChoice) {
+      toast({
+        title: "Descanso de 11h precisa de ajuste",
+        description: `${missingChoice.name}: ${missingChoice.conflict.message}`,
+        variant: "destructive",
+      });
+      return;
+    }
     setConfirming(true);
     let scheduleId: string | null = null;
     try {
@@ -1511,7 +1588,25 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
       if (scheduleError) throw scheduleError;
       scheduleId = schedule.id;
 
-      const entryRows = preview.entries.map((entry: any) => ({
+      // Ajustes de interjornada escolhidos na prévia.
+      let adjustedEntries = preview.entries as any[];
+      for (const item of preview.interjornada) {
+        const choice = interjornadaChoices[item.employeeId];
+        const mine = adjustedEntries.filter((e) => e.employeeId === item.employeeId);
+        const others = adjustedEntries.filter((e) => e.employeeId !== item.employeeId);
+        const applied = applyInterjornadaAdjustment(mine, item.conflict, choice);
+        adjustedEntries = [...others, ...applied.entries];
+        if (choice === "shorten_last" && item.conflict.lastExit.entryId) {
+          const shortened = fromMinutes(item.conflict.firstEntry.minutes - 11 * 60);
+          const { error: shortenError } = await supabase.from("schedule_entries").update({
+            end_time: shortened.time,
+            notes: applied.note,
+          }).eq("id", item.conflict.lastExit.entryId);
+          if (shortenError) throw shortenError;
+        }
+      }
+
+      const entryRows = adjustedEntries.map((entry: any) => ({
         schedule_id: scheduleId,
         employee_id: entry.employeeId,
         entry_date: String(entry.date).slice(0, 10),
@@ -1531,6 +1626,7 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
         rest_kind: entry.restKind ?? null,
         origin: entry.origin ?? "generated",
         locked: entry.locked === true,
+        notes: entry.notes ?? null,
       }));
       for (let i = 0; i < entryRows.length; i += 500) {
         const batch = entryRows.slice(i, i + 500);
@@ -1733,6 +1829,46 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
           </div>
           <Badge variant="outline">Prévia</Badge>
         </div>
+
+        {preview.interjornada.length > 0 && (
+          <div className="border border-amber-500/50 bg-amber-500/10 rounded-md p-3 space-y-3">
+            <p className="text-sm font-medium flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 text-amber-600" />
+              Descanso de 11h entre jornadas ({preview.interjornada.length})
+            </p>
+            {preview.interjornada.map((item) => (
+              <div key={item.employeeId} className="space-y-2">
+                <p className="text-xs text-muted-foreground">
+                  <strong className="text-foreground">{item.name}</strong>: {item.conflict.message}
+                </p>
+                <div className="flex flex-col gap-2">
+                  {item.conflict.options.map((option) => (
+                    <Button
+                      key={option.kind}
+                      size="sm"
+                      variant={interjornadaChoices[item.employeeId] === option.kind ? "default" : "outline"}
+                      className="h-auto whitespace-normal text-left justify-start py-2"
+                      disabled={!option.valid || confirming}
+                      onClick={() => setInterjornadaChoices((prev) => ({
+                        ...prev, [item.employeeId]: option.kind,
+                      }))}
+                    >
+                      <span>
+                        <span className="block font-medium">{option.label}</span>
+                        <span className="block text-xs opacity-80">
+                          {option.valid ? option.detail : option.invalidReason}
+                        </span>
+                      </span>
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            ))}
+            <p className="text-xs text-muted-foreground">
+              Sem escolher um ajuste para cada pessoa, a escala não é gravada.
+            </p>
+          </div>
+        )}
 
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
           {(["T", "F", "DO", "A", "FE"] as EntryType[]).map((t) => (

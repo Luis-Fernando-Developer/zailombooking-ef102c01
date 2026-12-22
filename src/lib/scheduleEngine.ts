@@ -104,6 +104,8 @@ export interface GeneratedEntry {
   restKind: 'dsr' | 'extra_sunday' | 'compensatory' | 'holiday' | null;
   origin: 'generated' | 'manual' | 'repeat' | 'absence' | 'vacation' | 'termination';
   locked?: boolean;
+  /** Nota de histórico (ex.: ajuste interjornada 11h). */
+  notes?: string | null;
 }
 
 export interface GenerationReport {

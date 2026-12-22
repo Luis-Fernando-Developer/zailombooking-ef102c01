@@ -39,7 +39,10 @@ import {
 import {
   addEmployeeToSectorSchedule,
   findPriorSchedules,
+  previewAddEmployee,
   type AddMode,
+  type InterjornadaAdjustment,
+  type InterjornadaConflict,
   type PriorSchedule,
 } from "@/lib/addEmployeeToSectorSchedule";
 import { fmtDateBR } from "@/lib/sectorTransition";
@@ -75,6 +78,13 @@ export function ScheduleMatrixEditor({ schedule, tenantId, readOnly, currentEmpl
   const [pendingAdd, setPendingAdd] = useState<{
     employee: Emp;
     prior: PriorSchedule[];
+  } | null>(null);
+  // Conflito de interjornada 11h aguardando o ajuste do RH.
+  const [pendingAdjustment, setPendingAdjustment] = useState<{
+    employee: Emp;
+    mode: AddMode;
+    prior: PriorSchedule[];
+    conflict: InterjornadaConflict;
   } | null>(null);
 
   const days = useMemo(
@@ -137,7 +147,7 @@ export function ScheduleMatrixEditor({ schedule, tenantId, readOnly, currentEmpl
 
   const todayISO = () => new Date().toISOString().slice(0, 10);
 
-  const doAddEmployee = async (employee: Emp, mode: AddMode, prior: PriorSchedule[]) => {
+  const doAddEmployee = async (employee: Emp, mode: AddMode, prior: PriorSchedule[], adjustment?: InterjornadaAdjustment) => {
     setBusy(true);
     try {
       const result = await addEmployeeToSectorSchedule({
@@ -147,8 +157,10 @@ export function ScheduleMatrixEditor({ schedule, tenantId, readOnly, currentEmpl
         mode,
         prior,
         today: todayISO(),
+        adjustment: adjustment ?? null,
       });
       setPendingAdd(null);
+      setPendingAdjustment(null);
       await load();
       onChanged?.();
       toast({
@@ -169,6 +181,30 @@ export function ScheduleMatrixEditor({ schedule, tenantId, readOnly, currentEmpl
     } finally {
       setBusy(false);
     }
+  };
+
+  const chooseAddMode = async (employee: Emp, mode: AddMode, prior: PriorSchedule[]) => {
+    setBusy(true);
+    try {
+      const preview = await previewAddEmployee({
+        companyId: tenantId, schedule, employee, mode, prior, today: todayISO(),
+      });
+      if (preview.interjornada) {
+        setPendingAdd(null);
+        setPendingAdjustment({ employee, mode, prior, conflict: preview.interjornada });
+        return;
+      }
+    } catch (e: any) {
+      toast({
+        title: "Não foi possível conferir o descanso de 11h",
+        description: e?.message ?? "Tente de novo.",
+        variant: "destructive",
+      });
+      return;
+    } finally {
+      setBusy(false);
+    }
+    await doAddEmployee(employee, mode, prior);
   };
 
   const handleAddEmployee = async (employee: Emp) => {
@@ -192,7 +228,7 @@ export function ScheduleMatrixEditor({ schedule, tenantId, readOnly, currentEmpl
       });
       if (!prior.length) {
         setBusy(false);
-        await doAddEmployee(employee, "direct", []);
+        await chooseAddMode(employee, "direct", []);
         return;
       }
       setPendingAdd({ employee, prior });
@@ -519,7 +555,7 @@ export function ScheduleMatrixEditor({ schedule, tenantId, readOnly, currentEmpl
             <Button
               className="w-full h-auto whitespace-normal text-left justify-start py-3"
               disabled={busy}
-              onClick={() => pendingAdd && doAddEmployee(pendingAdd.employee, "cycle_end", pendingAdd.prior)}
+              onClick={() => pendingAdd && chooseAddMode(pendingAdd.employee, "cycle_end", pendingAdd.prior)}
             >
               Manter a escala antiga até fechar o ciclo e entrar nesta a partir do
               dia seguinte ao fim dela
@@ -528,7 +564,7 @@ export function ScheduleMatrixEditor({ schedule, tenantId, readOnly, currentEmpl
               variant="outline"
               className="w-full h-auto whitespace-normal text-left justify-start py-3"
               disabled={busy}
-              onClick={() => pendingAdd && doAddEmployee(pendingAdd.employee, "immediate", pendingAdd.prior)}
+              onClick={() => pendingAdd && chooseAddMode(pendingAdd.employee, "immediate", pendingAdd.prior)}
             >
               Corrigir já nesta escala a partir de hoje (encerra os dias futuros
               dele na escala antiga; passado e batidas ficam)
@@ -537,6 +573,47 @@ export function ScheduleMatrixEditor({ schedule, tenantId, readOnly, currentEmpl
           <AlertDialogFooter>
             <Button variant="ghost" disabled={busy} onClick={() => setPendingAdd(null)}>
               Cancelar
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={!!pendingAdjustment}
+        onOpenChange={(open) => { if (!open && !busy) setPendingAdjustment(null); }}
+      >
+        <AlertDialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-lg max-h-[calc(100dvh-2rem)] overflow-y-auto">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Descanso de 11h entre jornadas — {pendingAdjustment?.employee.name}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingAdjustment?.conflict.message}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-2">
+            {pendingAdjustment?.conflict.options.map((option) => (
+              <Button
+                key={option.kind}
+                variant="outline"
+                className="w-full h-auto whitespace-normal text-left justify-start py-3"
+                disabled={busy || !option.valid}
+                onClick={() => pendingAdjustment && doAddEmployee(
+                  pendingAdjustment.employee, pendingAdjustment.mode,
+                  pendingAdjustment.prior, option.kind)}
+              >
+                <span>
+                  <span className="block font-medium">{option.label}</span>
+                  <span className="block text-xs text-muted-foreground">
+                    {option.valid ? option.detail : option.invalidReason}
+                  </span>
+                </span>
+              </Button>
+            ))}
+          </div>
+          <AlertDialogFooter>
+            <Button variant="ghost" disabled={busy} onClick={() => setPendingAdjustment(null)}>
+              Cancelar (nada é salvo)
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

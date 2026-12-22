@@ -30,6 +30,17 @@ export {
   type ExistingScheduleMember,
 } from "@/lib/addEmployeePlan";
 import { addDaysISODate, fmtDateBR } from "@/lib/sectorTransition";
+import {
+  applyInterjornadaAdjustment,
+  detectInterjornada,
+  fromMinutes,
+  toMinutes,
+  type InterjornadaAdjustment,
+  type InterjornadaConflict,
+  type ShiftBoundary,
+} from "@/lib/interjornada";
+
+export type { InterjornadaAdjustment, InterjornadaConflict } from "@/lib/interjornada";
 
 // ---------------------------------------------------------------------------
 // Camada de banco
@@ -168,15 +179,7 @@ export interface AddResult {
   transitionRecorded: boolean;
 }
 
-/**
- * Adiciona o colaborador à escala de setor pelo motor novo.
- * - direct: sem escala anterior; gera o período inteiro.
- * - cycle_end: mantém a antiga até fechar o ciclo; gera só da vigência
- *   em diante nesta escala e registra a transição (2306).
- * - immediate: encerra as entradas futuras dele nas escalas antigas
- *   (passado e batidas ficam) e gera da vigência (hoje) em diante.
- */
-export async function addEmployeeToSectorSchedule(input: {
+export interface AddInput {
   companyId: string;
   schedule: {
     id: string;
@@ -191,7 +194,26 @@ export async function addEmployeeToSectorSchedule(input: {
   mode: AddMode;
   prior: PriorSchedule[];
   today: string;
-}): Promise<AddResult> {
+  /** Ajuste das 11h escolhido pelo RH; obrigatório se houver conflito. */
+  adjustment?: InterjornadaAdjustment | null;
+}
+
+export interface AddPreview {
+  effectiveDate: string;
+  summary: string;
+  entriesCount: number;
+  interjornada: InterjornadaConflict | null;
+}
+
+/**
+ * Adiciona o colaborador à escala de setor pelo motor novo.
+ * - direct: sem escala anterior; gera o período inteiro.
+ * - cycle_end: mantém a antiga até fechar o ciclo; gera só da vigência
+ *   em diante nesta escala e registra a transição (2306).
+ * - immediate: encerra as entradas futuras dele nas escalas antigas
+ *   (passado e batidas ficam) e gera da vigência (hoje) em diante.
+ */
+async function prepareAddition(input: AddInput) {
   const { companyId, schedule, employee, mode, prior, today } = input;
   const periodStart = schedule.period_start.slice(0, 10);
   const periodEnd = schedule.period_end.slice(0, 10);
@@ -292,6 +314,95 @@ export async function addEmployeeToSectorSchedule(input: {
     effectiveDate,
   });
 
+  // Interjornada 11h: última saída programada dele em outra escala
+  // aprovada antes da primeira entrada nova x primeira entrada nova.
+  const firstWork = plan.entries.find((e) => e.entryType === "T" && e.startTime);
+  let interjornada: InterjornadaConflict | null = null;
+  let lastExitRow: any = null;
+  if (firstWork?.startTime) {
+    const firstEntry: ShiftBoundary = {
+      date: firstWork.date,
+      time: firstWork.startTime,
+      minutes: toMinutes(firstWork.date, firstWork.startTime),
+    };
+    const { data: prevRows } = await supabase
+      .from("schedule_entries")
+      .select("id,schedule_id,entry_date,start_time,end_time,end_day_offset,notes")
+      .eq("employee_id", employee.id)
+      .neq("schedule_id", schedule.id)
+      .eq("entry_type", "T")
+      .gte("entry_date", addDaysISODate(firstWork.date, -3))
+      .lte("entry_date", firstWork.date)
+      .order("entry_date", { ascending: false });
+    const prevIds = [...new Set(((prevRows ?? []) as any[]).map((r) => r.schedule_id))];
+    const { data: prevSchedules } = prevIds.length
+      ? await supabase.from("schedules").select("id,name,status")
+        .in("id", prevIds).in("status", ["approved", "partially_approved"])
+      : { data: [] as any[] };
+    const approvedPrev = new Map(((prevSchedules ?? []) as any[]).map((x) => [x.id, x.name]));
+    let lastExit: ShiftBoundary | null = null;
+    for (const r of (prevRows ?? []) as any[]) {
+      if (!approvedPrev.has(r.schedule_id) || !r.end_time) continue;
+      // No immediate, entradas de hoje em diante da antiga serão
+      // encerradas — a última saída que conta é a anterior a hoje.
+      const date = String(r.entry_date).slice(0, 10);
+      if (mode === "immediate" && date >= today) continue;
+      const exitMinutes = toMinutes(date, timeHHMM(r.end_time), r.end_day_offset ?? 0);
+      if (exitMinutes > firstEntry.minutes) continue;
+      if (!lastExit || exitMinutes > lastExit.minutes) {
+        const exit = fromMinutes(exitMinutes);
+        lastExit = {
+          date: exit.date, time: exit.time, minutes: exitMinutes,
+          entryId: r.id, scheduleId: r.schedule_id,
+          scheduleName: approvedPrev.get(r.schedule_id),
+        };
+        lastExitRow = r;
+      }
+    }
+    const nextWork = plan.entries.find(
+      (e) => e.entryType === "T" && e.date > firstWork.date);
+    interjornada = detectInterjornada({
+      lastExit,
+      firstEntry,
+      firstEndMinutes: firstWork.endTime
+        ? toMinutes(firstWork.date, firstWork.endTime, firstWork.endDayOffset ?? 0)
+        : null,
+      lastStartMinutes: lastExitRow?.start_time
+        ? toMinutes(String(lastExitRow.entry_date).slice(0, 10), timeHHMM(lastExitRow.start_time))
+        : null,
+      nextWorkDate: nextWork?.date ?? null,
+    });
+  }
+
+  return { config, effectiveDate, plan, assignment, interjornada, lastExitRow };
+}
+
+/** Prévia sem gravar: resumo + conflito de interjornada, se houver. */
+export async function previewAddEmployee(input: AddInput): Promise<AddPreview> {
+  const prepared = await prepareAddition(input);
+  return {
+    effectiveDate: prepared.effectiveDate,
+    summary: prepared.plan.summary,
+    entriesCount: prepared.plan.entries.length,
+    interjornada: prepared.interjornada,
+  };
+}
+
+export async function addEmployeeToSectorSchedule(input: AddInput): Promise<AddResult> {
+  const { companyId, schedule, employee, mode, prior, today } = input;
+  const periodStart = schedule.period_start.slice(0, 10);
+  const periodEnd = schedule.period_end.slice(0, 10);
+  const prepared = await prepareAddition(input);
+  const { config, effectiveDate, assignment, interjornada, lastExitRow } = prepared;
+  let plan = prepared.plan;
+  let adjustmentNote = "";
+  if (interjornada) {
+    if (!input.adjustment) throw new Error(interjornada.message);
+    const applied = applyInterjornadaAdjustment(plan.entries, interjornada, input.adjustment);
+    plan = { ...plan, entries: applied.entries };
+    adjustmentNote = applied.note;
+  }
+
   // Nunca dois setores no mesmo dia: confere os dias gerados contra o
   // que ele já tem em outras escalas aprovadas (fora o que o modo
   // immediate vai encerrar de hoje em diante).
@@ -334,6 +445,18 @@ export async function addEmployeeToSectorSchedule(input: {
     if (error) throw error;
   }
 
+  // Ajuste interjornada "encurtar o último dia antigo": sai mais cedo
+  // na escala anterior, com a nota no histórico da entrada.
+  if (interjornada && input.adjustment === "shorten_last" && lastExitRow) {
+    const shortened = fromMinutes(interjornada.firstEntry.minutes - 11 * 60);
+    const { error } = await supabase.from("schedule_entries").update({
+      end_time: shortened.time,
+      end_day_offset: shortened.date > String(lastExitRow.entry_date).slice(0, 10) ? 1 : 0,
+      notes: [lastExitRow.notes, adjustmentNote].filter(Boolean).join(" "),
+    }).eq("id", lastExitRow.id);
+    if (error) throw error;
+  }
+
   const decisionStatus = schedule.status === "approved" || schedule.status === "partially_approved"
     ? "approved" : "pending";
   const rows = plan.entries.map((entry) => ({
@@ -354,6 +477,7 @@ export async function addEmployeeToSectorSchedule(input: {
     rest_kind: entry.restKind ?? null,
     origin: "generated",
     locked: false,
+    notes: entry.notes ?? null,
   }));
   for (let i = 0; i < rows.length; i += 500) {
     const batch = rows.slice(i, i + 500);
@@ -403,21 +527,29 @@ export async function addEmployeeToSectorSchedule(input: {
   // Vigência da troca (2306) quando havia escala anterior.
   let transitionRecorded = false;
   if (prior.length && mode !== "direct") {
-    const { error } = await supabase.from("schedule_sector_transitions").insert({
+    const transitionRow = {
       company_id: companyId,
       employee_id: employee.id,
       from_sector_id: prior[0].sectorId,
       to_sector_id: schedule.sector_id,
       effective_date: effectiveDate,
       mode: mode === "immediate" ? "immediate" : "cycle_end",
-    });
+      notes: adjustmentNote || null,
+    };
+    let { error } = await supabase.from("schedule_sector_transitions").insert(transitionRow);
+    if (error && /notes|does not exist|schema cache/i.test(String(error.message ?? ""))) {
+      // Sem a coluna notes (migration 2308): registra sem a nota; o
+      // ajuste continua nas entradas afetadas.
+      const { notes, ...withoutNotes } = transitionRow;
+      ({ error } = await supabase.from("schedule_sector_transitions").insert(withoutNotes));
+    }
     transitionRecorded = !error;
   }
 
   return {
     inserted: rows.length,
     effectiveDate,
-    summary: plan.summary,
+    summary: adjustmentNote ? `${plan.summary} ${adjustmentNote}` : plan.summary,
     transitionRecorded,
   };
 }
