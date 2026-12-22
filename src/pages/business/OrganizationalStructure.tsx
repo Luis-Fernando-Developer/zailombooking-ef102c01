@@ -25,6 +25,8 @@ import {
   IRREDUCIBILITY_ADDITIONAL_NAME, type MoveSalaryResult,
 } from "@/lib/hrSalary";
 import { applyIrreducibilityComplement } from "@/lib/hrIrreducibility";
+import { specialFor, type SpecialShift } from "@/lib/specialShift";
+import { loadSpecialShifts } from "@/lib/specialShiftDb";
 
 // Estrutura organizacional em árvore: setor > categoria (grupo) >
 // cargo > função > funcionários. Funcionário aparece em um lugar só:
@@ -84,6 +86,10 @@ export default function OrganizationalStructure() {
   // Troca de setor x escala: padrão termina o ciclo vigente; o RH pode
   // escolher mudar já a partir de hoje no diálogo de mover.
   const [scheduleMoveMode, setScheduleMoveMode] = useState<SectorTransitionMode>("cycle_end");
+  // Horário especial permanente (2309): na troca de setor, manter ou
+  // voltar ao padrão do setor novo — nunca carregar em silêncio.
+  const [specialShifts, setSpecialShifts] = useState<SpecialShift[]>([]);
+  const [specialMoveChoice, setSpecialMoveChoice] = useState<"keep" | "reset">("reset");
   const [newPositions, setNewPositions] = useState<Record<string, string>>({});
   const [newFunctions, setNewFunctions] = useState<Record<string, string>>({});
   const [newSector, setNewSector] = useState("");
@@ -187,6 +193,8 @@ export default function OrganizationalStructure() {
       setCommissionDrafts(Object.fromEntries(Object.values(rules).map((r) => [r.sector_id, { mode: r.mode, value: String(r.value).replace(".", ",") }])));
       setBenefitNames(benefitResult.error ? [] : ((benefitResult.data || []) as any[])
         .filter((b) => b.kind === "benefit" && b.active !== false).map((b) => b.name));
+      const specials = await loadSpecialShifts(companyData.id);
+      setSpecialShifts(specials.shifts);
       setSectors(sectorResult.data || []);
       setGroups(groupData);
       setPositions(positionResult.data || []);
@@ -460,6 +468,7 @@ export default function OrganizationalStructure() {
     positionId: string | null,
     functionId: string | null,
     mode: SectorTransitionMode = "cycle_end",
+    specialChoice: "keep" | "reset" = "reset",
   ): Promise<boolean> {
     if (!company) return false;
     const employee = employees.find(e => e.id === employeeId);
@@ -576,6 +585,31 @@ export default function OrganizationalStructure() {
         });
       }
     }
+    // Horário especial é do vínculo com o setor: manter grava o mesmo
+    // horário no setor novo; voltar ao padrão apaga o do setor antigo.
+    // Sem escolha explícita (arrastar), o padrão é voltar ao setor novo.
+    if (employee && fromSectorId !== toSectorId && fromSectorId) {
+      const special = specialFor(specialShifts, employeeId, fromSectorId);
+      if (special) {
+        if (specialChoice === "keep" && toSectorId) {
+          const { error: keepError } = await supabase.from("employee_special_shifts").upsert({
+            company_id: company.id, employee_id: employeeId,
+            sector_id: toSectorId, shift_start: special.start, shift_end: special.end,
+          }, { onConflict: "company_id,employee_id,sector_id" });
+          if (!keepError) {
+            await supabase.from("employee_special_shifts").delete()
+              .eq("company_id", company.id).eq("employee_id", employeeId)
+              .eq("sector_id", fromSectorId);
+            toast({ title: "Horário especial mantido", description: `${employee.name} continua ${special.start}–${special.end} no novo setor.` });
+          }
+        } else {
+          await supabase.from("employee_special_shifts").delete()
+            .eq("company_id", company.id).eq("employee_id", employeeId)
+            .eq("sector_id", fromSectorId);
+          toast({ title: "Horário especial encerrado", description: `${employee.name} volta ao horário padrão do novo setor nas próximas gerações.` });
+        }
+      }
+    }
     // Mudou de setor/escala: S-2206 na fila se código/horas mudarem.
     const queued = await queueJourneyEvents({
       companyId: company.id, userId: null,
@@ -597,6 +631,7 @@ export default function OrganizationalStructure() {
     setDestPositionId(employee.org_position_id || "");
     setDestFunctionId(employee.org_function_id || "");
     setScheduleMoveMode("cycle_end");
+    setSpecialMoveChoice("reset");
     setMoveEmployeeTarget(employee);
   }
 
@@ -609,6 +644,7 @@ export default function OrganizationalStructure() {
       destGroupId ? destPositionId || null : null,
       destGroupId && destPositionId ? destFunctionId || null : null,
       scheduleMoveMode,
+      specialMoveChoice,
     );
     setMovingEmployee(false);
     if (!ok) return;
@@ -635,6 +671,19 @@ export default function OrganizationalStructure() {
       employee.org_position_id === positionId &&
       employee.org_function_id === functionId
     ) return;
+    const fromSectorId = sectorOfGroup(employee.org_group_id);
+    const toSectorId = sectorOfGroup(groupId);
+    if (fromSectorId && fromSectorId !== toSectorId
+      && specialFor(specialShifts, id, fromSectorId)) {
+      // Tem horário especial: pergunta manter ou voltar ao padrão.
+      setDestGroupId(groupId || "");
+      setDestPositionId(positionId || "");
+      setDestFunctionId(functionId || "");
+      setScheduleMoveMode("cycle_end");
+      setSpecialMoveChoice("reset");
+      setMoveEmployeeTarget(employee);
+      return;
+    }
     setBusyKey(`move-employee-${id}`);
     const ok = await moveEmployee(id, groupId, positionId, functionId);
     setBusyKey(null);
@@ -1173,6 +1222,38 @@ export default function OrganizationalStructure() {
                 </label>
               </fieldset>
             )}
+            {moveEmployeeTarget && (() => {
+              const fromSectorId = sectorOfGroup(moveEmployeeTarget.org_group_id);
+              const toSectorId = sectorOfGroup(destGroupId || null);
+              const special = fromSectorId
+                ? specialFor(specialShifts, moveEmployeeTarget.id, fromSectorId) : null;
+              if (!special || !fromSectorId || fromSectorId === toSectorId) return null;
+              const toName = sectors.find(sec => sec.id === toSectorId)?.name ?? "novo setor";
+              return (
+                <fieldset className="space-y-2 rounded-md border p-3 min-w-0">
+                  <legend className="text-sm font-medium px-1">Horário especial permanente</legend>
+                  <p className="text-sm break-words">
+                    Ele tem horário especial <strong>{special.start}–{special.end}</strong> no
+                    setor atual. O que fazer em {toName}?
+                  </p>
+                  <label className="flex items-start gap-2 text-sm break-words">
+                    <input type="radio" name="special-move-choice" className="mt-1 shrink-0"
+                      checked={specialMoveChoice === "keep"}
+                      disabled={movingEmployee || !toSectorId}
+                      onChange={() => setSpecialMoveChoice("keep")} />
+                    <span><strong>Manter {special.start}–{special.end}</strong> no novo setor.</span>
+                  </label>
+                  <label className="flex items-start gap-2 text-sm break-words">
+                    <input type="radio" name="special-move-choice" className="mt-1 shrink-0"
+                      checked={specialMoveChoice === "reset"}
+                      disabled={movingEmployee}
+                      onChange={() => setSpecialMoveChoice("reset")} />
+                    <span><strong>Voltar ao horário padrão</strong> do novo setor (recomendado
+                    quando o turno do setor novo é outro).</span>
+                  </label>
+                </fieldset>
+              );
+            })()}
             {moveEmployeeTarget && (
               <p className="text-sm rounded-md bg-muted/50 p-3 break-words">
                 De: <strong>{chainLabel(moveEmployeeTarget.org_group_id, moveEmployeeTarget.org_position_id, moveEmployeeTarget.org_function_id)}</strong>

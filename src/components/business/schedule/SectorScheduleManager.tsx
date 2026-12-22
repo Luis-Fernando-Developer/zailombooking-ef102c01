@@ -53,6 +53,11 @@ import {
   type InterjornadaAdjustment, type InterjornadaConflict, type ShiftBoundary,
 } from "@/lib/interjornada";
 import {
+  checkSpecialShift, specialFor, specialShiftConfig,
+  type SpecialShift,
+} from "@/lib/specialShift";
+import { loadSpecialShifts } from "@/lib/specialShiftDb";
+import {
   AlertTriangle, CalendarRange, CheckCircle2, Clock, FileText, Info, Loader2,
   RefreshCw, Save, Sparkles, Trash2, Upload, Users, XCircle,
 } from "lucide-react";
@@ -559,6 +564,12 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
   // Trocas de setor com vigência futura (migration 2306): quem termina o
   // ciclo antigo antes de entrar neste setor.
   const [transitions, setTransitions] = useState<SectorTransition[]>([]);
+  // Horário especial permanente por funcionário (2309).
+  const [specialShifts, setSpecialShifts] = useState<SpecialShift[]>([]);
+  const [specialReady, setSpecialReady] = useState<boolean | null>(null);
+  const [specialDrafts, setSpecialDrafts] = useState<Record<string, { start: string; end: string }>>({});
+  const [specialBusy, setSpecialBusy] = useState<string | null>(null);
+  const [specialConfirm, setSpecialConfirm] = useState<Record<string, boolean>>({});
   const [transitionsReady, setTransitionsReady] = useState<boolean | null>(null);
 
   // Equipe por setor: funcionário fixo ativo -> categoria (org_group_id)
@@ -669,6 +680,9 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
           .eq("company_id", companyId)
           .order("created_at", { ascending: false });
         setTransitionsReady(!transitionError);
+        const specials = await loadSpecialShifts(companyId);
+        setSpecialReady(specials.ready);
+        setSpecialShifts(specials.shifts);
         setTransitions(transitionError
           ? []
           : [...latestTransitionByEmployee((transitionRows ?? []) as any[]).values()]);
@@ -1222,6 +1236,70 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
   };
 
   // --- Gerar prévia (não grava nada) ------------------------------------------
+  // Horário especial permanente: salvar/remover por funcionário do setor.
+  const saveSpecialShift = async (employee: Employee) => {
+    if (!form || !selectedSectorId || specialBusy) return;
+    const draft = specialDrafts[employee.id];
+    const current = specialFor(specialShifts, employee.id, selectedSectorId);
+    const start = draft?.start ?? current?.start ?? "";
+    const end = draft?.end ?? current?.end ?? "";
+    const breakMinutes = sectorEffectiveBreak;
+    const savedCfg = savedConfigs[selectedSectorId];
+    const check = checkSpecialShift({
+      sectorStart: timeHHMM(savedCfg?.shift_start) || form.shiftStart,
+      sectorEnd: timeHHMM(savedCfg?.shift_end) || form.shiftEnd,
+      start, end, breakMinutes,
+    });
+    if (check.error) {
+      toast({ title: "Confira o horário especial", description: check.error, variant: "destructive" });
+      return;
+    }
+    if (check.warning && !specialConfirm[employee.id]) {
+      setSpecialConfirm((prev) => ({ ...prev, [employee.id]: true }));
+      toast({ title: "Carga diferente da do setor", description: `${check.warning} Toque em Salvar de novo para confirmar.` });
+      return;
+    }
+    setSpecialBusy(employee.id);
+    try {
+      const { error } = await supabase.from("employee_special_shifts").upsert({
+        company_id: companyId, employee_id: employee.id,
+        sector_id: selectedSectorId, shift_start: start, shift_end: end,
+      }, { onConflict: "company_id,employee_id,sector_id" });
+      if (error) throw error;
+      setSpecialShifts((prev) => [
+        ...prev.filter((x) => !(x.employeeId === employee.id && x.sectorId === selectedSectorId)),
+        { employeeId: employee.id, sectorId: selectedSectorId, start, end },
+      ]);
+      setSpecialConfirm((prev) => ({ ...prev, [employee.id]: false }));
+      toast({
+        title: "Horário especial salvo",
+        description: `${employee.name}: ${start}–${end} todo dia de trabalho neste setor. Vale das próximas gerações; escala já aprovada não muda.`,
+      });
+    } catch (e: any) {
+      toast({ title: "Não foi possível salvar", description: "Confira a conexão e tente de novo. Se persistir, a migration 2309 pode não estar aplicada.", variant: "destructive" });
+    } finally { setSpecialBusy(null); }
+  };
+
+  const removeSpecialShift = async (employee: Employee) => {
+    if (!selectedSectorId || specialBusy) return;
+    setSpecialBusy(employee.id);
+    try {
+      const { error } = await supabase.from("employee_special_shifts").delete()
+        .eq("company_id", companyId).eq("employee_id", employee.id)
+        .eq("sector_id", selectedSectorId);
+      if (error) throw error;
+      setSpecialShifts((prev) => prev.filter(
+        (x) => !(x.employeeId === employee.id && x.sectorId === selectedSectorId)));
+      setSpecialDrafts((prev) => { const next = { ...prev }; delete next[employee.id]; return next; });
+      toast({
+        title: "Horário especial removido",
+        description: `${employee.name} volta ao horário do setor (${form?.shiftStart}–${form?.shiftEnd}) nas próximas gerações. Escala já aprovada não muda.`,
+      });
+    } catch {
+      toast({ title: "Não foi possível remover", description: "Confira a conexão e tente de novo.", variant: "destructive" });
+    } finally { setSpecialBusy(null); }
+  };
+
   const generatePreview = async () => {
     if (generating) return;
     setConflict("");
@@ -1336,6 +1414,7 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
 
       const employeesInput = team.map((e) => {
         const a = assignmentByEmployee.get(e.id);
+        const special = specialFor(specialShifts, e.id, sector.id);
         return {
           id: e.id,
           name: e.name,
@@ -1343,7 +1422,9 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
           modelOverride: a?.model && a.model !== sectorForm.model ? a.model : null,
           restDistributionOverride: a?.rest_distribution && a.rest_distribution !== sectorForm.restDistribution
             ? a.rest_distribution : null,
-          shiftOverride: a?.shift_start ? {
+          shiftOverride: special
+            ? specialShiftConfig(config.shift, special)
+            : a?.shift_start && a.sector_id === sector.id ? {
             start: timeHHMM(a.shift_start),
             end: timeHHMM(a.shift_end),
             breakStart: null,
@@ -1704,7 +1785,8 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
             const { error } = await supabase.from("schedule_employee_assignments").update({
               sector_id: preview.sectorId, model,
               rest_distribution: a.restDistribution,
-              shift_start: a.shift?.start || null, shift_end: a.shift?.end || null,
+              shift_start: specialFor(specialShifts, a.employeeId, preview.sectorId)?.start || null,
+              shift_end: specialFor(specialShifts, a.employeeId, preview.sectorId)?.end || null,
               break_start: a.shift?.breakStart || null, break_end: a.shift?.breakEnd || null,
               break_mode: a.shift?.breakMode || null,
               anchor_date: a.anchorDate,
@@ -1723,8 +1805,8 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
           sector_id: preview.sectorId,
           model,
           rest_distribution: a.restDistribution,
-          shift_start: a.shift?.start || null,
-          shift_end: a.shift?.end || null,
+          shift_start: specialFor(specialShifts, a.employeeId, preview.sectorId)?.start || null,
+          shift_end: specialFor(specialShifts, a.employeeId, preview.sectorId)?.end || null,
           break_start: a.shift?.breakStart || null,
           break_end: a.shift?.breakEnd || null,
           break_mode: a.shift?.breakMode || null,
@@ -2699,6 +2781,97 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
                 Salvar configuração inviável é permitido (a equipe pode mudar), mas o
                 aviso fica: a prévia da geração mostra os dias que estouram.
               </p>
+            </div>
+
+            <div className="space-y-2 border-t border-border pt-4">
+              <p className="text-sm font-medium flex items-center gap-1.5">
+                <Clock className="w-4 h-4" /> Horário especial permanente por funcionário
+              </p>
+              <p className="text-xs text-muted-foreground break-words">
+                Entrada e saída próprias todo dia de trabalho neste setor (ex.: setor
+                {" "}{form.shiftStart}–{form.shiftEnd}, ele 05:00–14:24 ou 07:00–16:24).
+                A escala nasce com o horário dele e o ponto compara com ele: o
+                deslocamento combinado não vira atraso nem hora extra. Vazio herda
+                o horário do setor. Vale das próximas gerações; escala já aprovada
+                não muda, e o ajuste de um dia na escala continua vencendo.
+              </p>
+              {specialReady === false && (
+                <p className="text-xs text-amber-600 flex items-center gap-1.5 break-words">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  O horário especial ainda não está no banco (migration 2309): a
+                  geração segue o horário do setor até aplicar.
+                </p>
+              )}
+              {selectedTeam.length === 0 ? (
+                <p className="text-xs text-muted-foreground">Nenhum funcionário fixo ativo neste setor.</p>
+              ) : (
+                <ul className="space-y-2">
+                  {selectedTeam.map((employee) => {
+                    const current = specialFor(specialShifts, employee.id, selectedSectorId);
+                    const draft = specialDrafts[employee.id];
+                    const start = draft?.start ?? current?.start ?? "";
+                    const end = draft?.end ?? current?.end ?? "";
+                    const savedCfg = savedConfigs[selectedSectorId];
+                    const check = start && end ? checkSpecialShift({
+                      sectorStart: timeHHMM(savedCfg?.shift_start) || form.shiftStart,
+                      sectorEnd: timeHHMM(savedCfg?.shift_end) || form.shiftEnd,
+                      start, end, breakMinutes: sectorEffectiveBreak,
+                    }) : null;
+                    const busy = specialBusy === employee.id;
+                    return (
+                      <li key={employee.id} className="border border-border rounded-md p-3 space-y-2 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <span className="text-sm font-medium break-words min-w-0">{employee.name}</span>
+                          {current
+                            ? <Badge variant="secondary">especial {current.start}–{current.end}</Badge>
+                            : <span className="text-[11px] text-muted-foreground">herda o setor: {form.shiftStart}–{form.shiftEnd}</span>}
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="space-y-0.5 min-w-0">
+                            <Label className="text-[11px] text-muted-foreground">Entrada especial</Label>
+                            <Input type="time" value={start} disabled={busy || !canManage}
+                              onChange={(e) => {
+                                setSpecialDrafts((prev) => ({ ...prev, [employee.id]: { start: e.target.value, end } }));
+                                setSpecialConfirm((prev) => ({ ...prev, [employee.id]: false }));
+                              }} />
+                          </div>
+                          <div className="space-y-0.5 min-w-0">
+                            <Label className="text-[11px] text-muted-foreground">Saída especial</Label>
+                            <Input type="time" value={end} disabled={busy || !canManage}
+                              onChange={(e) => {
+                                setSpecialDrafts((prev) => ({ ...prev, [employee.id]: { start, end: e.target.value } }));
+                                setSpecialConfirm((prev) => ({ ...prev, [employee.id]: false }));
+                              }} />
+                          </div>
+                        </div>
+                        {check?.error && <p className="text-[11px] text-destructive break-words">{check.error}</p>}
+                        {check?.warning && (
+                          <p className="text-[11px] text-amber-600 break-words">
+                            {check.warning}
+                            {specialConfirm[employee.id] ? " Toque em Salvar de novo para confirmar." : ""}
+                          </p>
+                        )}
+                        <div className="flex flex-wrap gap-2">
+                          <Button size="sm" disabled={busy || !canManage || specialReady === false || !start || !end || !!check?.error}
+                            onClick={() => saveSpecialShift(employee)}>
+                            {busy
+                              ? <><Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" /> Salvando...</>
+                              : check?.warning && specialConfirm[employee.id]
+                                ? "Confirmar carga diferente e salvar"
+                                : "Salvar horário especial"}
+                          </Button>
+                          {current && (
+                            <Button size="sm" variant="outline" disabled={busy || !canManage}
+                              onClick={() => removeSpecialShift(employee)}>
+                              <Trash2 className="w-3.5 h-3.5 mr-1" /> Remover (volta ao setor)
+                            </Button>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
             </div>
 
             {sectorError && (

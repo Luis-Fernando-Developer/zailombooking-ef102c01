@@ -30,6 +30,8 @@ export {
   type ExistingScheduleMember,
 } from "@/lib/addEmployeePlan";
 import { addDaysISODate, fmtDateBR } from "@/lib/sectorTransition";
+import { specialFor, specialShiftConfig } from "@/lib/specialShift";
+import { loadSpecialShifts } from "@/lib/specialShiftDb";
 import {
   applyInterjornadaAdjustment,
   detectInterjornada,
@@ -293,6 +295,10 @@ async function prepareAddition(input: AddInput) {
     ? String(assignment.anchor_date).slice(0, 10)
     : null;
   const emp: any = empRes.data;
+  // Horário especial permanente dele neste setor (2309): a escala nasce
+  // com o horário dele; sem a migration, segue o padrão do setor.
+  const specials = await loadSpecialShifts(companyId);
+  const special = specialFor(specials.shifts, employee.id, schedule.sector_id);
   const plan = planNewEmployeeEntries({
     config,
     periodStart,
@@ -302,6 +308,7 @@ async function prepareAddition(input: AddInput) {
       id: employee.id,
       name: employee.name,
       anchorDate: ownAnchor,
+      shiftOverride: special ? specialShiftConfig(config.shift, special) : null,
       admissionDate: emp?.admission_date ? String(emp.admission_date).slice(0, 10) : null,
       terminationDate: emp?.termination_effective_date
         ? String(emp.termination_effective_date).slice(0, 10) : null,
@@ -374,7 +381,7 @@ async function prepareAddition(input: AddInput) {
     });
   }
 
-  return { config, effectiveDate, plan, assignment, interjornada, lastExitRow };
+  return { config, effectiveDate, plan, assignment, interjornada, lastExitRow, special };
 }
 
 /** Prévia sem gravar: resumo + conflito de interjornada, se houver. */
@@ -393,7 +400,7 @@ export async function addEmployeeToSectorSchedule(input: AddInput): Promise<AddR
   const periodStart = schedule.period_start.slice(0, 10);
   const periodEnd = schedule.period_end.slice(0, 10);
   const prepared = await prepareAddition(input);
-  const { config, effectiveDate, assignment, interjornada, lastExitRow } = prepared;
+  const { config, effectiveDate, assignment, interjornada, lastExitRow, special } = prepared;
   let plan = prepared.plan;
   let adjustmentNote = "";
   if (interjornada) {
@@ -509,8 +516,10 @@ export async function addEmployeeToSectorSchedule(input: AddInput): Promise<AddR
         sector_id: schedule.sector_id,
         model: config.model,
         rest_distribution: config.restDistribution,
-        shift_start: config.shift.start,
-        shift_end: config.shift.end,
+        // Não grava o turno do setor como exceção individual: especial
+        // mora em employee_special_shifts; sem especial, NULL = setor.
+        shift_start: special?.start ?? null,
+        shift_end: special?.end ?? null,
         break_start: null,
         break_end: null,
         break_mode: config.shift.breakMode,

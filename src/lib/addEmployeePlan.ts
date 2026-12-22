@@ -84,7 +84,7 @@ export function planNewEmployeeEntries(input: {
   const sundayWorkDays = entries.filter(
     (e) => e.entryType === "T" && new Date(`${e.date}T00:00:00Z`).getUTCDay() === 0,
   ).length;
-  const shift = config.shift;
+  const shift = employee.shiftOverride ?? config.shift;
   const summary = entries.length
     ? `${config.model} ${shift.start}–${shift.end}: ${workDays} dia(s) de trabalho e ${offDays} de folga`
       + (sundayWorkDays ? `, trabalhando ${sundayWorkDays} domingo(s)` : ", sem trabalhar domingo")
