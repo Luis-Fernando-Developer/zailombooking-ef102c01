@@ -10,6 +10,9 @@
 // conferida aqui também:
 //   scope=company    -> exige settings.view_payments na empresa
 //   scope=autonomous -> só o próprio autônomo (employees.user_id = sessão)
+//   scope=partner    -> dono/sócio/investidor (2323): cadastro/status
+//                       pelo próprio ou por finance.manage; saldo e
+//                       saque só do próprio sócio.
 // A chave do Pay nunca vai ao navegador: só esta função fala com o Pay
 // (secrets ZAILOM_PAY_API_URL/ZAILOM_PAY_API_KEY, escopos
 // recipients:write/read + payouts:write/read).
@@ -91,13 +94,15 @@ Deno.serve(async (req) => {
     }
     const action = String(body.action ?? "");
     const scope = String(body.scope ?? "");
-    if (!["company", "autonomous"].includes(scope)) {
-      throw new UserError("Informe se o recebedor é a empresa ou o profissional autônomo.");
+    if (!["company", "autonomous", "partner"].includes(scope)) {
+      throw new UserError("Informe se o recebedor é a empresa, o profissional autônomo ou o sócio.");
     }
 
     // ---- Resolve o dono do recebedor e confere a permissão --------------
     let companyId = str(body.company_id);
     let employeeId = str(body.employee_id);
+    let partnerId = str(body.partner_id);
+    let partnerIsSelf = false;
     if (scope === "autonomous") {
       if (!employeeId) throw new UserError("Profissional não identificado.");
       const { data: employee, error } = await admin
@@ -112,6 +117,45 @@ Deno.serve(async (req) => {
         throw new UserError("Recebedor não encontrado para a sua sessão.", 404);
       }
       companyId = String(employee.company_id);
+    } else if (scope === "partner") {
+      if (!partnerId) throw new UserError("Sócio não identificado.");
+      const { data: partner, error } = await admin
+        .from("company_partners")
+        .select("id, company_id, user_id, email, active")
+        .eq("id", partnerId)
+        .maybeSingle();
+      if (error) throw new Error("partner_lookup_failed");
+      if (!partner || partner.active === false) {
+        throw new UserError("Sócio não encontrado para a sua sessão.", 404);
+      }
+      partnerIsSelf =
+        partner.user_id === userId ||
+        (partner.email &&
+          String(partner.email).trim().toLowerCase() ===
+            String(authData.user.email || "").trim().toLowerCase());
+      companyId = String(partner.company_id);
+      if (!partnerIsSelf) {
+        // Quem gerencia o financeiro pode cadastrar/conferir o KYC do
+        // sócio, mas saldo e saque são pessoais: só o próprio sócio.
+        if (["balance", "withdraw", "withdrawals", "cancel_withdrawal"].includes(action)) {
+          throw new UserError("Saldo e saque da carteira do sócio são só do próprio sócio.", 403);
+        }
+        const scoped = createClient(supabaseUrl, anonKey, {
+          global: { headers: { Authorization: authorization } },
+          auth: { autoRefreshToken: false, persistSession: false },
+        });
+        const { data: allowed, error: permError } = await scoped.rpc(
+          "user_has_company_permission",
+          { _company_id: companyId, _permission_code: "finance.manage" },
+        );
+        if (permError || !allowed) {
+          throw new UserError("Você não tem permissão para gerenciar o recebedor deste sócio.", 403);
+        }
+      } else if (!partner.user_id) {
+        // Primeiro acesso do sócio: vincula o login ao cadastro dele.
+        await admin.from("company_partners").update({ user_id: userId }).eq("id", partnerId);
+      }
+      employeeId = null;
     } else {
       if (!companyId) throw new UserError("Empresa não identificada.");
       const scoped = createClient(supabaseUrl, anonKey, {
@@ -128,12 +172,18 @@ Deno.serve(async (req) => {
       employeeId = null;
     }
 
-    const table = scope === "company" ? "company_payment_settings" : "employee_payment_settings";
+    const table = scope === "company"
+      ? "company_payment_settings"
+      : scope === "partner"
+        ? "company_partners"
+        : "employee_payment_settings";
     const pixKeyColumn = scope === "company" ? "zailom_pay_pix_key" : "pix_key";
     const pixKeyTypeColumn = scope === "company" ? "zailom_pay_pix_key_type" : "pix_key_type";
     const ownerFilter = scope === "company"
       ? { column: "company_id", value: companyId! }
-      : { column: "employee_id", value: employeeId! };
+      : scope === "partner"
+        ? { column: "id", value: partnerId! }
+        : { column: "employee_id", value: employeeId! };
 
     async function loadSettings() {
       const { data, error } = await admin
@@ -146,6 +196,17 @@ Deno.serve(async (req) => {
     }
 
     async function saveSettings(patch: Record<string, unknown>) {
+      if (scope === "partner") {
+        const { error } = await admin.from(table).update(patch).eq("id", partnerId);
+        if (error) {
+          console.error("[ZAILOM_PAY_RECIPIENT] save error:", error.message);
+          throw new UserError(
+            "O Zailom Pay respondeu, mas não foi possível gravar o vínculo aqui. Atualize o status para conferir antes de tentar de novo.",
+            503,
+          );
+        }
+        return;
+      }
       const base: Record<string, unknown> = scope === "company"
         ? { company_id: companyId }
         : { employee_id: employeeId, company_id: companyId, is_active: true };
@@ -221,7 +282,11 @@ Deno.serve(async (req) => {
         });
         if (!validated.ok) throw new UserError(validated.error);
         const recipient = await registerZailomPayRecipient(payConfig, {
-          externalOrganizationId: scope === "company" ? companyId! : `employee:${employeeId}`,
+          externalOrganizationId: scope === "company"
+            ? companyId!
+            : scope === "partner"
+              ? `partner:${partnerId}`
+              : `employee:${employeeId}`,
           recipient: validated.value,
         });
         if (!recipient.participantId) {

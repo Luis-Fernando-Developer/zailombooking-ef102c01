@@ -19,6 +19,7 @@ import {
   buildClosingItems, closingTotal, duplicateClosingError, paymentGateError,
   proLaboreOf, quotaSum, quotaValidationError, splitProfit,
 } from "@/lib/partnerDistribution";
+import { PARTNER_KIND_HELP, PARTNER_KIND_LABEL, type PartnerKind } from "@/lib/peopleRoles";
 
 // Sócios — rota /:slug/admin/socios
 // Dono não é funcionário fixo: quem trabalha na operação recebe
@@ -53,6 +54,8 @@ const friendlyError = (e: any, fallback: string) => {
 
 interface PartnerForm {
   id: string | null;
+  partner_kind: PartnerKind;
+  available_for_service: boolean;
   name: string;
   document: string;
   email: string;
@@ -66,7 +69,8 @@ interface PartnerForm {
 }
 
 const emptyForm: PartnerForm = {
-  id: null, name: "", document: "", email: "", pix_key: "", pix_key_type: "cpf",
+  id: null, partner_kind: "partner", available_for_service: false,
+  name: "", document: "", email: "", pix_key: "", pix_key_type: "cpf",
   quota_pct: "", works_in_operation: true, pro_labore_amount: "", employee_id: "", active: true,
 };
 
@@ -161,16 +165,19 @@ export default function BusinessPartners() {
     }
     setBusy("partner");
     try {
+      const isInvestor = form.partner_kind === "investor";
       const payload: any = {
         company_id: company.id,
+        partner_kind: form.partner_kind,
+        available_for_service: isInvestor ? false : form.available_for_service,
         name: form.name.trim(),
         document: form.document.trim() || null,
         email: form.email.trim() || null,
         pix_key: form.pix_key.trim() || null,
         pix_key_type: form.pix_key.trim() ? form.pix_key_type : null,
         quota_pct: quota,
-        works_in_operation: form.works_in_operation,
-        pro_labore_amount: form.works_in_operation ? Math.max(0, parseMoney(form.pro_labore_amount)) : 0,
+        works_in_operation: isInvestor ? false : form.works_in_operation,
+        pro_labore_amount: !isInvestor && form.works_in_operation ? Math.max(0, parseMoney(form.pro_labore_amount)) : 0,
         employee_id: form.employee_id || null,
         active: form.active,
         updated_at: new Date().toISOString(),
@@ -192,7 +199,10 @@ export default function BusinessPartners() {
 
   function editPartner(p: any) {
     setForm({
-      id: p.id, name: p.name || "", document: p.document || "", email: p.email || "",
+      id: p.id,
+      partner_kind: (p.partner_kind as PartnerKind) || "partner",
+      available_for_service: Boolean(p.available_for_service),
+      name: p.name || "", document: p.document || "", email: p.email || "",
       pix_key: p.pix_key || "", pix_key_type: p.pix_key_type || "cpf",
       quota_pct: String(p.quota_pct ?? "").replace(".", ","),
       works_in_operation: Boolean(p.works_in_operation),
@@ -381,7 +391,9 @@ export default function BusinessPartners() {
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-bold"><Handshake className="h-6 w-6" /> Sócios</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Dono não é funcionário fixo. Quem trabalha na operação recebe <strong>pró-labore</strong> pelo trabalho;
+            Cadastrar a empresa não transforma quem cadastrou em funcionário: as pessoas entram depois,
+            cada uma no seu papel — dono, sócio, investidor, autônomo ou fixo — e podem acumular papéis.
+            Quem trabalha na operação recebe <strong>pró-labore</strong> pelo trabalho;
             o <strong>lucro apurado</strong> do mês é dividido pelas cotas. Nada disso entra na folha, na comissão
             ou no repasse de autônomo. O pagamento sai da carteira da empresa via PIX.
           </p>
@@ -426,12 +438,14 @@ export default function BusinessPartners() {
                   {partners.map((p) => (
                     <div key={p.id} className="flex flex-wrap items-center gap-2 rounded-md border p-3">
                       <div className="min-w-0 flex-1">
-                        <p className="font-medium">{p.name} {p.active === false && <Badge variant="secondary">inativo</Badge>}</p>
+                        <p className="font-medium">{p.name} <Badge variant="outline">{PARTNER_KIND_LABEL[(p.partner_kind as PartnerKind) || "partner"]}</Badge> {p.available_for_service && <Badge variant="secondary">atende clientes</Badge>} {p.active === false && <Badge variant="secondary">inativo</Badge>}</p>
                         <p className="text-sm text-muted-foreground">
                           Cota {num(p.quota_pct).toLocaleString("pt-BR", { maximumFractionDigits: 4 })}%
-                          {p.works_in_operation
-                            ? ` · trabalha na operação · pró-labore ${BRL(proLaboreOf(p))}/mês`
-                            : " · só investidor, sem pró-labore"}
+                          {p.partner_kind === "investor"
+                            ? " · só lucro e carteira, sem escala/atendimento"
+                            : p.works_in_operation
+                              ? ` · trabalha na operação · pró-labore ${BRL(proLaboreOf(p))}/mês`
+                              : " · sem pró-labore"}
                           {p.pix_key ? " · chave PIX cadastrada" : " · sem chave PIX"}
                         </p>
                       </div>
@@ -446,6 +460,18 @@ export default function BusinessPartners() {
 
                 {showForm && canManage && (
                   <div className="grid gap-3 rounded-md border p-3 sm:grid-cols-2">
+                    <div className="space-y-1 sm:col-span-2">
+                      <Label>Quem é esta pessoa na empresa?</Label>
+                      <Select value={form.partner_kind} onValueChange={(v) => setForm({ ...form, partner_kind: v as PartnerKind })}>
+                        <SelectTrigger><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="owner">Dono</SelectItem>
+                          <SelectItem value="partner">Sócio</SelectItem>
+                          <SelectItem value="investor">Investidor (não trabalha na empresa)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <p className="text-xs text-muted-foreground">{PARTNER_KIND_HELP[form.partner_kind]}</p>
+                    </div>
                     <div className="space-y-1">
                       <Label>Nome do sócio</Label>
                       <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Nome completo" />
@@ -453,6 +479,10 @@ export default function BusinessPartners() {
                     <div className="space-y-1">
                       <Label>CPF ou CNPJ (opcional)</Label>
                       <Input value={form.document} onChange={(e) => setForm({ ...form, document: e.target.value })} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>E-mail de login (painel e carteira dele)</Label>
+                      <Input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="email@exemplo.com" />
                     </div>
                     <div className="space-y-1">
                       <Label>Cota (%)</Label>
@@ -474,6 +504,16 @@ export default function BusinessPartners() {
                         <Input value={form.pix_key} onChange={(e) => setForm({ ...form, pix_key: e.target.value })} placeholder="Chave do sócio" />
                       </div>
                     </div>
+                    {form.partner_kind !== "investor" && (
+                    <div className="flex items-center justify-between gap-2 rounded-md border p-3">
+                      <div>
+                        <p className="text-sm font-medium">Disponível para realizar serviço</p>
+                        <p className="text-xs text-muted-foreground">Atende clientes: vincule também o cadastro de autônomo dele abaixo, que é onde ficam agenda e porcentagem por serviço.</p>
+                      </div>
+                      <Switch checked={form.available_for_service} onCheckedChange={(v) => setForm({ ...form, available_for_service: v })} />
+                    </div>
+                    )}
+                    {form.partner_kind !== "investor" && (
                     <div className="flex items-center justify-between gap-2 rounded-md border p-3">
                       <div>
                         <p className="text-sm font-medium">Trabalha na operação</p>
@@ -481,9 +521,10 @@ export default function BusinessPartners() {
                       </div>
                       <Switch checked={form.works_in_operation} onCheckedChange={(v) => setForm({ ...form, works_in_operation: v })} />
                     </div>
+                    )}
                     <div className="space-y-1">
                       <Label>Pró-labore mensal (R$)</Label>
-                      <Input inputMode="decimal" disabled={!form.works_in_operation} value={form.pro_labore_amount}
+                      <Input inputMode="decimal" disabled={form.partner_kind === "investor" || !form.works_in_operation} value={form.pro_labore_amount}
                         onChange={(e) => setForm({ ...form, pro_labore_amount: e.target.value })} placeholder="0,00 = sem pró-labore" />
                     </div>
                     <div className="space-y-1">

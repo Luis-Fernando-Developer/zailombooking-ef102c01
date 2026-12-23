@@ -369,50 +369,12 @@ serve(async (req) => {
     }
 
 
-    // 4) Cria employee owner — com fallback removendo colunas opcionais
-    const empPayload: Record<string, unknown> = {
-      company_id: companyId,
-      user_id: userId,
-      name: c.owner_name,
-      email: c.owner_email,
-      phone: c.owner_phone ?? null,
-      role: "owner",
-      employee_type: "fixo",
-      is_active: true,
-    };
-    const empOptional = ["employee_type", "phone"];
-
-    let empOk = false;
-    let empLastErr: string | null = null;
-    for (let i = 0; i <= empOptional.length; i++) {
-      const { error: empErr } = await admin.from("employees").insert(empPayload);
-      if (!empErr) {
-        empOk = true;
-        break;
-      }
-      empLastErr = empErr.message;
-      console.error(`[signup-with-payment] employee tentativa ${i} falhou:`, empLastErr);
-      const msg = empLastErr.toLowerCase();
-      const isSchema =
-        msg.includes("column") ||
-        msg.includes("does not exist") ||
-        msg.includes("violates check") ||
-        msg.includes("invalid input value");
-      if (!isSchema) break;
-      const drop = empOptional[i];
-      if (!drop) break;
-      delete empPayload[drop];
-    }
-
-    if (!empOk) {
-      await admin.from("companies").delete().eq("id", companyId);
-      if (createdNewAuthUser && userId) await admin.auth.admin.deleteUser(userId).catch(() => {});
-      return json(
-        { ok: false, error: `Falha ao vincular usuário à empresa: ${empLastErr}` },
-        200,
-      );
-    }
-
+    // 4) Cadastro da empresa cria só a empresa (2323): quem cadastra
+    // NÃO vira funcionário/dono por padrão. A credencial abaixo é só
+    // o acesso de quem assina para entrar e configurar; as pessoas
+    // (dono/sócio/investidor/autônomo/fixo) são adicionadas depois,
+    // cada uma no seu papel — ninguém ganha pró-labore ou vantagem
+    // só por ter cadastrado a empresa.
     const { data: ownerAccess, error: ownerAccessError } = await admin.rpc("create_owner_company_credential", {
       p_user_id: userId!, p_company_id: companyId, p_email: c.owner_email,
       p_password: null, p_name: c.owner_name, p_phone: c.owner_phone ?? null,

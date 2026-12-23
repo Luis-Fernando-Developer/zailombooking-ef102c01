@@ -108,6 +108,7 @@ const menuItems: MenuItem[] = [
   { title: "Carteira", url: "/admin/carteira", icon: Wallet, permission: "finance.view" },
   { title: "Sócios", url: "/admin/socios", icon: Handshake, permission: "finance.view" },
   { title: "Minha Carteira", url: "/admin/minha-carteira", icon: Wallet, permission: "wallet.own" },
+  { title: "Meu investimento", url: "/admin/meu-investimento", icon: Handshake, permission: "partner.own" },
   { title: "Configurações", url: "/admin/configuracoes", icon: Settings, permission: "settings.view" },
 ];
 
@@ -147,6 +148,7 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
   // "Minha Carteira" só aparece para quem é autônomo nesta empresa — não é
   // uma permissão finance.*, porque o autônomo vê só a própria carteira.
   const [isAutonomous, setIsAutonomous] = useState(false);
+  const [isPartner, setIsPartner] = useState(false);
   const [isEmployee, setIsEmployee] = useState(false);
   useEffect(() => {
     if (!companyId || !sidebarUser?.id) {
@@ -154,6 +156,20 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
       return;
     }
     let cancelled = false;
+    // Sócio/investidor vê o painel dele (Meu investimento) pelo vínculo
+    // de login ou e-mail cadastrado em Sócios — sem permissão finance.*.
+    (supabase as any)
+      .from("company_partners")
+      .select("id,email,user_id")
+      .eq("company_id", companyId)
+      .eq("active", true)
+      .then(({ data }: any) => {
+        if (cancelled) return;
+        const email = String(sidebarUser?.email || "").trim().toLowerCase();
+        setIsPartner((data || []).some((p: any) =>
+          p.user_id === sidebarUser?.id ||
+          (p.email && String(p.email).trim().toLowerCase() === email)));
+      });
     supabase
       .from("employees")
       .select("employee_type")
@@ -220,6 +236,7 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
   const canAccessPermission = (permission?: PermissionCode) => {
     if (!permission) return false;
     if (permission === 'wallet.own') return isAutonomous;
+    if (permission === 'partner.own') return isPartner;
     if (permission === 'payslips.own') return isEmployee;
     if (effectiveUserRole === 'owner' || permissionCodes.has('*')) return true;
 

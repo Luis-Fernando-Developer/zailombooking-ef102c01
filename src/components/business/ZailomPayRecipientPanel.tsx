@@ -22,9 +22,10 @@ import { ExternalLink, Loader2, RefreshCw, ShieldCheck, Wallet } from "lucide-re
 // hora e nunca fica guardado na tela depois de usado.
 
 interface Props {
-  scope: "company" | "autonomous";
+  scope: "company" | "autonomous" | "partner";
   companyId: string;
   employeeId?: string;
+  partnerId?: string;
   canManage?: boolean;
   /** Saque da carteira da empresa é ato do dono; autônomo saca o próprio. */
   canWithdraw?: boolean;
@@ -100,6 +101,7 @@ export function ZailomPayRecipientPanel({
   scope,
   companyId,
   employeeId,
+  partnerId,
   canManage = true,
   canWithdraw,
   maxWithdrawAmount = null,
@@ -128,9 +130,13 @@ export function ZailomPayRecipientPanel({
   // reaproveita o identificador e o Pay devolve o mesmo saque.
   const withdrawKeyRef = useRef<string | null>(null);
 
-  const table = scope === "company" ? "company_payment_settings" : "employee_payment_settings";
-  const ownerColumn = scope === "company" ? "company_id" : "employee_id";
-  const ownerId = scope === "company" ? companyId : employeeId;
+  const table = scope === "company"
+    ? "company_payment_settings"
+    : scope === "partner"
+      ? "company_partners"
+      : "employee_payment_settings";
+  const ownerColumn = scope === "company" ? "company_id" : scope === "partner" ? "id" : "employee_id";
+  const ownerId = scope === "company" ? companyId : scope === "partner" ? partnerId : employeeId;
   const pixColumn = scope === "company" ? "zailom_pay_pix_key" : "pix_key";
   const pixTypeColumn = scope === "company" ? "zailom_pay_pix_key_type" : "pix_key_type";
   const approved = kycStatus === "approved";
@@ -175,7 +181,7 @@ export function ZailomPayRecipientPanel({
 
   async function invoke(action: string, extra: Record<string, unknown> = {}) {
     const { data, error } = await supabase.functions.invoke("zailom-pay-recipient", {
-      body: { action, scope, company_id: companyId, employee_id: employeeId ?? null, ...extra },
+      body: { action, scope, company_id: companyId, employee_id: employeeId ?? null, partner_id: partnerId ?? null, ...extra },
     });
     if (error) {
       let message = error.message || "Erro ao falar com o servidor.";
