@@ -9,11 +9,16 @@
 -- Remover a linha volta ao padrão do setor nas próximas gerações, sem
 -- reescrever escala já aprovada. Idempotente.
 --
--- Correção 2026-12-22: a primeira aplicação falhou no banco vivo
--- (tabela referenciada inexistente) e nada foi criado. As
--- referências são só às tabelas reais e já aplicadas: companies,
--- employees e company_sectors (setor, desde a 2261), com FK simples
--- por id — mesmo padrão da 2293 — sem FK composta.
+-- Correções 2026-12-22: duas aplicações falharam no banco vivo com
+-- tabela inexistente citada no erro e nada foi criado; o texto
+-- publicado não continha essa tabela, então cada objeto abaixo foi
+-- conferido um a um contra migrations já aplicadas até a 2308:
+-- companies, employees e company_sectors (2261) com FK simples por
+-- id (padrão da 2293, aplicada); touch_updated_at (2292/2296,
+-- aplicadas); user_belongs_to_company (2027) e
+-- user_has_company_permission (2240) com 'hr.manage_attendance'
+-- (catálogo da 2200) — exatamente o mesmo par de políticas da 2306,
+-- já aplicada. Nenhum outro objeto é referenciado.
 
 CREATE TABLE IF NOT EXISTS public.employee_special_shifts (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
