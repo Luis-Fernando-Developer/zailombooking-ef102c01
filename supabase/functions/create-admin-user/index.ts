@@ -214,6 +214,25 @@ serve(async (req) => {
       });
     }
 
+    // Posse temporária (mesmo modelo do cadastro pela landing page):
+    // quem recebe o e-mail de confirmação é o proprietário temporário e,
+    // após confirmar, tem 24h para vincular o proprietário real.
+    const { error: claimError } = await supabaseClient.from("company_ownership_claims").insert({
+      company_id: companyIdForAccess,
+      status: "awaiting_company_confirmation",
+      possession_email: String(email).trim().toLowerCase(),
+      possession_user_id: createData.user.id,
+      possession_employee_id: ownerAccess.employee_id ?? null,
+    });
+    if (claimError) {
+      console.error("[AdminCreateUser] Erro ao registrar posse inicial:", claimError);
+      if (createdNewAuthUser) await supabaseClient.auth.admin.deleteUser(createData.user.id).catch(() => {});
+      return new Response(JSON.stringify({ error: "Não foi possível registrar a posse inicial da empresa." }), {
+        status: 400,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
     // Trial é exclusivo do cadastro manual pelo Super Admin.
     // O caminho retorna antes de qualquer integração/cobrança Asaas.
     if (metadata?.trial_enabled === true) {

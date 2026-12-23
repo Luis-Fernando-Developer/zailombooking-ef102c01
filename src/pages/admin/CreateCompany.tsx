@@ -371,7 +371,7 @@ export default function CreateCompany() {
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="owner_name">Nome do Proprietário *</Label>
+                  <Label htmlFor="owner_name">Nome de quem terá a posse inicial *</Label>
                   <Input
                     id="owner_name"
                     name="owner_name"
@@ -383,7 +383,7 @@ export default function CreateCompany() {
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="owner_email">Email do Proprietário *</Label>
+                  <Label htmlFor="owner_email">E-mail de quem terá a posse inicial da empresa *</Label>
                   <Input
                     id="owner_email"
                     name="owner_email"
@@ -393,10 +393,14 @@ export default function CreateCompany() {
                     placeholder="joao@exemplo.com"
                     required
                   />
+                  <p className="text-xs text-muted-foreground">
+                    Essa pessoa recebe o e-mail de confirmação como proprietária temporária e, após confirmar,
+                    tem 24 horas para vincular o proprietário real da empresa.
+                  </p>
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="owner_phone">Telefone do Proprietário</Label>
+                  <Label htmlFor="owner_phone">Telefone de quem terá a posse inicial</Label>
                   <Input
                     id="owner_phone"
                     name="owner_phone"
@@ -407,7 +411,7 @@ export default function CreateCompany() {
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="owner_cpf">CPF/CNPJ do Proprietário *</Label>
+                  <Label htmlFor="owner_cpf">CPF/CNPJ de quem terá a posse inicial *</Label>
                   <Input
                     id="owner_cpf"
                     name="owner_cpf"
