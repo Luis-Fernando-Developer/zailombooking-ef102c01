@@ -57,6 +57,7 @@ import {
   type SpecialShift,
 } from "@/lib/specialShift";
 import { loadSpecialShifts } from "@/lib/specialShiftDb";
+import { nightPercentError, shiftTouchesNight } from "@/lib/nightPremium";
 import {
   AlertTriangle, CalendarRange, CheckCircle2, Clock, FileText, Info, Loader2,
   RefreshCw, Save, Sparkles, Trash2, Upload, Users, XCircle,
@@ -92,6 +93,10 @@ interface JourneyForm {
   collectiveAgreement: boolean;
   overtimeToleranceMinutes: string;
   lateToleranceMinutes: string;
+  // Adicional noturno (2310): percentual mínimo legal de 20%.
+  nightPremiumPercent: string;
+  nightReducedHour: boolean;
+  nightExtensionAfter5: boolean;
 }
 
 /** Documento de acordo/convenção coletiva (migration 2305). */
@@ -346,6 +351,7 @@ function friendlySaveError(e: any, contexto: string): string {
   const code = String(e?.code ?? "");
   if (raw.includes("late_tolerance")) return "A tolerância de atraso aceita é de 0 a 60 minutos. Corrija o campo e salve de novo.";
   if (raw.includes("overtime_tolerance")) return "A tolerância de hora extra aceita é de 0 a 60 minutos. Corrija o campo e salve de novo.";
+  if (raw.includes("night_premium") || raw.includes("night_percent")) return "O adicional noturno mínimo da lei é 20% (CLT, art. 73). Corrija o percentual para 20% ou mais e salve de novo.";
   if (raw.includes("weekly_hours")) return "As horas semanais aceitas vão de mais de 0 até 60h. Corrija o campo e salve de novo.";
   if (raw.includes("sunday_max_interval")) return "O domingo de folga aceita de 1 a 52 semanas. Corrija o campo e salve de novo.";
   if (raw.includes("max_off") || raw.includes("min_on_duty")) return "Limite de folgas e mínimo trabalhando precisam ser números maiores ou iguais a zero. Corrija e salve de novo.";
@@ -525,6 +531,8 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
     weeklyHours: "40", shiftStart: "08:00", shiftEnd: "17:00",
     breakDurationMinutes: "60", breakParts: 1, collectiveAgreement: false,
     overtimeToleranceMinutes: "5", lateToleranceMinutes: "5",
+    nightPremiumPercent: "20", nightReducedHour: true,
+    nightExtensionAfter5: true,
   });
   const [savedJourneyBreak, setSavedJourneyBreak] = useState<SavedJourneyBreak>({
     durationMinutes: 60, parts: 1, collectiveAgreement: false,
@@ -663,6 +671,10 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
             lateToleranceMinutes: j.late_tolerance_minutes != null
               ? String(j.late_tolerance_minutes)
               : (j.overtime_tolerance_minutes != null ? String(j.overtime_tolerance_minutes) : "5"),
+            nightPremiumPercent: j.night_premium_percent != null
+              ? String(j.night_premium_percent) : "20",
+            nightReducedHour: j.night_reduced_hour !== false,
+            nightExtensionAfter5: j.night_extension_after_5 !== false,
           });
         }
         // Degradação sem a 2305: confere colunas novas e a tabela/bucket
@@ -834,8 +846,9 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
       ?? (journey.collectiveAgreement && !activeAgreement && !pendingAgreementFile
         ? "Acordo coletivo ligado exige o PDF anexado. Anexe o documento abaixo para poder salvar."
         : null);
+  const journeyNightError = nightPercentError(numOrNull(journey.nightPremiumPercent));
   const journeyError = journeyWeeklyError ?? journeyBreakError
-    ?? journeyToleranceError ?? journeyLateToleranceError
+    ?? journeyToleranceError ?? journeyLateToleranceError ?? journeyNightError
     ?? (!journey.shiftStart || !journey.shiftEnd ? "Informe o turno padrão (início e fim)." : null);
 
   // Validações da configuração do setor (irmãos do mesmo formulário)
@@ -1063,6 +1076,9 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
         break_duration_minutes: journeyDuration,
         break_parts: journey.breakParts,
         collective_agreement_enabled: journey.collectiveAgreement && !agreementUploadDeferred,
+        night_premium_percent: numOrNull(journey.nightPremiumPercent) ?? 20,
+        night_reduced_hour: journey.nightReducedHour,
+        night_extension_after_5: journey.nightExtensionAfter5,
       }, { onConflict: "company_id" });
       if (error) {
         if (!isMissingDbObject(error)) throw error;
@@ -2371,6 +2387,56 @@ export function SectorScheduleManager({ companyId, canManage, onScheduleCreated 
               ) : (
                 <p className="text-[11px] text-muted-foreground">Atraso que não conta nem desconta. Lei: 5 min por marcação, 10 min por dia.</p>
               )}
+            </div>
+          </div>
+          <div className="border border-border rounded-md p-3 space-y-3">
+            <div className="space-y-1">
+              <p className="text-sm font-medium">Adicional noturno</p>
+              <p className="text-[11px] text-muted-foreground">
+                Trabalho entre 22:00 e 05:00 paga adicional sobre a hora
+                diurna (CLT, art. 73), sempre em dinheiro na folha — nunca
+                vira minuto no banco de horas. A hora noturna é reduzida:
+                52min30 reais contam 1 hora paga.
+              </p>
+              {shiftTouchesNight(journey.shiftStart, journey.shiftEnd) && (
+                <p className="text-[11px] text-amber-600 flex items-start gap-1">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-px" />
+                  O turno padrão ({journey.shiftStart}–{journey.shiftEnd}) encosta
+                  no período noturno: confira o percentual abaixo — ele entra
+                  no holerite como “Adicional noturno”, com reflexo em DSR,
+                  férias, 13º e rescisão.
+                </p>
+              )}
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="space-y-1">
+                <Label>Percentual do adicional noturno (%)</Label>
+                <Input type="number" min="20" max="200" step="0.5" inputMode="decimal"
+                  aria-invalid={!!journeyNightError}
+                  value={journey.nightPremiumPercent}
+                  onChange={(e) => setJourney({ ...journey, nightPremiumPercent: e.target.value })} />
+                {journeyNightError ? (
+                  <p className="text-[11px] text-destructive">{journeyNightError}</p>
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">Mínimo legal: 20%. Convenção coletiva pode elevar, nunca reduzir.</p>
+                )}
+              </div>
+              <label className="flex items-start gap-2 text-sm cursor-pointer">
+                <Switch checked={journey.nightReducedHour}
+                  disabled={!canManage || savingJourney}
+                  onCheckedChange={(v) => setJourney({ ...journey, nightReducedHour: v })} />
+                <span>Hora noturna reduzida (52min30)
+                  <span className="block text-[11px] text-muted-foreground">Ligada é o padrão da lei: 7h reais na janela pagam 8h de adicional.</span>
+                </span>
+              </label>
+              <label className="flex items-start gap-2 text-sm cursor-pointer">
+                <Switch checked={journey.nightExtensionAfter5}
+                  disabled={!canManage || savingJourney}
+                  onCheckedChange={(v) => setJourney({ ...journey, nightExtensionAfter5: v })} />
+                <span>Prorrogação após as 05:00
+                  <span className="block text-[11px] text-muted-foreground">Jornada noturna que continua depois das 05:00 mantém o adicional (ex.: 19:00–07:00).</span>
+                </span>
+              </label>
             </div>
           </div>
           <div className="border border-border rounded-md p-3 space-y-3">

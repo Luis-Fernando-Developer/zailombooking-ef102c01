@@ -8,20 +8,23 @@
 -- silêncio (a tela pergunta manter ou voltar ao padrão do setor novo).
 -- Remover a linha volta ao padrão do setor nas próximas gerações, sem
 -- reescrever escala já aprovada. Idempotente.
+--
+-- Correção 2026-12-22: a primeira aplicação falhou no banco vivo
+-- (tabela referenciada inexistente) e nada foi criado. As
+-- referências são só às tabelas reais e já aplicadas: companies,
+-- employees e company_sectors (setor, desde a 2261), com FK simples
+-- por id — mesmo padrão da 2293 — sem FK composta.
 
 CREATE TABLE IF NOT EXISTS public.employee_special_shifts (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id UUID NOT NULL REFERENCES public.companies(id) ON DELETE CASCADE,
   employee_id UUID NOT NULL REFERENCES public.employees(id) ON DELETE CASCADE,
-  sector_id UUID NOT NULL,
+  sector_id UUID NOT NULL REFERENCES public.company_sectors(id) ON DELETE CASCADE,
   shift_start TIME NOT NULL,
   shift_end TIME NOT NULL,
   created_by UUID,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CONSTRAINT employee_special_shifts_sector_fk
-    FOREIGN KEY (company_id, sector_id)
-    REFERENCES public.company_sectors(company_id, id) ON DELETE CASCADE,
   CONSTRAINT employee_special_shifts_unique
     UNIQUE (company_id, employee_id, sector_id)
 );

@@ -33,6 +33,10 @@ import {
   expiryStatus, formatBankMinutes, timeBankBalance, type TimeBankEntry,
 } from "@/lib/timeBank";
 import { competenceLabel } from "@/lib/timeBankCycle";
+import {
+  DEFAULT_NIGHT_CONFIG, nightConfigFromJourney, nightMinutesForDay,
+  type NightConfig,
+} from "@/lib/nightPremium";
 
 export interface TimesheetEmployee {
   id: string;
@@ -129,6 +133,7 @@ export function TimesheetPanel({
   }>({ minutes: null, collective: false, indemnified: false });
   const [entryBreakByDate, setEntryBreakByDate] = useState<Map<string, number>>(new Map());
   const [hourlyRate, setHourlyRate] = useState<number | null>(null);
+  const [nightCfg, setNightCfg] = useState<NightConfig>(DEFAULT_NIGHT_CONFIG);
   const [loading, setLoading] = useState(false);
   const [printJob, setPrintJob] = useState<{ requestedAt: Date; totalPages: number | null } | null>(null);
   const printRef = useRef<HTMLDivElement | null>(null);
@@ -185,6 +190,7 @@ export function TimesheetPanel({
       });
     }
     setDays((summaryRes.data || []) as unknown as DaySummary[]);
+    setNightCfg(nightConfigFromJourney(journeyRes.data));
     if (bankRes.error) {
       // Degrada com mensagem clara: 2302/2303 ainda não aplicadas.
       const retry = await supabase.from("hr_time_bank_entries")
@@ -562,6 +568,7 @@ export function TimesheetPanel({
                   <TableHead>Atraso</TableHead>
                   <TableHead>Saída ant.</TableHead>
                   <TableHead>Hora extra</TableHead>
+                  <TableHead>Noturno</TableHead>
                   <TableHead>Situação</TableHead>
                   <TableHead>Alertas</TableHead>
                 </TableRow>
@@ -585,6 +592,19 @@ export function TimesheetPanel({
                       {!isPendingDay(d) && d.overtime_minutes > 0
                         ? `${formatBankMinutes(d.overtime_minutes)} (${d.overtime_pay_mode === "bank" ? "banco" : "dinheiro"})`
                         : "—"}
+                    </TableCell>
+                    <TableCell>
+                      {(() => {
+                        if (isPendingDay(d) || d.is_absent) return "—";
+                        const n = nightMinutesForDay({
+                          clockInAt: d.clock_in_at, breakStartAt: d.break_start_at,
+                          breakEndAt: d.break_end_at, clockOutAt: d.clock_out_at,
+                          config: nightCfg,
+                        });
+                        return n.nightPayableMinutes > 0
+                          ? `${formatBankMinutes(n.nightPayableMinutes)} pagáveis`
+                          : "—";
+                      })()}
                     </TableCell>
                     <TableCell>
                       {incompleteReason(d)

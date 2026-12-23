@@ -70,6 +70,10 @@ import {
 } from "@/lib/timeBank";
 import { incompleteReason, isPendingDay } from "@/lib/timeClock";
 import {
+  nightConfigFromJourney, nightMinutesForDay, nightOvertimeCrossAmount,
+  nightPremiumAmount,
+} from "@/lib/nightPremium";
+import {
   addMonths, apurationWindow, balanceForTarget, competenceLabel,
 } from "@/lib/timeBankCycle";
 import type { User } from "@supabase/supabase-js";
@@ -193,6 +197,9 @@ interface Summary {
   break_excess_minutes?: number | null;
   /** Motivo da pendência (2305); ausente sem a migration. */
   incomplete_reason?: string | null;
+  /** Adicional noturno (2310); ausente sem a migration. */
+  night_minutes?: number | null;
+  night_payable_minutes?: number | null;
 }
 interface Absence { employee_id: string; start_date: string; end_date: string; absence_type: string }
 interface Vacation {
@@ -592,19 +599,24 @@ export default function HrPayrollRuns() {
       const overtimeWindow = apurationWindow(
         addMonths({ year, month }, -bankLag), settings.apuration_cut_day,
       );
-      const summaryFrom = [run.apuration_start ?? overtimeWindow.start, overtimeWindow.start]
+      const apurationSummaryFrom = [run.apuration_start ?? overtimeWindow.start, overtimeWindow.start]
         .sort()[0];
+      // Média do adicional noturno (férias/13º/rescisão) usa 12 meses
+      // de resumos, igual à média de comissões.
+      const nightAvgStart = toISODate(new Date(year, month - 12, 1));
+      const summaryFrom = [apurationSummaryFrom, nightAvgStart].sort()[0];
       // Ponto e ausências do período de apuração (fontes existentes).
-      const summaryQuery = (withBreakExcess: boolean, withReason = false) =>
+      const summaryQuery = (withBreakExcess: boolean, withReason = false, withNight = false) =>
         supabase.from("hr_time_clock_daily_summaries")
           .select("employee_id,work_date,status,is_absent,overtime_minutes,overtime_pay_mode,late_minutes,early_leave_minutes,expected_minutes,break_minutes,clock_in_at,break_start_at,break_end_at,clock_out_at" +
             (withBreakExcess ? ",break_excess_minutes" : "") +
-            (withReason ? ",incomplete_reason" : ""))
+            (withReason ? ",incomplete_reason" : "") +
+            (withNight ? ",night_minutes,night_payable_minutes" : ""))
           .eq("company_id", company.id)
           .gte("work_date", summaryFrom)
           .lte("work_date", run.apuration_end ?? `${year}-${String(month).padStart(2, "0")}-28`);
       let [summaryRes, absenceRes] = await Promise.all([
-        summaryQuery(true, true),
+        summaryQuery(true, true, true),
         supabase.from("employee_absences")
           .select("employee_id,start_date,end_date,absence_type")
           .eq("company_id", company.id)
@@ -615,7 +627,7 @@ export default function HrPayrollRuns() {
         // Sem incomplete_reason: motivo derivado das batidas. Sem a
         // 2305 (break_excess_minutes): resumo antigo, excedente
         // desconhecido e o desconto de atraso segue inteiro no late.
-        summaryRes = await summaryQuery(true) as typeof summaryRes;
+        summaryRes = await summaryQuery(true, true) as typeof summaryRes;
         if (summaryRes.error) {
           summaryRes = await summaryQuery(false) as typeof summaryRes;
         }
@@ -680,7 +692,7 @@ export default function HrPayrollRuns() {
       const apurationEndISO = run.apuration_end ?? compEndISO;
       await supabase.rpc("hr_time_bank_sync", {
         p_company_id: company.id,
-        p_from: summaryFrom,
+        p_from: apurationSummaryFrom,
         p_to: apurationEndISO,
       });
       let bankRes = await supabase
@@ -702,6 +714,40 @@ export default function HrPayrollRuns() {
         if (mine.length === 0) return 0;
         const first = mine.reduce((a, c) => (c.service_date < a ? c.service_date : a), mine[0].service_date);
         return averageMonthlyCommission(mine, referenceMonths(first, compEndISO));
+      };
+      // Adicional noturno (2310): configuração da jornada da empresa;
+      // minutos do resumo (trigger) ou recalculados das batidas pela
+      // mesma regra pura quando a migration ainda não foi aplicada.
+      const nightCfg = nightConfigFromJourney(journeyCfg);
+      const nightForDay = (day: Summary) => {
+        if (isPendingDay(day) || day.is_absent) {
+          return { nightMinutes: 0, nightPayableMinutes: 0, nightOvertimePayableMinutes: 0 };
+        }
+        const calc = nightMinutesForDay({
+          clockInAt: day.clock_in_at, breakStartAt: day.break_start_at,
+          breakEndAt: day.break_end_at, clockOutAt: day.clock_out_at,
+          overtimeMinutes: day.overtime_minutes, config: nightCfg,
+        });
+        if (day.night_payable_minutes != null) {
+          return { ...calc, nightMinutes: Number(day.night_minutes ?? calc.nightMinutes),
+            nightPayableMinutes: Number(day.night_payable_minutes) };
+        }
+        return calc;
+      };
+      // Média mensal do adicional (12 meses) para férias/13º/rescisão,
+      // valorada pelo valor-hora atual, como a média de comissões.
+      const nightAverageFor = (employeeId: string, gross: number) => {
+        const hour = settings.monthly_hours > 0 ? gross / settings.monthly_hours : 0;
+        if (hour <= 0) return 0;
+        const mine = summaries.filter((d) => d.employee_id === employeeId &&
+          d.work_date >= nightAvgStart && d.work_date <= compEndISO);
+        const payable = mine.reduce((sum, d) => sum + nightForDay(d).nightPayableMinutes, 0);
+        if (payable <= 0) return 0;
+        const first = mine.reduce((a, d) => (d.work_date < a ? d.work_date : a), mine[0].work_date);
+        const total = nightPremiumAmount({
+          nightPayableMinutes: payable, hourValue: hour, percent: nightCfg.percent,
+        });
+        return roundMoney(total / referenceMonths(first, compEndISO));
       };
 
       // Adiantamento já disponibilizado/pago da competência.
@@ -925,6 +971,70 @@ export default function HrPayrollRuns() {
               amount,
             });
             taxable += amount;
+          }
+          // Adicional noturno: sempre em dinheiro (nunca minuto no
+          // banco), sobre os minutos pagáveis da janela de apuração
+          // da extra. Extra noturna acumula: parcela cruzada à parte.
+          {
+            const plainHour = settings.monthly_hours > 0
+              ? fullGross / settings.monthly_hours : 0;
+            let nightPayable = 0;
+            let nightOvertimePayable = 0;
+            for (const day of overtimeMine) {
+              const n = nightForDay(day);
+              nightPayable += n.nightPayableMinutes;
+              if (day.overtime_pay_mode === "money") {
+                nightOvertimePayable += n.nightOvertimePayableMinutes;
+              }
+            }
+            const nightAmount = nightPremiumAmount({
+              nightPayableMinutes: nightPayable, hourValue: plainHour,
+              percent: nightCfg.percent,
+            });
+            if (nightAmount > 0) {
+              calcItems.push({
+                kind: "earning", code: "night_premium", name: "Adicional noturno",
+                reference: `${(nightPayable / 60).toFixed(2).replace(".", ",")}h noturnas pagáveis × ${nightCfg.percent}% sobre ${formatBRL(roundMoney(plainHour))}/h` +
+                  (nightCfg.reducedHour ? " · hora reduzida de 52min30" : "") +
+                  (bankLag > 0
+                    ? ` · apurado ${formatDateBR(overtimeWindow.start)} a ${formatDateBR(overtimeWindow.end)}`
+                    : ""),
+                amount: nightAmount,
+              });
+              taxable += nightAmount;
+              // Reflexo em DSR: (adicional ÷ dias úteis) × descansos.
+              const dim = new Date(year, month, 0).getDate();
+              let sundays = 0;
+              for (let d = 1; d <= dim; d++) {
+                if (new Date(year, month - 1, d).getDay() === 0) sundays++;
+              }
+              const usefulDays = Math.max(1, dim - sundays);
+              const dsrNight = sundays > 0
+                ? roundMoney((nightAmount / usefulDays) * sundays) : 0;
+              if (dsrNight > 0) {
+                calcItems.push({
+                  kind: "earning", code: "night_premium_dsr",
+                  name: "DSR sobre adicional noturno",
+                  reference: `${sundays} descanso(s) ÷ ${usefulDays} dias úteis`,
+                  amount: dsrNight,
+                });
+                taxable += dsrNight;
+              }
+              const cross = nightOvertimeCrossAmount({
+                nightOvertimePayableMinutes: nightOvertimePayable,
+                hourValue: plainHour, nightPercent: nightCfg.percent,
+                overtimeRatePct: rule.rate_pct,
+              });
+              if (cross > 0) {
+                calcItems.push({
+                  kind: "earning", code: "night_overtime_cross",
+                  name: "Adicional noturno sobre horas extras",
+                  reference: `${(nightOvertimePayable / 60).toFixed(2).replace(".", ",")}h extras noturnas · extra sobre a hora já acrescida do noturno`,
+                  amount: cross,
+                });
+                taxable += cross;
+              }
+            }
           }
           const bankBalance = bankBalanceFor(e.id, apurationEndISO);
           const targetBalance = balanceForTarget(
@@ -1153,13 +1263,29 @@ export default function HrPayrollRuns() {
               name: "1/3 sobre a média de comissões", amount: roundMoney(avgPay / 3),
             });
           }
+          const nightAvg = nightAverageFor(e.id, fullGross);
+          if (nightAvg > 0) {
+            const avgPay = roundMoney((nightAvg / 30) * vac.days);
+            calcItems.push({
+              kind: "earning", code: "night_average",
+              name: "Média de adicional noturno (férias)",
+              reference: `média mensal de ${formatBRL(nightAvg)} × ${vac.days}/30 dias`,
+              amount: avgPay,
+            });
+            calcItems.push({
+              kind: "earning", code: "night_average_third",
+              name: "1/3 sobre a média de adicional noturno",
+              amount: roundMoney(avgPay / 3),
+            });
+          }
           if (vac.sold_days > 0) {
             calcItems.push({ kind: "earning", code: "vacation_sold", name: `Abono pecuniário (${vac.sold_days} dias)`, amount: amounts.soldPay });
             calcItems.push({ kind: "earning", code: "vacation_sold_third", name: "1/3 sobre o abono", amount: amounts.soldThird });
           }
           taxable = roundMoney(
             amounts.vacationPay + amounts.third +
-            (commissionAvg > 0 ? roundMoney((commissionAvg / 30) * vac.days) * (4 / 3) : 0),
+            (commissionAvg > 0 ? roundMoney((commissionAvg / 30) * vac.days) * (4 / 3) : 0) +
+            (nightAvg > 0 ? roundMoney((nightAvg / 30) * vac.days) * (4 / 3) : 0),
           );
           if (vac.advance_thirteenth) {
             const months = thirteenthMonths({ year, admissionDate: admission.date, terminationDate: null });
@@ -1176,9 +1302,11 @@ export default function HrPayrollRuns() {
             terminationDate: e.termination_effective_date,
           });
           const commissionAvg13 = commissionAverageFor(e.id);
+          const nightAvg13 = nightAverageFor(e.id, fullGross);
           const total = roundMoney(
             thirteenthAmount(fullGross, months) +
-            (commissionAvg13 > 0 ? (commissionAvg13 / 12) * months : 0),
+            (commissionAvg13 > 0 ? (commissionAvg13 / 12) * months : 0) +
+            (nightAvg13 > 0 ? (nightAvg13 / 12) * months : 0),
           );
           // Parcela do 13º dos dias de licença vira rubrica própria
           // (natureza 4053 / codIncCP 24 quando o S-1010 existir),
@@ -1197,7 +1325,7 @@ export default function HrPayrollRuns() {
           if (run.kind === "thirteenth_first") {
             calcItems.push({
               kind: "earning", code: "thirteenth_first", name: "13º salário — 1ª parcela",
-              reference: `${months}/12 avos${commissionAvg13 > 0 ? ` · média de comissões ${formatBRL(commissionAvg13)}/mês incluída` : ""}`,
+              reference: `${months}/12 avos${commissionAvg13 > 0 ? ` · média de comissões ${formatBRL(commissionAvg13)}/mês incluída` : ""}${nightAvg13 > 0 ? ` · média de adicional noturno ${formatBRL(nightAvg13)}/mês incluída` : ""}`,
               amount: roundMoney((total - pat13Total) / 2),
             });
             if (pat13Total > 0) calcItems.push({
@@ -1210,7 +1338,7 @@ export default function HrPayrollRuns() {
           } else {
             calcItems.push({
               kind: "earning", code: "thirteenth_total", name: "13º salário (total)",
-              reference: `${months}/12 avos${commissionAvg13 > 0 ? ` · média de comissões ${formatBRL(commissionAvg13)}/mês incluída` : ""}`,
+              reference: `${months}/12 avos${commissionAvg13 > 0 ? ` · média de comissões ${formatBRL(commissionAvg13)}/mês incluída` : ""}${nightAvg13 > 0 ? ` · média de adicional noturno ${formatBRL(nightAvg13)}/mês incluída` : ""}`,
               amount: roundMoney(total - pat13Total),
             });
             if (pat13Total > 0) calcItems.push({
@@ -1242,7 +1370,7 @@ export default function HrPayrollRuns() {
           taxable += salaryBalance;
           // Comissão dos serviços concluídos no mês do desligamento
           // até o último dia trabalhado, mais média nas proporcionais.
-          const commissionAvgTerm = commissionAverageFor(e.id);
+          const commissionAvgTerm = commissionAverageFor(e.id) + nightAverageFor(e.id, fullGross);
           const termCommission = summarizeCommissions(
             commissions.filter(
               (c) => c.employee_id === e.id &&
