@@ -486,9 +486,20 @@ serve(async (req) => {
 
       // Reconcilia o inventário do Booking com o tenant compartilhado.
       // Assim, instâncias criadas no Flow passam a existir também no painel Booking.
+      // Regra (Luis, 2026-12-23): só sincroniza se o Flow estiver provisionado
+      // para esta empresa (chatbot_integration.talkmap_provisioned). Empresa só
+      // com Booking, sem chatbot, funciona sozinha e nada é espelhado/apagado.
+      // Com Flow provisionado, sincroniza mesmo offline/desconectada.
       // Só fazemos isso após uma listagem bem-sucedida; falha da API não apaga dados.
+      const { data: flowLink } = await supabase.from("chatbot_integration")
+        .select("talkmap_provisioned").eq("company_id", company_id).maybeSingle();
+      const flowProvisioned = flowLink?.talkmap_provisioned === true;
       let mirrored = 0;
-      const inventory = await waFetch(cred.apiKey, "/v1/instances");
+      // O wa-service lista o inventário do tenant em /v1/instances/all-instances
+      // (mesma rota que o Flow usa); GET /v1/instances não é o inventário.
+      const inventory = flowProvisioned
+        ? await waFetch(cred.apiKey, "/v1/instances/all-instances")
+        : { ok: false, status: 0, body: null, raw: "" };
       if (inventory.ok) {
         const rawInventory = inventory.body as any;
         const remoteInstances: any[] = Array.isArray(rawInventory)
@@ -508,7 +519,7 @@ serve(async (req) => {
         for (const raw of remoteInstances) {
           const inst = (raw?.instance && typeof raw.instance === "object") ? raw.instance : raw;
           const remoteId = String(inst?.id ?? inst?.instanceId ?? inst?.instance_id ?? inst?.uuid ?? "");
-          const remoteName = String(inst?.instanceName ?? inst?.instance_name ?? inst?.name ?? inst?.label ?? remoteId).trim();
+          const remoteName = String(inst?.evolution_instance_name ?? inst?.evolutionInstanceName ?? inst?.instanceName ?? inst?.instance_name ?? inst?.name ?? inst?.label ?? remoteId).trim();
           if (!remoteName) continue;
 
           const alreadyKnown = existing.some((row) =>
@@ -534,7 +545,8 @@ serve(async (req) => {
               provider: "evolution",
               instance_name: remoteName,
               friendly_name: remoteName,
-              wa_instance_id: remoteId || remoteName,
+              // wa_instance_id é UUID no Booking; nome de instância não entra aqui.
+              wa_instance_id: /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(remoteId) ? remoteId : null,
               status,
               metadata: { created_via: "flow", shared_remote: true, wa_service_snapshot: raw },
               last_synced_at: new Date().toISOString(),
@@ -560,7 +572,7 @@ serve(async (req) => {
       for (const r of (rows ?? []) as { id: string; wa_instance_id: string | null }[]) {
         if (!r.wa_instance_id) continue;
         const res = await waFetch(cred.apiKey, `/v1/instances/${r.wa_instance_id}/refresh-status`, { method: "POST" });
-        if (res.status === 404) {
+        if (res.status === 404 && flowProvisioned) {
           // A instância foi excluída no outro painel (Flow) ou diretamente no wa-service.
           // Remova o registro órfão do Booking durante a reconciliação.
           const { error: orphanErr } = await supabase.from("whatsapp_instances")
