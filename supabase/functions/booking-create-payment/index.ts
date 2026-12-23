@@ -1,11 +1,23 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import {
+  assertZailomPayChargeUsable,
   computeZailomPaySplit,
   createZailomPayCharge,
+  getZailomPayCharge,
+  mapZailomPayStatus,
+  zailomPayChargeMismatch,
   zailomPayConfigFromEnv,
   ZailomPayError,
 } from "../_shared/zailom-pay.ts"
+import { applyZailomPayStatus } from "../_shared/zailom-pay-apply.ts"
+
+// Erro com mensagem segura para mostrar ao cliente. Qualquer outro erro
+// vira mensagem genérica na resposta (detalhe só no log do servidor).
+class UserError extends Error {
+  status: number
+  constructor(message: string, status = 400) { super(message); this.status = status }
+}
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -67,10 +79,12 @@ serve(async (req) => {
     try {
       body = JSON.parse(rawBody)
     } catch (e) {
-      throw new Error('Corpo da requisição inválido')
+      throw new UserError('Corpo da requisição inválido.')
     }
 
-    const { booking_id, method, payer, amount: bodyAmount, bookingData, hold_id, saved_card_id } = body
+    // amount do corpo é ignorado de propósito: o valor cobrado vem sempre do
+    // banco (agendamento/serviço/combo/cupom), nunca do navegador.
+    const { booking_id, method, payer, bookingData, hold_id, saved_card_id } = body
     const couponCode = String(body.coupon_code ?? '').trim().toUpperCase() || null
 
     // --- RESOLUÇÃO DO CONTEXTO ---
@@ -82,6 +96,7 @@ serve(async (req) => {
     let companyId: string | undefined = undefined
     let resolvedBookingData: Record<string, any> | null =
       bookingData && typeof bookingData === 'object' ? { ...(bookingData as Record<string, any>) } : null
+    let holdRow: any = null
 
     if (resolvedBookingId) {
       const { data: existingBooking, error: bErr } = await supabaseClient
@@ -90,15 +105,28 @@ serve(async (req) => {
         .eq('id', resolvedBookingId)
         .single()
 
-      if (bErr || !existingBooking) throw new Error('Agendamento não encontrado')
+      if (bErr) { console.error('[BOOKING_PAYMENT] Booking lookup error:', bErr.message); throw new Error('booking_lookup_failed') }
+      if (!existingBooking) throw new UserError('Agendamento não encontrado.', 404)
       booking = existingBooking
       companyId = String(existingBooking.company_id)
+      if (!isTrustedInternalCall) {
+        // Só o cliente dono do agendamento (ou funcionário da empresa) pode
+        // gerar cobrança para ele.
+        const userId = authData?.user?.id ?? ''
+        const [{ data: ownerClient }, { data: staffRow }] = await Promise.all([
+          supabaseClient.from('clients').select('id')
+            .eq('id', existingBooking.client_id).eq('company_id', companyId).eq('user_id', userId).maybeSingle(),
+          supabaseClient.from('employees').select('id')
+            .eq('company_id', companyId).eq('user_id', userId).maybeSingle(),
+        ])
+        if (!ownerClient && !staffRow) throw new UserError('Agendamento não encontrado.', 404)
+      }
     } else if (resolvedBookingData) {
       const bd = resolvedBookingData
       const required = ['company_id', 'client_id', 'employee_id', 'booking_date', 'booking_time']
       const missing = required.filter((f) => !bd[f])
       if (missing.length) {
-        throw new Error(`bookingData campos obrigatórios faltando: ${missing.join(', ')}`)
+        throw new UserError('Dados do agendamento incompletos para gerar o pagamento.')
       }
       companyId = String(bd.company_id)
     } else if (hold_id) {
@@ -110,13 +138,14 @@ serve(async (req) => {
         .eq('id', hold_id)
         .maybeSingle();
 
-      if (holdError || !hold) throw new Error('Reserva temporária do horário não encontrada.');
+      if (holdError || !hold) throw new UserError('Reserva temporária do horário não encontrada.');
       if (hold.status !== 'active' || new Date(hold.expires_at).getTime() <= Date.now()) {
-        throw new Error('O tempo para concluir a reserva acabou. O horário foi liberado.');
+        throw new UserError('O tempo para concluir a reserva acabou. O horário foi liberado.');
       }
+      holdRow = hold
 
       if (!hold.service_id) {
-        throw new Error('O serviço da reserva temporária não foi identificado.');
+        throw new UserError('O serviço da reserva temporária não foi identificado.');
       }
 
       const { data: service, error: serviceError } = await supabaseClient
@@ -127,7 +156,7 @@ serve(async (req) => {
         .maybeSingle();
 
       if (serviceError || !service) {
-        throw new Error('Serviço da reserva temporária não encontrado.');
+        throw new UserError('Serviço da reserva temporária não encontrado.');
       }
 
       companyId = String(hold.company_id)
@@ -143,12 +172,12 @@ serve(async (req) => {
         price: Number(service.price ?? 0),
       }
     } else {
-      throw new Error('booking_id, hold_id ou bookingData é obrigatório')
+      throw new UserError('Dados do agendamento incompletos para gerar o pagamento.')
     }
 
     // Para pagamento online sem booking pré-criado, o hold é obrigatório.
     if (!resolvedBookingId) {
-      if (!hold_id) throw new Error('Reserva temporária do horário não encontrada.');
+      if (!hold_id) throw new UserError('Reserva temporária do horário não encontrada.');
 
       const { data: hold, error: holdError } = await supabaseClient
         .from('booking_slot_holds')
@@ -156,10 +185,11 @@ serve(async (req) => {
         .eq('id', hold_id)
         .maybeSingle();
 
-      if (holdError || !hold) throw new Error('Reserva temporária do horário não encontrada.');
+      if (holdError || !hold) throw new UserError('Reserva temporária do horário não encontrada.');
       if (hold.status !== 'active' || new Date(hold.expires_at).getTime() <= Date.now()) {
-        throw new Error('O tempo para concluir a reserva acabou. O horário foi liberado.');
+        throw new UserError('O tempo para concluir a reserva acabou. O horário foi liberado.');
       }
+      holdRow = hold
       if (
         String(hold.company_id) !== String(companyId) ||
         String(hold.employee_id) !== String(resolvedBookingData?.employee_id) ||
@@ -167,7 +197,7 @@ serve(async (req) => {
         String(hold.booking_date) !== String(resolvedBookingData?.booking_date) ||
         String(hold.booking_time).slice(0, 5) !== String(resolvedBookingData?.booking_time).slice(0, 5)
       ) {
-        throw new Error('Reserva temporária não corresponde aos dados deste agendamento.');
+        throw new UserError('Reserva temporária não corresponde aos dados deste agendamento.');
       }
 
       const { data: holdClient } = await supabaseClient
@@ -186,9 +216,9 @@ serve(async (req) => {
           .eq('company_id', companyId)
           .eq('user_id', authData?.user?.id ?? '')
           .maybeSingle();
-        if (!authenticatedHoldClient) throw new Error('Reserva temporária não pertence ao cliente autenticado.');
+        if (!authenticatedHoldClient) throw new UserError('Reserva temporária não pertence ao cliente autenticado.', 403);
       } else if (!holdClient) {
-        throw new Error('Cliente da reserva temporária não encontrado.');
+        throw new UserError('Cliente da reserva temporária não encontrado.');
       }
     }
 
@@ -214,16 +244,16 @@ serve(async (req) => {
       }
     }
     const paymentMethod = String(method || 'PIX').trim().toUpperCase()
-    const normalizedMethod = paymentMethod === 'PIX' ? 'PIX'
-      : paymentMethod === 'CREDIT_CARD' ? 'CREDIT_CARD'
-      : paymentMethod === 'DEBIT_CARD' ? 'DEBIT_CARD'
-      : paymentMethod === 'BOLETO' ? 'BOLETO'
-      : paymentMethod
+    const KNOWN_METHODS = ['PIX', 'CREDIT_CARD', 'DEBIT_CARD', 'BOLETO']
+    if (!KNOWN_METHODS.includes(paymentMethod)) {
+      throw new UserError('Método de pagamento inválido. Escolha PIX, cartão de crédito, cartão de débito ou boleto.')
+    }
+    const normalizedMethod = paymentMethod
 
     // A cobrança precisa de um cliente identificável no Zailom Pay. Se o Agent
     // não enviou payer, não falha com TypeError: usa o cliente do booking.
     if (!resolvedPayer.name && !resolvedPayer.email && !resolvedPayer.phone && !resolvedPayer.cpf_cnpj) {
-      throw new Error('Dados do cliente não encontrados para gerar o pagamento.')
+      throw new UserError('Dados do cliente não encontrados para gerar o pagamento.')
     }
 
     // 3. Buscar configurações de pagamento
@@ -233,7 +263,8 @@ serve(async (req) => {
       .eq('company_id', companyId)
       .single()
 
-    if (sErr || !settings) throw new Error('Configurações de pagamento não encontradas')
+    if (sErr) { console.error('[BOOKING_PAYMENT] Settings lookup error:', sErr.message); throw new Error('settings_lookup_failed') }
+    if (!settings) throw new UserError('Configurações de pagamento não encontradas para esta empresa.')
 
     // 4. Pagamento online é sempre pelo Zailom Pay (decisão de Luis,
     // 2026-12-16): não há gateway direto da empresa nem do autônomo, e a
@@ -241,33 +272,167 @@ serve(async (req) => {
     // payment_mode 'none' (ou ausente) = checkout online desativado;
     // qualquer outro valor ('zailom_pay') liga a cobrança pelo Pay.
     if (!settings.payment_mode || settings.payment_mode === 'none') {
-      throw new Error('O pagamento online está desativado para esta empresa. Nenhum pagamento foi gerado; combine o pagamento diretamente com a empresa.')
+      throw new UserError('O pagamento online está desativado para esta empresa. Nenhum pagamento foi gerado; combine o pagamento diretamente com a empresa.')
     }
     if (saved_card_id) {
-      throw new Error('Cartão salvo não está disponível no pagamento pelo Zailom Pay. Escolha PIX, cartão ou boleto sem cartão salvo.')
+      throw new UserError('Cartão salvo não está disponível no pagamento pelo Zailom Pay. Escolha PIX, cartão ou boleto sem cartão salvo.')
     }
+    // accepted_methods vale no servidor, não só na tela: método desligado
+    // pela empresa é recusado mesmo se o navegador pedir.
+    const METHOD_SETTING_KEY: Record<string, string> = {
+      PIX: 'pix', CREDIT_CARD: 'credit_card', DEBIT_CARD: 'debit_card', BOLETO: 'boleto',
+    }
+    const acceptedMethods = (settings.accepted_methods && typeof settings.accepted_methods === 'object')
+      ? settings.accepted_methods
+      : { pix: true, credit_card: true, debit_card: true, boleto: false }
+    if (acceptedMethods[METHOD_SETTING_KEY[normalizedMethod]] !== true) {
+      throw new UserError('Este método de pagamento não é aceito por esta empresa. Escolha outro método.')
+    }
+    const selectedMethod = normalizedMethod
     const targetEmployeeId = booking?.employee_id ?? (resolvedBookingData?.employee_id ? String(resolvedBookingData.employee_id) : null)
 
-    // Identificador interno estável para reconciliar o pagamento com o Zailom Pay.
-    const paymentReference = `booking-${crypto.randomUUID()}`
     const configuredOrigin = Deno.env.get('PUBLIC_APP_URL') || 'https://booking.zailom.com'
     const origin = configuredOrigin
-    const bookingAmount = Number(booking?.total_price ?? booking?.price ?? resolvedBookingData?.price ?? 0)
-    let originalAmount = Number(bodyAmount || bookingAmount || 0)
+
+    // Idempotência: já existe cobrança pendente (ou confirmada) para este
+    // hold/agendamento? Devolve a mesma, com os campos de checkout salvos,
+    // em vez de criar outra e cobrar o cliente duas vezes. Vale mesmo se
+    // o retry pedir outro método: o diálogo mostra o método da cobrança
+    // existente. Cobrança cancelada/falha não é reutilizada.
+    {
+      let existingQuery = supabaseClient
+        .from('booking_payments')
+        .select('id, booking_id, company_id, provider_payment_id, amount, status, method, payment_data, metadata, created_at')
+        .eq('provider', 'zailom_pay')
+        .eq('company_id', companyId)
+        .in('status', ['pending', 'confirmed', 'paid', 'received'])
+      if (booking?.id && hold_id) {
+        // Cobrança do hold ainda não vinculada ao agendamento também conta.
+        const safe = (v: unknown) => String(v).replace(/[^a-zA-Z0-9-]/g, '')
+        existingQuery = existingQuery.or(
+          `booking_id.eq.${safe(booking.id)},metadata->>hold_id.eq.${safe(hold_id)}`,
+        )
+      } else if (booking?.id) {
+        existingQuery = existingQuery.eq('booking_id', booking.id)
+      } else {
+        existingQuery = existingQuery.eq('metadata->>hold_id', String(hold_id))
+      }
+      const { data: existingRows, error: existingError } = await existingQuery
+        .order('created_at', { ascending: false })
+        .limit(1)
+      if (existingError) {
+        // Sem conseguir conferir, não cria cobrança nova no escuro.
+        console.error('[BOOKING_PAYMENT] Existing payment lookup error:', existingError.message)
+        throw new Error('existing_payment_lookup_failed')
+      }
+      const existing = existingRows?.[0]
+      if (existing) {
+        const saved = (existing.payment_data && typeof existing.payment_data === 'object')
+          ? { ...existing.payment_data } : {}
+        const existingStatus = String(existing.status || 'pending').toLowerCase()
+        const payment: Record<string, any> = {
+          ...saved,
+          id: String(existing.provider_payment_id ?? saved.id ?? ''),
+          provider: 'zailom_pay',
+          method: existing.method ?? saved.method ?? selectedMethod,
+          amount: Number(existing.amount ?? saved.amount ?? 0),
+          status: ['confirmed', 'paid', 'received'].includes(existingStatus) ? 'confirmed' : 'pending',
+          external_reference: saved.external_reference ?? existing.metadata?.external_reference ?? null,
+          invoice_url: saved.invoice_url ?? null,
+          bank_slip_url: saved.bank_slip_url ?? null,
+          pix_qr_code: saved.pix_qr_code ?? null,
+          pix_payload: saved.pix_payload ?? null,
+        }
+        if (payment.status === 'pending') {
+          const usable = payment.method === 'PIX'
+            ? Boolean(payment.pix_qr_code || payment.pix_payload || payment.invoice_url)
+            : payment.method === 'BOLETO'
+              ? Boolean(payment.bank_slip_url || payment.invoice_url)
+              : Boolean(payment.invoice_url)
+          if (!usable) {
+            // Campos de checkout não salvos (registro antigo): busca no Pay
+            // e atualiza o registro antes de devolver ao cliente.
+            try {
+              const payConfig = zailomPayConfigFromEnv((name) => Deno.env.get(name))
+              if (!payConfig) throw new Error('zailom_pay_not_configured')
+              const charge = await getZailomPayCharge(payConfig, payment.id)
+              const mismatch = zailomPayChargeMismatch(charge, {
+                amount: payment.amount,
+                externalReference: payment.external_reference,
+              })
+              if (mismatch) throw new Error(`charge_mismatch:${mismatch}`)
+              assertZailomPayChargeUsable(charge, payment.method)
+              payment.invoice_url = charge.checkout_url
+              payment.bank_slip_url = charge.bank_slip_url
+              payment.pix_qr_code = charge.pix_qr_code
+              payment.pix_payload = charge.pix_payload
+              const { error: refreshError } = await supabaseClient
+                .from('booking_payments')
+                .update({ payment_data: payment })
+                .eq('id', existing.id)
+              if (refreshError) console.error('[BOOKING_PAYMENT] Checkout refresh save error:', refreshError.message)
+            } catch (refreshError: any) {
+              console.error('[BOOKING_PAYMENT] Checkout refresh error:', refreshError?.message)
+              throw new UserError('Já existe uma cobrança para este agendamento, mas não foi possível recuperar os dados para pagar agora. Não pague outra cobrança; tente novamente em instantes.', 503)
+            }
+          }
+        }
+        return new Response(JSON.stringify({ payment, reused: true }), {
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+          status: 200,
+        })
+      }
+    }
+
+    // Valor autoritativo do banco: agendamento existente usa o total dele;
+    // checkout novo usa o preço cadastrado do combo ou do serviço do hold.
+    // O amount do corpo e o price do bookingData são ignorados.
+    const comboId = resolvedBookingData?.combo_id ? String(resolvedBookingData.combo_id) : null
+    const serviceId = holdRow?.service_id
+      ? String(holdRow.service_id)
+      : (resolvedBookingData?.service_id ? String(resolvedBookingData.service_id) : null)
+    let originalAmount = 0
+    if (booking?.id) {
+      originalAmount = Number(booking.total_price ?? booking.price ?? 0)
+    } else if (comboId) {
+      const { data: combo, error: comboError } = await supabaseClient
+        .from('service_combos')
+        .select('*')
+        .eq('id', comboId)
+        .eq('company_id', companyId)
+        .maybeSingle()
+      if (comboError) { console.error('[BOOKING_PAYMENT] Combo lookup error:', comboError.message); throw new Error('combo_lookup_failed') }
+      if (!combo) throw new UserError('Combo não encontrado para esta empresa.')
+      originalAmount = Number(combo.price ?? combo.combo_price ?? 0)
+    } else if (serviceId) {
+      const { data: service, error: serviceError } = await supabaseClient
+        .from('services')
+        .select('id, price')
+        .eq('id', serviceId)
+        .eq('company_id', companyId)
+        .maybeSingle()
+      if (serviceError) { console.error('[BOOKING_PAYMENT] Service lookup error:', serviceError.message); throw new Error('service_lookup_failed') }
+      if (!service) throw new UserError('Serviço não encontrado para esta empresa.')
+      originalAmount = Number(service.price ?? 0)
+    } else {
+      throw new UserError('Serviço do agendamento não identificado para gerar o pagamento.')
+    }
     let amount = originalAmount
     let couponDiscountAmount = 0
     let couponReservationToken: string | null = null
 
     // O banco calcula e reserva o cupom usando o preço cadastrado, não o valor do navegador.
     if (couponCode) {
-      if (booking?.id) throw new Error('Aplique o cupom antes de registrar o agendamento. Cupons não podem ser adicionados a um agendamento já criado.')
-      if (!resolvedBookingData || !companyId) throw new Error('Dados do agendamento insuficientes para validar o cupom.')
-      const serviceId = resolvedBookingData.service_id ? String(resolvedBookingData.service_id) : null
-      const comboId = resolvedBookingData.combo_id ? String(resolvedBookingData.combo_id) : null
+      if (booking?.id) throw new UserError('Aplique o cupom antes de registrar o agendamento. Cupons não podem ser adicionados a um agendamento já criado.')
+      if (!resolvedBookingData || !companyId) throw new UserError('Dados do agendamento insuficientes para validar o cupom.')
       const { data: couponQuote, error: couponError } = await supabaseClient.rpc('reserve_company_service_coupon', {
-        p_company_id: companyId, p_code: couponCode, p_service_id: serviceId, p_combo_id: comboId,
+        p_company_id: companyId, p_code: couponCode,
+        p_service_id: comboId ? null : serviceId, p_combo_id: comboId,
       })
-      if (couponError || !couponQuote) throw new Error(couponError?.message || 'Não foi possível validar este cupom.')
+      if (couponError || !couponQuote) {
+        console.error('[BOOKING_PAYMENT] Coupon reserve error:', couponError?.message)
+        throw new UserError('Não foi possível validar este cupom. Confira o código e tente novamente.')
+      }
       originalAmount = Number(couponQuote.original_amount)
       couponDiscountAmount = Number(couponQuote.discount_amount)
       amount = Number(couponQuote.discounted_amount)
@@ -275,35 +440,40 @@ serve(async (req) => {
     }
     if (!Number.isFinite(amount) || amount <= 0) {
       if (couponReservationToken) await supabaseClient.from('company_service_coupon_redemptions').update({ status: 'cancelled' }).eq('checkout_token', couponReservationToken)
-      throw new Error(`O valor do agendamento (${amount}) é inválido para processar o pagamento.`)
+      throw new UserError('O valor deste agendamento é inválido para processar o pagamento online.')
     }
+    amount = Math.round(amount * 100) / 100
+    originalAmount = Math.round(originalAmount * 100) / 100
 
-    const selectedMethod = ['PIX', 'CREDIT_CARD', 'DEBIT_CARD', 'BOLETO'].includes(normalizedMethod)
-      ? normalizedMethod
-      : 'PIX'
+    // Referência estável e idempotente: mesmo hold/agendamento + método +
+    // valor (+ cupom) gera a mesma referência em qualquer retry, e o Pay
+    // devolve a mesma cobrança pela Idempotency-Key.
+    const referenceBase = String(booking?.id ?? hold_id)
+    const paymentReference = `booking-${referenceBase}-${selectedMethod.toLowerCase()}-${Math.round(amount * 100)}` +
+      (couponCode ? `-${couponCode.toLowerCase()}` : '')
+    // Metadata enviada ao Pay: só identificadores, sem dados do agendamento.
     const paymentMeta = {
       booking_id: booking?.id ?? null,
       company_id: companyId,
       client_id: booking?.client_id ?? resolvedBookingData?.client_id ?? null,
       employee_id: booking?.employee_id ?? resolvedBookingData?.employee_id ?? null,
-      service_id: booking?.service_id ?? resolvedBookingData?.service_id ?? null,
-      combo_id: resolvedBookingData?.combo_id ?? null,
+      service_id: booking?.service_id ?? serviceId,
+      combo_id: comboId,
       hold_id: hold_id ?? null,
-      reward_payment: Boolean(resolvedBookingData?.reward_id),
-      booking_data: resolvedBookingData ?? bookingData ?? null,
       external_reference: paymentReference,
       coupon_code: couponCode,
-      original_amount: couponCode ? originalAmount : null,
-      coupon_discount_amount: couponCode ? couponDiscountAmount : null,
     }
 
+    let chargeStatus = 'pending'
+    let mappedStatus: string | null = 'pending'
     let paymentResult: any
-    let pixInfo: Record<string, unknown> = {}
+    let pixInfo: Record<string, unknown> = { pix_qr_code: null, pix_payload: null }
     let invoiceUrl: string | null = null
     let bankSlipUrl: string | null = null
     // Divisão combinada quando quem recebe é o Zailom Pay (2287). Fica
     // gravada no metadata do pagamento para o webhook registrar o repasse
     // exatamente como foi combinado na cobrança, sem recalcular depois.
+    // Só os valores da divisão: chave PIX de ninguém é persistida aqui.
     let zailomPaySplit: Record<string, unknown> | null = null
     try {
       // Pagamentos dos clientes pelo Zailom Pay (decisão de Luis,
@@ -313,45 +483,53 @@ serve(async (req) => {
       if (!payConfig) throw new ZailomPayError('O recebimento pelo Zailom Pay ainda não está configurado no servidor. Nenhum pagamento foi confirmado.', 503, 'zailom_pay_not_configured')
       const companyAccountId = String(settings.zailom_pay_account_id || '').trim() || null
       const companyPixKey = String(settings.zailom_pay_pix_key || '').trim() || null
-      if (!companyAccountId && !companyPixKey) throw new Error('Esta empresa recebe pelo Zailom Pay, mas ainda não cadastrou a chave PIX de recebimento nas configurações. É só inserir a chave PIX, sem conta em gateway.')
+      if (!companyAccountId && !companyPixKey) throw new UserError('Esta empresa recebe pelo Zailom Pay, mas ainda não cadastrou a chave PIX de recebimento nas configurações. É só inserir a chave PIX, sem conta em gateway.')
 
       // Parte do autônomo só existe para profissional autônomo; funcionário
-      // fixo não tem repasse, a divisão é empresa x taxa da Zailom.
+      // fixo não tem repasse, a divisão é empresa x taxa da Zailom. Erro na
+      // consulta aborta: nunca tratar falha de leitura como "funcionário
+      // fixo" e mandar a parte do autônomo para a empresa.
       let autonomousSharePct: number | null = null
       let autonomousAccountId: string | null = null
       let autonomousPixKey: string | null = null
       if (targetEmployeeId) {
-        const { data: empRow } = await supabaseClient
+        const { data: empRow, error: empError } = await supabaseClient
           .from('employees')
           .select('employee_type')
           .eq('id', targetEmployeeId)
+          .eq('company_id', companyId)
           .maybeSingle()
-        if (empRow?.employee_type === 'autonomo') {
+        if (empError) { console.error('[BOOKING_PAYMENT] Employee lookup error:', empError.message); throw new Error('employee_lookup_failed') }
+        if (!empRow) throw new UserError('Profissional do agendamento não encontrado nesta empresa.')
+        if (empRow.employee_type === 'autonomo') {
           autonomousSharePct = Number(settings.autonomous_share_pct ?? 95)
-          const { data: eps } = await supabaseClient
+          const { data: eps, error: epsError } = await supabaseClient
             .from('employee_payment_settings')
             .select('zailom_pay_account_id, pix_key')
             .eq('employee_id', targetEmployeeId)
+            .eq('company_id', companyId)
             .maybeSingle()
+          if (epsError) { console.error('[BOOKING_PAYMENT] Employee payment settings error:', epsError.message); throw new Error('employee_payment_settings_failed') }
           autonomousAccountId = String(eps?.zailom_pay_account_id || '').trim() || null
           autonomousPixKey = String(eps?.pix_key || '').trim() || null
           if (autonomousSharePct > 0 && !autonomousAccountId && !autonomousPixKey) {
-            throw new Error('O profissional autônomo ainda não cadastrou a chave PIX de recebimento dele, então a parte dele não tem para onde ir. Peça para ele cadastrar a chave PIX antes de cobrar pelo Zailom Pay.')
+            throw new UserError('O profissional autônomo ainda não cadastrou a chave PIX de recebimento dele, então a parte dele não tem para onde ir. Peça para ele cadastrar a chave PIX antes de cobrar pelo Zailom Pay.')
           }
         }
       }
 
-      const { data: feeRule } = await supabaseClient
+      const { data: feeRule, error: feeError } = await supabaseClient
         .from('wallet_zailom_fee_rules')
         .select('fee_pct, fee_fixed, base, active')
         .eq('company_id', companyId)
         .maybeSingle()
+      if (feeError) { console.error('[BOOKING_PAYMENT] Fee rule lookup error:', feeError.message); throw new Error('fee_rule_lookup_failed') }
       const split = computeZailomPaySplit({
         total: amount,
         autonomousSharePct,
         feeRule: feeRule ?? null,
       })
-      zailomPaySplit = { ...split, company_account_id: companyAccountId, autonomous_account_id: autonomousAccountId, company_pix_key: companyPixKey, autonomous_pix_key: autonomousPixKey }
+      zailomPaySplit = { ...split }
 
       const charge = await createZailomPayCharge(payConfig, {
         externalReference: paymentReference,
@@ -372,14 +550,23 @@ serve(async (req) => {
         returnUrl: origin,
         metadata: paymentMeta,
       })
-      paymentResult = { id: charge.id, status: charge.status }
-      invoiceUrl = charge.checkout_url
-      bankSlipUrl = charge.bank_slip_url
-      if (charge.pix_qr_code || charge.pix_payload) {
-        pixInfo = { pix_qr_code: charge.pix_qr_code, pix_payload: charge.pix_payload }
+      // A cobrança devolvida precisa ser esta cobrança: mesmo valor e mesma
+      // referência. Divergência não vira checkout para o cliente pagar.
+      const mismatch = zailomPayChargeMismatch(charge, { amount, externalReference: paymentReference })
+      if (mismatch) {
+        console.error(`[BOOKING_PAYMENT] Charge mismatch (${mismatch}) charge=${charge.id}`)
+        throw new ZailomPayError('O Zailom Pay devolveu uma cobrança diferente da solicitada. Nenhum pagamento foi confirmado; tente novamente.', 503, 'zailom_pay_charge_mismatch')
       }
-      if (selectedMethod !== 'PIX' && !invoiceUrl) {
-        throw new ZailomPayError('O Zailom Pay não retornou o link de checkout.', 503, 'zailom_pay_bad_response')
+      assertZailomPayChargeUsable(charge, selectedMethod)
+      chargeStatus = charge.status
+      mappedStatus = mapZailomPayStatus(charge.status)
+      paymentResult = { id: charge.id, status: charge.status, paid_at: (charge.raw as any)?.paid_at ?? null }
+      // Checkout só é exibido enquanto a cobrança está pendente: paga,
+      // cancelada ou falha já nascem com o desfecho, sem link para pagar.
+      if (!mappedStatus || mappedStatus === 'pending') {
+        invoiceUrl = charge.checkout_url
+        bankSlipUrl = charge.bank_slip_url
+        pixInfo = { pix_qr_code: charge.pix_qr_code, pix_payload: charge.pix_payload }
       }
     } catch (paymentError) {
       if (couponReservationToken) {
@@ -389,13 +576,16 @@ serve(async (req) => {
     }
 
     const billingType = selectedMethod
-    console.log(`[BOOKING_PAYMENT] Provider=zailom_pay method=${billingType} amount=${amount} coupon=${couponCode ?? 'none'}`)
+    const localStatus = mappedStatus ?? 'pending'
+    console.log(`[BOOKING_PAYMENT] Provider=zailom_pay method=${billingType} amount=${amount} status=${localStatus} coupon=${couponCode ?? 'none'}`)
     const responseData = {
       payment: {
         id: paymentResult.id,
         provider: 'zailom_pay',
         method: billingType,
         amount,
+        status: localStatus,
+        transaction_status: chargeStatus,
         original_amount: couponCode ? originalAmount : amount,
         coupon_discount_amount: couponCode ? couponDiscountAmount : 0,
         coupon_code: couponCode,
@@ -406,18 +596,12 @@ serve(async (req) => {
       }
     }
 
-    if (couponReservationToken) {
-      const { error: finalizeError } = await supabaseClient.rpc('finalize_company_service_coupon', {
-        p_checkout_token: couponReservationToken,
-        p_provider_payment_id: String(paymentResult.id),
-      })
-      if (finalizeError) {
-        console.error('[BOOKING_PAYMENT] Falha ao vincular cupom ao pagamento:', finalizeError.message)
-      }
-    }
-
-    // Gravar no banco
-    const { error: dbErr } = await supabaseClient.from('booking_payments').insert({
+    // Gravar no banco ANTES de devolver o checkout: se o registro falhar, o
+    // cliente recebe erro e não paga uma cobrança que o Booking não
+    // conhece. O retry reaproveita a mesma cobrança pela referência estável.
+    // Nasce 'pending' e o desfecho terminal é aplicado logo abaixo pela
+    // mesma função idempotente do webhook (repasse, agendamento, cupom).
+    const { data: insertedPayment, error: dbErr } = await supabaseClient.from('booking_payments').insert({
       booking_id: booking?.id ?? null,
       company_id: companyId,
       provider_payment_id: String(paymentResult.id),
@@ -431,7 +615,7 @@ serve(async (req) => {
         company_id: companyId,
         client_id: booking?.client_id ?? resolvedBookingData?.client_id ?? null,
         employee_id: booking?.employee_id ?? resolvedBookingData?.employee_id ?? null,
-        combo_id: resolvedBookingData?.combo_id ?? null,
+        combo_id: comboId,
         hold_id: hold_id ?? null,
         external_reference: paymentReference,
         // Só no Zailom Pay: divisão combinada na cobrança (empresa /
@@ -441,11 +625,40 @@ serve(async (req) => {
         original_amount: couponCode ? originalAmount : null,
         coupon_discount_amount: couponCode ? couponDiscountAmount : null,
       }
-    })
+    }).select('id, booking_id, company_id, provider_payment_id, amount, status, metadata').single()
 
-    if (dbErr) {
-      console.error('[BOOKING_PAYMENT] DB Insert Error:', dbErr.message)
-      // Não falha a requisição se a cobrança no Zailom Pay foi criada, mas tenta logar o erro
+    if (dbErr || !insertedPayment) {
+      console.error('[BOOKING_PAYMENT] DB Insert Error:', dbErr?.message)
+      if (couponReservationToken) {
+        await supabaseClient.from('company_service_coupon_redemptions').update({ status: 'cancelled' }).eq('checkout_token', couponReservationToken).eq('status', 'reserved')
+      }
+      throw new UserError('A cobrança foi gerada, mas não foi registrada no sistema. Não pague ainda; tente novamente em instantes.', 503)
+    }
+
+    if (couponReservationToken) {
+      const { error: finalizeError } = await supabaseClient.rpc('finalize_company_service_coupon', {
+        p_checkout_token: couponReservationToken,
+        p_provider_payment_id: String(paymentResult.id),
+      })
+      if (finalizeError) {
+        console.error('[BOOKING_PAYMENT] Falha ao vincular cupom ao pagamento:', finalizeError.message)
+        // Antes de pagar, erro de vínculo do cupom para o cliente: ele não
+        // paga uma cobrança com desconto que o sistema não amarrou. Se a
+        // cobrança já nasceu paga, o pagamento é fato e só fica o log.
+        if (localStatus === 'pending') {
+          throw new UserError('Não foi possível vincular o cupom a esta cobrança. Não pague ainda; tente novamente em instantes.', 503)
+        }
+      }
+    }
+
+    if (localStatus !== 'pending') {
+      try {
+        await applyZailomPayStatus(supabaseClient, insertedPayment, localStatus, paymentResult.paid_at)
+      } catch (applyError: any) {
+        // Webhook/polling reaplicam idempotentemente; o desfecho da
+        // cobrança já vai na resposta para o diálogo não mostrar checkout.
+        console.error('[BOOKING_PAYMENT] Apply terminal status error:', applyError?.message)
+      }
     } else if (booking?.id) {
       fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/notify-booking-event`, {
         method: 'POST',
@@ -464,12 +677,14 @@ serve(async (req) => {
     })
 
   } catch (error: any) {
-    console.error('[BOOKING_PAYMENT] Error:', error.message)
-    
-    const status = typeof error.status === 'number'
-      ? error.status
-      : /unauthorized|invalid api key|access denied|autorização falhou/i.test(error.message) ? 401 : 400
-    const message = error.message
+    console.error('[BOOKING_PAYMENT] Error:', error?.message)
+    // Só mensagem conhecida (UserError/ZailomPayError) chega ao cliente;
+    // erro interno vira genérico, com o detalhe só no log acima.
+    const known = error instanceof UserError || error instanceof ZailomPayError
+    const status = known && typeof error.status === 'number' ? error.status : 500
+    const message = known
+      ? error.message
+      : 'Não foi possível gerar o pagamento agora. Nenhum pagamento foi confirmado; tente novamente.'
 
     return new Response(JSON.stringify({ error: message }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
@@ -477,7 +692,3 @@ serve(async (req) => {
     })
   }
 })
-
-
-
-

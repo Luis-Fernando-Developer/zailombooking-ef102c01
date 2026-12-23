@@ -34,6 +34,26 @@ export function zailomPayConfigFromEnv(
   const apiUrl = (getEnv("ZAILOM_PAY_API_URL") ?? "").trim().replace(/\/$/, "");
   const apiKey = (getEnv("ZAILOM_PAY_API_KEY") ?? "").trim();
   if (!apiUrl || !apiKey) return null;
+  // A chave da API e as chaves PIX dos recebedores trafegam nessa chamada:
+  // https é obrigatório. http só em sandbox local (localhost/loopback).
+  let parsed: URL;
+  try {
+    parsed = new URL(apiUrl);
+  } catch {
+    throw new ZailomPayError(
+      "A URL do Zailom Pay configurada no servidor é inválida. Nenhum pagamento foi confirmado.",
+      503,
+      "zailom_pay_bad_url",
+    );
+  }
+  const isLocalSandbox = ["localhost", "127.0.0.1", "[::1]", "::1"].includes(parsed.hostname);
+  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLocalSandbox)) {
+    throw new ZailomPayError(
+      "A URL do Zailom Pay precisa usar https:// (http só em sandbox local). Nenhum pagamento foi confirmado.",
+      503,
+      "zailom_pay_insecure_url",
+    );
+  }
   return { apiUrl, apiKey };
 }
 
@@ -84,8 +104,10 @@ export function computeZailomPaySplit(input: {
     const baseAmount = rule.base === "company_share" ? total - autonomous : total;
     fee = round2(baseAmount * (Number(rule.fee_pct) || 0) / 100 + (Number(rule.fee_fixed) || 0));
   }
-  // A taxa nunca come a parte do autônomo nem deixa a empresa negativa.
-  fee = Math.min(fee, round2(total - autonomous));
+  // A taxa fica entre 0 e o que sobra depois do autônomo: nunca come a
+  // parte do autônomo, nunca deixa a empresa negativa e nunca vira bônus
+  // (regra com percentual/fixo negativo não infla a parte da empresa).
+  fee = Math.min(Math.max(fee, 0), round2(total - autonomous));
   const company = round2(total - autonomous - fee);
   return {
     autonomous_amount: autonomous,
@@ -115,6 +137,10 @@ export interface CreateChargeInput {
 export interface ZailomPayCharge {
   id: string;
   status: string;
+  /** Valor cobrado, como o Pay devolveu. null = Pay não informou (divergência). */
+  amount: number | null;
+  /** Referência do Booking ecoada pelo Pay. null = não informou (divergência). */
+  external_reference: string | null;
   checkout_url: string | null;
   pix_qr_code: string | null;
   pix_payload: string | null;
@@ -149,16 +175,29 @@ async function requestJson(
   }
   const raw = await response.text().catch(() => "");
   let payload: Record<string, any> = {};
+  let parsedJson = true;
   try {
     payload = raw ? JSON.parse(raw) : {};
   } catch {
-    payload = { message: raw };
+    // Resposta não-JSON (HTML de proxy, texto cru) nunca é mostrada ao
+    // cliente: vira erro genérico e o detalhe fica só no log do servidor.
+    parsedJson = false;
   }
-  if (!response.ok) {
-    const message = payload?.error?.message || payload?.message ||
-      `O Zailom Pay recusou a operação (HTTP ${response.status}).`;
-    throw new ZailomPayError(String(message), response.status >= 500 ? 503 : 400,
-      String(payload?.error?.code || "zailom_pay_rejected"));
+  if (!response.ok || !parsedJson) {
+    const code = parsedJson ? String(payload?.error?.code || "zailom_pay_rejected") : "zailom_pay_bad_response";
+    console.error(`[ZAILOM_PAY] HTTP ${response.status} code=${code} json=${parsedJson}`);
+    // Só mensagens conhecidas (por código) chegam ao cliente; qualquer
+    // outra coisa do Pay vira mensagem genérica, sem detalhe interno.
+    const known: Record<string, string> = {
+      invalid_method: "Este método de pagamento não é aceito para esta cobrança. Escolha outro método.",
+      invalid_amount: "O valor desta cobrança é inválido. Nenhum pagamento foi confirmado.",
+      payer_invalid: "Os dados do pagador são inválidos. Confira e tente novamente.",
+      recipient_missing: "Falta a chave PIX de recebimento de quem vai receber. Nenhum pagamento foi confirmado.",
+      charge_not_found: "A cobrança não foi encontrada no Zailom Pay. Nenhum pagamento foi confirmado.",
+    };
+    const message = known[code] ??
+      "O Zailom Pay não conseguiu processar a operação agora. Nenhum pagamento foi confirmado; tente novamente.";
+    throw new ZailomPayError(message, response.status >= 500 || !parsedJson ? 503 : 400, code);
   }
   return payload;
 }
@@ -169,13 +208,17 @@ function normalizeCharge(payload: Record<string, any>): ZailomPayCharge {
   if (!id) {
     throw new ZailomPayError("O Zailom Pay não retornou o identificador da cobrança.", 503, "zailom_pay_bad_response");
   }
+  const str = (v: unknown) => (typeof v === "string" && v.trim() ? v : null);
+  const amount = Number(charge?.amount);
   return {
     id,
     status: String(charge?.status ?? "pending"),
-    checkout_url: charge?.checkout_url ?? charge?.invoice_url ?? null,
-    pix_qr_code: charge?.pix_qr_code ?? null,
-    pix_payload: charge?.pix_payload ?? charge?.pix_copy_paste ?? null,
-    bank_slip_url: charge?.bank_slip_url ?? null,
+    amount: Number.isFinite(amount) ? round2(amount) : null,
+    external_reference: str(charge?.external_reference),
+    checkout_url: str(charge?.checkout_url) ?? str(charge?.invoice_url),
+    pix_qr_code: str(charge?.pix_qr_code),
+    pix_payload: str(charge?.pix_payload) ?? str(charge?.pix_copy_paste),
+    bank_slip_url: str(charge?.bank_slip_url),
     raw: charge,
   };
 }
@@ -233,6 +276,48 @@ export async function getZailomPayCharge(
     timeoutMs,
   );
   return normalizeCharge(payload);
+}
+
+/**
+ * Confere a cobrança devolvida pelo Pay contra o pagamento local: valor e
+ * referência precisam bater centavo a centavo. Retorna o motivo da
+ * divergência ou null quando confere. Ausência de amount/external_reference
+ * também é divergência — sem eles não há como provar que é a mesma cobrança.
+ */
+export function zailomPayChargeMismatch(
+  charge: Pick<ZailomPayCharge, "amount" | "external_reference">,
+  expected: { amount: number; externalReference: string | null },
+): string | null {
+  if (charge.amount == null) return "amount_missing";
+  if (round2(charge.amount) !== round2(Number(expected.amount) || 0)) return "amount_mismatch";
+  if (!expected.externalReference) return "external_reference_missing_local";
+  if (!charge.external_reference) return "external_reference_missing";
+  if (charge.external_reference !== expected.externalReference) return "external_reference_mismatch";
+  return null;
+}
+
+/**
+ * Cobrança pendente precisa ser pagável pelo método escolhido: PIX exige
+ * QR, copia-e-cola ou checkout; boleto exige link do boleto ou checkout;
+ * cartão exige checkout. Cobrança já em estado terminal (paga/cancelada/
+ * falha) não precisa de checkout — quem chama trata o desfecho.
+ */
+export function assertZailomPayChargeUsable(charge: ZailomPayCharge, method: string): void {
+  const mapped = mapZailomPayStatus(charge.status);
+  if (mapped && mapped !== "pending") return;
+  const m = String(method || "").toUpperCase();
+  const ok = m === "PIX"
+    ? Boolean(charge.pix_qr_code || charge.pix_payload || charge.checkout_url)
+    : m === "BOLETO"
+    ? Boolean(charge.bank_slip_url || charge.checkout_url)
+    : Boolean(charge.checkout_url);
+  if (!ok) {
+    throw new ZailomPayError(
+      "O Zailom Pay não retornou os dados para pagar esta cobrança. Nenhum pagamento foi confirmado; tente novamente.",
+      503,
+      "zailom_pay_bad_response",
+    );
+  }
 }
 
 /** Status do Pay -> status de booking_payments. null = sem mudança. */

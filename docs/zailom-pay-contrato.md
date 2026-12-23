@@ -30,7 +30,9 @@ implementado) funcionar.
 
 ## API que o Zailom Pay precisa expor
 
-Base configurável no Booking pelo secret `ZAILOM_PAY_API_URL`.
+Base configurável no Booking pelo secret `ZAILOM_PAY_API_URL` — precisa ser
+`https://` (`http://` só em sandbox local: localhost/loopback), porque a
+chave da API e as chaves PIX dos recebedores trafegam nessa chamada.
 Autenticação: `Authorization: Bearer <ZAILOM_PAY_API_KEY>` (chave do Booking
 como cliente do Pay; vive só nos secrets das Edge Functions).
 
@@ -43,7 +45,7 @@ devolve a mesma cobrança, nunca cria outra.
 
 ```json
 {
-  "external_reference": "booking-<uuid>",
+  "external_reference": "booking-<hold-ou-booking-id>-<metodo>-<valor-em-centavos>",
   "amount": 100.00,
   "currency": "BRL",
   "method": "PIX",
@@ -66,12 +68,18 @@ devolve a mesma cobrança, nunca cria outra.
 }
 ```
 
+A `external_reference` é estável: mesmo hold/agendamento + método + valor
+(+ cupom) gera a mesma referência em qualquer retry, e o Booking também
+devolve a cobrança pendente já registrada em vez de criar outra.
+
 Resposta `200/201` (direto ou dentro de `charge`):
 
 ```json
 {
   "id": "<id da cobrança no Pay>",
   "status": "pending",
+  "amount": 100.00,
+  "external_reference": "booking-<hold-ou-booking-id>-pix-10000",
   "checkout_url": "https://...",
   "pix_qr_code": "data:image/png;base64,...",
   "pix_payload": "<copia e cola>",
@@ -79,10 +87,19 @@ Resposta `200/201` (direto ou dentro de `charge`):
 }
 ```
 
-`checkout_url` é obrigatório para cartão/boleto; PIX pode vir só com
-`pix_qr_code`/`pix_payload`. Erro: HTTP 4xx/5xx com
-`{ "error": { "code": "...", "message": "..." } }` — a mensagem é mostrada
-ao cliente, então precisa ser clara e sem detalhe interno.
+`amount` e `external_reference` são obrigatórios em toda resposta de
+cobrança (criação, consulta e webhook): o Booking confere os dois contra o
+pagamento local e divergência (ou ausência) não confirma nada e responde
+erro retryável. Cobrança pendente precisa ser pagável pelo método: PIX
+exige `pix_qr_code`, `pix_payload` ou `checkout_url`; boleto exige
+`bank_slip_url` ou `checkout_url`; cartão exige `checkout_url`. Cobrança
+que já nasce `paid`/`cancelled`/`failed` não precisa de checkout — o
+Booking mostra o desfecho, não um link para pagar. Erro: HTTP 4xx/5xx com
+`{ "error": { "code": "...", "message": "..." } }`; o Booking só mostra ao
+cliente mensagens de códigos conhecidos (`invalid_method`,
+`invalid_amount`, `payer_invalid`, `recipient_missing`,
+`charge_not_found`) e o resto vira mensagem genérica, então código novo
+precisa ser combinado antes de virar texto para o cliente.
 
 ### Consultar cobrança
 
@@ -110,7 +127,7 @@ o Booking recusa com 401 e não muda nada.
   "type": "charge.paid",
   "charge": {
     "id": "<id da cobrança>",
-    "external_reference": "booking-<uuid>",
+    "external_reference": "booking-<hold-ou-booking-id>-pix-10000",
     "status": "paid",
     "amount": 100.00,
     "paid_at": "2026-12-16T12:00:00Z"
@@ -122,12 +139,18 @@ Tipos: `charge.paid`, `charge.refunded`, `charge.cancelled`,
 `charge.failed` (o Booking decide pelo `charge.status`, o tipo é registro).
 Reenvio do mesmo `id` de evento é seguro: o Booking grava o evento uma única
 vez e responde `200` sem reaplicar. Resposta `200` = recebido; qualquer
-outro código = tentar de novo depois.
+outro código = tentar de novo depois. Dois casos respondem `500` de
+propósito para o Pay reenviar: cobrança ainda sem pagamento local (webhook
+chegou antes do registro) e `amount`/`external_reference` divergentes do
+pagamento local. Nesses casos o evento não é consumido.
 
 ## Regras que os dois lados precisam respeitar
 
-- **Idempotência dos dois lados**: criação pela `Idempotency-Key`, webhook
-  pelo `id` do evento, repasse pela trava única por agendamento.
+- **Idempotência dos dois lados**: criação pela `Idempotency-Key`
+  (referência estável derivada de hold/agendamento + método + valor),
+  cobrança pendente existente devolvida em vez de duplicada, webhook pelo
+  `id` do evento, repasse pela trava única por agendamento e índices
+  únicos parciais da migration 2311.
 - **Estorno** volta pelo webhook (`charge.refunded`): o Booking marca o
   pagamento como estornado e reverte o registro do repasse; o dinheiro em si
   é o Pay quem devolve.

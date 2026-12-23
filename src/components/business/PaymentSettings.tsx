@@ -171,8 +171,8 @@ export function PaymentSettings({
               />
               <p className="text-xs text-muted-foreground">
                 Do valor do serviço, {Number(settings.autonomous_share_pct ?? 95) || 0}% vai para o
-                autônomo e {100 - (Number(settings.autonomous_share_pct ?? 95) || 0)}% fica com a
-                empresa. O Zailom Pay faz essa divisão e repassa cada parte para a chave PIX cadastrada.
+                autônomo. O restante é da empresa, já descontada a taxa da Zailom quando houver
+                taxa configurada. O Zailom Pay faz essa divisão e repassa cada parte para a chave PIX cadastrada.
               </p>
             </div>
           </div>

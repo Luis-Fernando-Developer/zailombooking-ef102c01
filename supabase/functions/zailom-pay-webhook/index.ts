@@ -26,7 +26,7 @@
 // ============================================================================
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { mapZailomPayStatus, verifyZailomPaySignature } from "../_shared/zailom-pay.ts";
+import { mapZailomPayStatus, verifyZailomPaySignature, zailomPayChargeMismatch } from "../_shared/zailom-pay.ts";
 import { applyZailomPayStatus } from "../_shared/zailom-pay-apply.ts";
 
 const corsHeaders = {
@@ -105,22 +105,46 @@ serve(async (req) => {
   }
 
   try {
-    const { data: paymentRow } = await supabase
+    const { data: paymentRow, error: paymentError } = await supabase
       .from("booking_payments")
       .select("id, booking_id, company_id, provider, provider_payment_id, status, amount, metadata")
       .eq("provider", "zailom_pay")
       .eq("provider_payment_id", chargeId)
       .maybeSingle();
+    if (paymentError) throw new Error(`payment_lookup_failed:${paymentError.message}`);
 
     if (!paymentRow) {
-      // Cobrança desconhecida neste Booking: registra e responde 200 para o
-      // Pay não ficar reenviando; nada é confirmado sem pagamento local.
-      await supabase
-        .from("zailom_pay_webhook_events")
-        .update({ processed_at: new Date().toISOString(), result: "payment_not_found" })
-        .eq("id", eventRow.id);
-      console.warn(`[ZAILOM_PAY_WEBHOOK] Cobrança ${chargeId} sem pagamento local.`);
-      return json({ received: true, payment_not_found: true });
+      // Cobrança desconhecida neste Booking pode ser webhook chegando antes
+      // do registro local da cobrança: apaga o evento e responde 500 para o
+      // Pay reenviar depois, em vez de consumir o evento com 200 e perder
+      // a confirmação para sempre.
+      const { error: deleteError } = await supabase
+        .from("zailom_pay_webhook_events").delete().eq("id", eventRow.id);
+      if (deleteError) console.error("[ZAILOM_PAY_WEBHOOK] Falha ao apagar evento desconhecido:", deleteError.message);
+      console.warn(`[ZAILOM_PAY_WEBHOOK] Cobrança ${chargeId} sem pagamento local; pedindo reenvio.`);
+      return json({ error: "Pagamento local ainda não encontrado; reenvie o evento." }, 500);
+    }
+
+    // Valor e referência do evento precisam bater com o pagamento local.
+    // Divergência não confirma: registra no log, apaga o evento e responde
+    // erro retryável para o Pay reenviar (ou a divergência ser corrigida).
+    const chargeAmount = Number(charge?.amount);
+    const mismatch = zailomPayChargeMismatch(
+      {
+        amount: Number.isFinite(chargeAmount) ? chargeAmount : null,
+        external_reference: typeof charge?.external_reference === "string" ? charge.external_reference : null,
+      },
+      {
+        amount: Number(paymentRow.amount ?? 0),
+        externalReference: paymentRow.metadata?.external_reference ?? null,
+      },
+    );
+    if (mismatch) {
+      console.error(`[ZAILOM_PAY_WEBHOOK] Charge mismatch (${mismatch}) charge=${chargeId} event=${eventId}`);
+      const { error: deleteError } = await supabase
+        .from("zailom_pay_webhook_events").delete().eq("id", eventRow.id);
+      if (deleteError) console.error("[ZAILOM_PAY_WEBHOOK] Falha ao apagar evento divergente:", deleteError.message);
+      return json({ error: "Cobrança divergente do pagamento local; reenvie o evento." }, 500);
     }
 
     const newStatus = mapZailomPayStatus(String(charge?.status ?? ""));
@@ -137,7 +161,7 @@ serve(async (req) => {
         : `noop:${applied.previousStatus}->${applied.newStatus}`;
     }
 
-    await supabase
+    const { error: updateError } = await supabase
       .from("zailom_pay_webhook_events")
       .update({
         booking_payment_id: paymentRow.id,
@@ -145,6 +169,7 @@ serve(async (req) => {
         result,
       })
       .eq("id", eventRow.id);
+    if (updateError) throw new Error(`event_update_failed:${updateError.message}`);
 
     console.info(`[ZAILOM_PAY_WEBHOOK] ${eventType} charge=${chargeId} result=${result}`);
     return json({ received: true, result });

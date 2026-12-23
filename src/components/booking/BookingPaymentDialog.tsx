@@ -39,6 +39,7 @@ interface BookingData {
   client_id: string;
   booking_status?: string;
   availability_service_id?: string | null;
+  company_slug?: string;
 }
 
 // interface Props {
@@ -88,6 +89,9 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
   const [loading, setLoading] = useState(false);
   const [payment, setPayment] = useState<any>(null);
   const [isPaid, setIsPaid] = useState(false);
+  // Desfecho terminal sem pagamento (cancelado/falho/estornado): para o
+  // polling e avisa, em vez de aguardar confirmação para sempre.
+  const [outcome, setOutcome] = useState<string | null>(null);
   const [activeBookingId, setActiveBookingId] = useState<string | undefined>(bookingId);
   const [holdId, setHoldId] = useState<string | null>(null);
   const [holdExpiresAt, setHoldExpiresAt] = useState<string | null>(null);
@@ -131,7 +135,7 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
   }, [holdExpiresAt, open]);
 
   useEffect(() => {
-  if (!payment?.id || isPaid || !open) return;
+  if (!payment?.id || isPaid || outcome || !open) return;
 
     let isSubscribed = true;
   
@@ -184,8 +188,22 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
             "[PAYMENT_DIALOG] PAYMENT CONFIRMED",
             payment.id
           );
-  
+
           confirm();
+          return;
+        }
+
+        const status = String((data as any)?.payment_status || "").toLowerCase();
+        if (["cancelled", "canceled", "expired", "failed", "refused", "refunded"].includes(status)) {
+          isSubscribed = false;
+          clearInterval(t);
+          const message = status === "refunded"
+            ? "Este pagamento foi estornado. Gere um novo pagamento para concluir o agendamento."
+            : status === "failed" || status === "refused"
+              ? "O pagamento não foi aprovado. Gere um novo pagamento para tentar de novo."
+              : "Esta cobrança foi cancelada ou expirou. Gere um novo pagamento para concluir o agendamento.";
+          setOutcome(message);
+          toast({ title: "Pagamento não concluído", description: message, variant: "destructive" });
         }
       } catch (err) {
         console.error(
@@ -199,7 +217,7 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
       isSubscribed = false;
       clearInterval(t);
     };
-  }, [payment?.id, isPaid, open, onPaid, onClose, toast]);
+  }, [payment?.id, isPaid, outcome, open, onPaid, onClose, toast]);
   
   /**
    * Cria o booking via admin-create-booking (quando ainda não existe).
@@ -322,8 +340,26 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
       }
       if ((data as any)?.error) throw new Error((data as any).error);
       const createdPayment = (data as any).payment;
+      setOutcome(null);
       setPayment(createdPayment);
       onPaymentCreated?.(createdPayment);
+      // Cobrança que já nasce paga/cancelada/falha não mostra checkout como
+      // pendente: paga confirma na hora, terminal avisa o desfecho.
+      const createdStatus = String(createdPayment?.status || "").toLowerCase();
+      if (["confirmed", "paid", "received"].includes(createdStatus)) {
+        setIsPaid(true);
+        onPaid(createdPayment.id, currentHoldId || null);
+        toast({ title: "Pagamento confirmado!", description: "Seu agendamento foi validado." });
+        setTimeout(() => onClose(), 3000);
+      } else if (["cancelled", "canceled", "expired", "failed", "refused", "refunded"].includes(createdStatus)) {
+        const message = createdStatus === "refunded"
+          ? "Este pagamento foi estornado. Gere um novo pagamento para concluir o agendamento."
+          : createdStatus === "failed" || createdStatus === "refused"
+            ? "O pagamento não foi aprovado. Gere um novo pagamento para tentar de novo."
+            : "Esta cobrança foi cancelada ou expirou. Gere um novo pagamento para concluir o agendamento.";
+        setOutcome(message);
+        toast({ title: "Pagamento não concluído", description: message, variant: "destructive" });
+      }
     } catch (e: any) {
       toast({ title: "Erro", description: e.message, variant: "destructive" });
     } finally { setLoading(false); }
@@ -365,13 +401,25 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
           </div>
         ) : (
           <>
-            {!methods.length && (
+            {outcome && (
+              <div className="space-y-3 text-center">
+                <p className="text-sm text-destructive font-medium">{outcome}</p>
+                <Button
+                  className="w-full"
+                  onClick={() => { setOutcome(null); setPayment(null); }}
+                >
+                  Gerar novo pagamento
+                </Button>
+              </div>
+            )}
+
+            {!outcome && !methods.length && (
               <p className="text-sm text-muted-foreground">
                 {amount === 0 ? "Este benefício é gratuito. Confirme para reservar seu horário." : "Esta empresa não aceita pagamento online."}
               </p>
             )}
 
-            {!payment && methods.length > 0 && (
+            {!outcome && !payment && methods.length > 0 && (
               <div className="space-y-4">
                 <div>
                   <Label>Escolha o método</Label>
@@ -404,23 +452,32 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
               </div>
             )}
 
-            {payment && payment.method === "PIX" && payment.pix_qr_code && (
+            {!outcome && payment && payment.method === "PIX" && (payment.pix_qr_code || payment.pix_payload) && (
               <div className="space-y-3 text-center">
-                <img
-                  src={payment.pix_qr_code.startsWith('data:') ? payment.pix_qr_code : `data:image/png;base64,${payment.pix_qr_code}`}
-                  alt="QR PIX"
-                  className="mx-auto w-56 h-56 bg-white p-2 rounded-lg"
-                />
-                <Button variant="outline" size="sm" onClick={() => { navigator.clipboard.writeText(payment.pix_payload || ""); toast({ title: "Copiado!" }); }}>
-                  <Copy className="w-3 h-3 mr-1" /> Copiar código PIX
-                </Button>
+                {payment.pix_qr_code && (
+                  <img
+                    src={payment.pix_qr_code.startsWith('data:') ? payment.pix_qr_code : `data:image/png;base64,${payment.pix_qr_code}`}
+                    alt="QR PIX"
+                    className="mx-auto w-56 h-56 bg-white p-2 rounded-lg"
+                  />
+                )}
+                {payment.pix_payload && (
+                  <>
+                    <p className="text-xs text-muted-foreground break-all max-h-20 overflow-y-auto border rounded-lg p-2">
+                      {payment.pix_payload}
+                    </p>
+                    <Button variant="outline" size="sm" onClick={() => { navigator.clipboard.writeText(payment.pix_payload || ""); toast({ title: "Copiado!" }); }}>
+                      <Copy className="w-3 h-3 mr-1" /> Copiar código PIX
+                    </Button>
+                  </>
+                )}
                 <p className="text-xs text-muted-foreground flex items-center justify-center gap-1">
                   <Loader2 className="w-3 h-3 animate-spin" /> Aguardando confirmação...
                 </p>
               </div>
             )}
 
-            {payment && payment.method === "PIX" && !payment.pix_qr_code && payment.invoice_url && (
+            {!outcome && payment && payment.method === "PIX" && !payment.pix_qr_code && !payment.pix_payload && payment.invoice_url && (
               <div className="space-y-3 text-center">
                 <QrCode className="w-12 h-12 mx-auto text-primary" />
                 <p className="text-sm">Você será redirecionado para gerar o QR PIX no checkout do Zailom Pay.</p>
@@ -431,16 +488,25 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
               </div>
             )}
 
-            {payment && payment.method === "BOLETO" && (
+            {!outcome && payment && payment.method === "BOLETO" && (
               <div className="space-y-3 text-center">
                 <Receipt className="w-12 h-12 mx-auto text-primary" />
-                <p className="text-sm">Seu boleto foi gerado.</p>
-                <Button asChild><a href={payment.bank_slip_url || payment.invoice_url} target="_blank" rel="noreferrer">Abrir boleto</a></Button>
-                <p className="text-xs text-muted-foreground">Compensação em 1-3 dias úteis.</p>
+                {(payment.bank_slip_url || payment.invoice_url) ? (
+                  <>
+                    <p className="text-sm">Seu boleto foi gerado.</p>
+                    <Button asChild><a href={payment.bank_slip_url || payment.invoice_url} target="_blank" rel="noreferrer">Abrir boleto</a></Button>
+                    <p className="text-xs text-muted-foreground">Compensação em 1-3 dias úteis.</p>
+                    <p className="text-xs text-muted-foreground flex items-center justify-center gap-1">
+                      <Loader2 className="w-3 h-3 animate-spin" /> Aguardando confirmação...
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-sm text-muted-foreground">Estamos aguardando os dados do boleto pelo Zailom Pay.</p>
+                )}
               </div>
             )}
 
-            {payment && (payment.method === "CREDIT_CARD" || payment.method === "DEBIT_CARD") && (
+            {!outcome && payment && (payment.method === "CREDIT_CARD" || payment.method === "DEBIT_CARD") && (
               <div className="space-y-3 text-center">
                 <CreditCard className="w-12 h-12 mx-auto text-primary" />
                 {payment.invoice_url ? (

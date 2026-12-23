@@ -37,21 +37,26 @@ export async function applyZailomPayStatus(
   const alreadyConfirmed = ["confirmed", "paid", "received"].includes(previousStatus);
 
   if (newStatus === "confirmed") {
+    if (previousStatus === "refunded") return result; // estorno não volta atrás
     if (!alreadyConfirmed) {
-      if (previousStatus === "refunded") return result; // estorno não volta atrás
-      const { error } = await supabase
+      const { data: updated, error } = await supabase
         .from("booking_payments")
         .update({ status: "confirmed", paid_at: paidAt ?? new Date().toISOString() })
         .eq("id", paymentRow.id)
-        .neq("status", "confirmed");
+        .neq("status", "confirmed")
+        .select("id");
       if (error) throw new Error(`Falha ao confirmar pagamento do Zailom Pay: ${error.message}`);
-      result.applied = true;
-      if (paymentRow.booking_id) {
-        await supabase
-          .from("bookings")
-          .update({ payment_status: "confirmed" })
-          .eq("id", paymentRow.booking_id);
-      }
+      result.applied = Boolean(updated?.length);
+    }
+    // Repara idempotentemente mesmo no caminho já-confirmado: se a primeira
+    // aplicação parou no meio, o agendamento e o registro do repasse são
+    // garantidos aqui, sem duplicar nada.
+    if (paymentRow.booking_id) {
+      const { error: bookingError } = await supabase
+        .from("bookings")
+        .update({ payment_status: "confirmed" })
+        .eq("id", paymentRow.booking_id);
+      if (bookingError) throw new Error(`Falha ao confirmar agendamento do Zailom Pay: ${bookingError.message}`);
     }
     result.payoutRecorded = await recordZailomPayPayout(supabase, paymentRow, paidAt);
     return result;
@@ -69,17 +74,19 @@ export async function applyZailomPayStatus(
     result.applied = true;
     if (newStatus === "refunded") {
       // Reverte o registro do repasse; o dinheiro é o Pay quem devolve.
-      await supabase
+      const { error: payoutError } = await supabase
         .from("autonomous_payouts")
         .update({ status: "reversed", updated_at: new Date().toISOString() })
         .eq("external_payout_id", String(paymentRow.provider_payment_id ?? ""))
         .eq("mode", "zailom_pay")
         .eq("status", "paid");
+      if (payoutError) throw new Error(`Falha ao reverter repasse do Zailom Pay: ${payoutError.message}`);
       if (paymentRow.booking_id) {
-        await supabase
+        const { error: bookingError } = await supabase
           .from("bookings")
           .update({ payment_status: "refunded" })
           .eq("id", paymentRow.booking_id);
+        if (bookingError) throw new Error(`Falha ao estornar agendamento do Zailom Pay: ${bookingError.message}`);
       }
     }
     return result;
@@ -102,12 +109,13 @@ async function recordZailomPayPayout(
   if (!split || !employeeId || !(autonomousAmount > 0)) return false;
 
   const chargeId = String(paymentRow.provider_payment_id ?? "");
-  const { data: existing } = await supabase
+  const { data: existing, error: existingError } = await supabase
     .from("autonomous_payouts")
     .select("id")
     .eq("external_payout_id", chargeId)
     .eq("mode", "zailom_pay")
     .maybeSingle();
+  if (existingError) throw new Error(`Falha ao conferir repasse do Zailom Pay: ${existingError.message}`);
   if (existing) return false;
 
   const { error } = await supabase.from("autonomous_payouts").insert({
