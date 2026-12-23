@@ -11,6 +11,7 @@ import { ClientNotificationsBell } from "@/components/client/ClientNotifications
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
+import { rewardErrorMessage } from "@/lib/rewardErrors";
 
 type Achievement = {
   id: string;
@@ -90,7 +91,7 @@ export default function ClientRewards() {
       setItems((data ?? []) as Achievement[]);
     } catch (e: any) {
       console.error("[ClientRewards]", e);
-      toast({ title: "Erro", description: e.message || "Não foi possível carregar seus brindes.", variant: "destructive" });
+      toast({ title: "Erro", description: rewardErrorMessage(e, "carregar"), variant: "destructive" });
     } finally {
       setLoading(false);
     }

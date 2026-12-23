@@ -18,6 +18,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
+import { rewardErrorMessage } from "@/lib/rewardErrors";
 import { Gift, Plus, Trash2, Edit, Star } from "lucide-react";
 
 interface Service {
@@ -99,9 +100,13 @@ export function RewardsConfig({
 
       if (rewardsError) throw rewardsError;
 
-      const { data: rewardServicesData, error: rewardServicesError } = await supabase
-        .from('client_reward_services')
-        .select('reward_id, service_id');
+      const rewardIds = (rewardsData || []).map(reward => reward.id);
+      const { data: rewardServicesData, error: rewardServicesError } = rewardIds.length
+        ? await supabase
+            .from('client_reward_services')
+            .select('reward_id, service_id')
+            .in('reward_id', rewardIds)
+        : { data: [], error: null };
 
       if (rewardServicesError) throw rewardServicesError;
 
@@ -136,6 +141,11 @@ export function RewardsConfig({
       }
     } catch (error) {
       console.error('Error fetching data:', error);
+      toast({
+        title: "Erro ao carregar brindes",
+        description: rewardErrorMessage(error, "carregar"),
+        variant: "destructive",
+      });
     } finally {
       setLoading(false);
     }
@@ -262,7 +272,7 @@ export function RewardsConfig({
       console.error("[RewardsConfig] Error saving reward:", error);
       toast({
         title: "Erro ao salvar brinde",
-        description: error?.message || "Erro desconhecido ao salvar o brinde.",
+        description: rewardErrorMessage(error, "salvar"),
         variant: "destructive",
       });
     }
@@ -283,8 +293,8 @@ export function RewardsConfig({
     } catch (error) {
       console.error('Error deleting reward:', error);
       toast({
-        title: "Erro",
-        description: "Erro ao excluir brinde.",
+        title: "Erro ao excluir brinde",
+        description: rewardErrorMessage(error, "excluir"),
         variant: "destructive",
       });
     }
