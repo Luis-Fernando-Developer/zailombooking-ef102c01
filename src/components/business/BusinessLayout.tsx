@@ -1,4 +1,4 @@
-import { ReactNode, useState } from "react";
+import { ReactNode, useRef, useState } from "react";
 import { SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { BusinessSidebar } from "@/components/business/BusinessSidebar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -43,8 +43,48 @@ interface BusinessLayoutProps {
  * (comportamento do Popover do Radix).
  */
 function EmbedMenusButton({ onExpandFlowMenu }: { onExpandFlowMenu?: () => void }) {
-  const { isMobile, setOpen, setOpenMobile } = useSidebar();
+  const { isMobile, setOpen, setOpenMobile, open, openMobile } = useSidebar();
   const [popoverOpen, setPopoverOpen] = useState(false);
+  // Drawer do Flow aberto: o popover "Expandir menus" fecha e fica travado
+  // (botão desabilitado) para nunca ficar aberto sobre o drawer. O Flow
+  // avisa abertura/fechamento via postMessage de origem https *.zailom.com;
+  // a abertura também é marcada otimisticamente no clique, com fallback se
+  // o aviso de abertura não chegar (Flow antigo), para o botão não travar.
+  const [flowMenuOpen, setFlowMenuOpen] = useState(false);
+  const flowMenuAckRef = useRef(false);
+  const flowMenuFallbackRef = useRef<number | null>(null);
+  const bookingMenuOpen = isMobile ? openMobile : open;
+  const menusLocked = flowMenuOpen || bookingMenuOpen;
+
+  useEffect(() => {
+    function onMessage(event: MessageEvent) {
+      try {
+        const url = new URL(event.origin);
+        if (url.protocol !== "https:" || !(url.hostname === "zailom.com" || url.hostname.endsWith(".zailom.com"))) return;
+      } catch {
+        return;
+      }
+      const data = event.data;
+      if (!data || typeof data !== "object") return;
+      if (data.type === "zailom:flow-menu-opened") {
+        flowMenuAckRef.current = true;
+        if (flowMenuFallbackRef.current) window.clearTimeout(flowMenuFallbackRef.current);
+        setPopoverOpen(false);
+        setFlowMenuOpen(true);
+      } else if (data.type === "zailom:flow-menu-closed") {
+        flowMenuAckRef.current = false;
+        if (flowMenuFallbackRef.current) window.clearTimeout(flowMenuFallbackRef.current);
+        setPopoverOpen(false);
+        setFlowMenuOpen(false);
+      }
+    }
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
+
+  useEffect(() => {
+    if (menusLocked) setPopoverOpen(false);
+  }, [menusLocked]);
 
   const expandBookingMenu = () => {
     setPopoverOpen(false);
@@ -57,7 +97,13 @@ function EmbedMenusButton({ onExpandFlowMenu }: { onExpandFlowMenu?: () => void 
 
   const expandFlowMenu = () => {
     setPopoverOpen(false);
+    flowMenuAckRef.current = false;
+    setFlowMenuOpen(true);
     onExpandFlowMenu?.();
+    if (flowMenuFallbackRef.current) window.clearTimeout(flowMenuFallbackRef.current);
+    flowMenuFallbackRef.current = window.setTimeout(() => {
+      if (!flowMenuAckRef.current) setFlowMenuOpen(false);
+    }, 4000);
   };
 
   return (
@@ -65,13 +111,14 @@ function EmbedMenusButton({ onExpandFlowMenu }: { onExpandFlowMenu?: () => void 
       className="fixed left-4 z-[70] pointer-events-auto"
       style={{ bottom: "calc(env(safe-area-inset-bottom, 0px) + 1rem)" }}
     >
-      <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
+      <Popover open={popoverOpen && !menusLocked} onOpenChange={(next) => setPopoverOpen(next && !menusLocked)}>
         <PopoverTrigger asChild>
           <button
             type="button"
+            disabled={menusLocked}
             aria-label="Abrir opções de menus"
-            aria-expanded={popoverOpen}
-            className="flex min-h-11 touch-manipulation items-center gap-2 rounded-full border border-primary/30 bg-card/95 px-4 py-2.5 text-sm font-semibold text-foreground shadow-lg backdrop-blur-md transition hover:bg-primary/10 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+            aria-expanded={popoverOpen && !menusLocked}
+            className="flex min-h-11 touch-manipulation items-center gap-2 rounded-full border border-primary/30 bg-card/95 px-4 py-2.5 text-sm font-semibold text-foreground shadow-lg backdrop-blur-md transition hover:bg-primary/10 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
           >
             <Menu className="h-5 w-5 shrink-0" aria-hidden="true" />
             Menus
