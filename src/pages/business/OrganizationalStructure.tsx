@@ -816,7 +816,7 @@ export default function OrganizationalStructure() {
                             </PopoverTrigger>
                             <PopoverContent align="start" className="w-[min(92vw,360px)] max-h-[70dvh] overflow-y-auto text-sm space-y-2"
                               onMouseEnter={() => setCommissionInfoOpen(sector.id)} onMouseLeave={() => setCommissionInfoOpen(null)}>
-                              <p><strong>Comissão por serviço (só funcionário fixo).</strong> Cada serviço concluído e confirmado pelo cliente (código, link ou área do cliente), pelo gestor ou automaticamente depois do prazo gera o extra e entra no holerite. Sem confirmação, não gera; contestado vai para o gestor decidir. Autônomo continua no repasse, fora daqui.</p>
+                              <p><strong>Comissão por serviço (só funcionário fixo).</strong> Cada serviço concluído e confirmado pelo cliente (código, link ou área do cliente), pelo gestor ou automaticamente depois do prazo gera o extra e entra no holerite. Sem confirmação, não gera; contestado vai para o gestor decidir. Autônomo continua recebendo a parte dele na própria carteira, fora daqui.</p>
                               <p><strong>Valor fixo:</strong> ex. R$ 2,00 por cliente. Barbeiro fixo com 20 clientes/dia ganha R$ 40/dia, cerca de R$ 600 no mês, equilibrando com quem não atende o público e ganha banco de horas ficando até 2h a mais.</p>
                               <p><strong>% sobre o serviço:</strong> ex. 10% de um corte de R$ 50 = R$ 5,00 por cliente.</p>
                               <p><strong>% sobre a base da categoria:</strong> ex. 0,1% de uma base de R$ 1.800 = R$ 1,80 por cliente.</p>

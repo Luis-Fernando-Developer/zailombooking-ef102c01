@@ -14,6 +14,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { EmptyChart } from "@/components/business/dashboard/MetricGroup";
+import { ZailomPayRecipientPanel } from "@/components/business/ZailomPayRecipientPanel";
 import {
   groupPayoutParticipants,
   type WalletCategory, type WalletData, type WalletMode, type WalletRange,
@@ -83,8 +84,8 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
   const isCompany = mode === "company";
   const title = isCompany ? "Carteira da empresa" : "Minha carteira";
   const subtitle = isCompany
-    ? "Recebimentos pelo Zailom Pay, repasses aos autônomos, taxas e valor líquido da empresa — tudo derivado dos pagamentos confirmados."
-    : "Sua parte dos atendimentos, repassada pelo Zailom Pay para a sua chave PIX, e seu valor líquido como autônomo.";
+    ? "O cliente paga pelo Zailom Pay, que divide e credita a parte da empresa nesta carteira e a parte de cada autônomo na carteira dele. PIX é só a saída: saque do disponível e salário dos fixos."
+    : "Sua parte dos atendimentos é creditada nesta carteira pela divisão do Zailom Pay. Você saca o disponível via PIX quando quiser.";
 
   const handlePeriodChange = (key: PeriodKey) => {
     setPeriod(key);
@@ -141,20 +142,19 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
           <p className="text-muted-foreground">{subtitle}</p>
           <p className="text-xs text-muted-foreground mt-1">
             Acordo vigente: autônomo recebe {data.sharePct}% do serviço
-            {isCompany ? " (editável em Configurações → Pagamento)" : ""} · O Zailom Pay recebe do
-            cliente, divide o valor e repassa cada parte para a chave PIX cadastrada.
+            {isCompany ? " (editável em Configurações → Pagamento)" : ""} · Funcionário fixo não
+            tem carteira: o salário dele sai desta carteira via PIX nas datas de pagamento
+            configuradas, e fica reservado até lá.
           </p>
         </div>
 
         {!data.ledgerAvailable && (
           <Card className="border-yellow-500/40 bg-yellow-500/5">
             <CardContent className="pt-6 text-sm space-y-1">
-              <p className="font-medium flex items-center gap-2"><AlertTriangle className="w-4 h-4 text-yellow-500" /> Ledger ainda não ativo</p>
+              <p className="font-medium flex items-center gap-2"><AlertTriangle className="w-4 h-4 text-yellow-500" /> Extrato em atualização</p>
               <p className="text-muted-foreground">
-                A migration 2268 (carteira/ledger) ainda não foi aplicada no banco. Os valores abaixo foram
-                calculados direto de <code>booking_payments</code> e <code>autonomous_payouts</code> e estão
-                corretos, mas o histórico de lançamentos só passa a ser registrado depois de aplicar a migration.
-                Veja como aplicar no relatório da entrega.
+                Os valores abaixo vêm dos pagamentos confirmados. O histórico detalhado de
+                lançamentos aparece aqui assim que a atualização da carteira for concluída no sistema.
               </p>
             </CardContent>
           </Card>
@@ -165,8 +165,9 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
             <CardContent className="pt-6 text-sm space-y-1">
               <p className="font-medium flex items-center gap-2"><Lock className="w-4 h-4 text-destructive" /> Valores com destinação travada</p>
               <p className="text-muted-foreground">
-                {BRL(data.obligations)} do saldo estão destinados a repasses a realizar, taxas da Zailom e
-                reservas e <strong>não podem ser sacados</strong>. Disponível para saque: {BRL(data.withdrawable)}.
+                {BRL(data.obligations)} do saldo já têm destinação — parte dos autônomos, taxas da
+                Zailom, salários dos fixos e custos reservados — e <strong>não podem ser
+                sacados</strong>. Disponível para saque: {BRL(data.withdrawable)}.
                 {data.net < 0 && " Atenção: o saldo disponível não cobre todas as obrigações."}
               </p>
             </CardContent>
@@ -199,8 +200,8 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
               </div>
             </div>
             <p className="text-xs text-muted-foreground mt-3">
-              O período acima vale para o faturamento bruto, o extrato e as taxas. Os repasses a realizar têm
-              filtro próprio abaixo (começando no dia atual).
+              O período acima vale para o faturamento bruto, o extrato e as taxas. Os créditos aos
+              autônomos têm filtro próprio abaixo (começando no dia atual).
             </p>
           </CardContent>
         </Card>
@@ -209,9 +210,9 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
           <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Disponível</span><Wallet className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.available)}</p><p className="text-xs text-muted-foreground mt-1">Recebido e livre, antes das obrigações</p></CardContent></Card>
           <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">A receber (pendente)</span><Clock3 className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.pending)}</p><p className="text-xs text-muted-foreground mt-1">Pagamentos ainda não confirmados</p></CardContent></Card>
-          <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Reservado</span><Lock className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.reserved)}</p><p className="text-xs text-muted-foreground mt-1">Reservas futuras (ex.: salários — sem folha neste passo)</p></CardContent></Card>
+          <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Reservado</span><Lock className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.reserved)}</p><p className="text-xs text-muted-foreground mt-1">Salários dos fixos e custos reservados — não saca</p></CardContent></Card>
           <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Bloqueado</span><Lock className="w-5 h-5 text-destructive" /></div><p className="text-2xl font-bold mt-2">{BRL(b.blocked)}</p><p className="text-xs text-muted-foreground mt-1">Contestações e valores retidos</p></CardContent></Card>
-          <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Em transferência</span><RefreshCw className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.in_transit)}</p><p className="text-xs text-muted-foreground mt-1">Repasses em processamento pelo Zailom Pay</p></CardContent></Card>
+          <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Em transferência</span><RefreshCw className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.in_transit)}</p><p className="text-xs text-muted-foreground mt-1">Saques e créditos em processamento</p></CardContent></Card>
         </div>
 
         {/* Valor líquido */}
@@ -219,14 +220,36 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
           <CardHeader><CardTitle className="flex items-center gap-2"><Landmark className="w-5 h-5" /> Valor líquido</CardTitle></CardHeader>
           <CardContent className="space-y-2 text-sm">
             <div className="flex justify-between"><span>Disponível</span><span>{BRL(b.available)}</span></div>
-            <div className="flex justify-between"><span>Repasses a realizar</span><span>− {BRL(data.participantsToSend.reduce((s, p) => s + p.total, 0))}</span></div>
+            <div className="flex justify-between"><span>Parte dos autônomos (carteira deles)</span><span>− {BRL(data.participantsToSend.reduce((s, p) => s + p.total, 0))}</span></div>
             <div className="flex justify-between"><span>Taxas a pagar para a Zailom</span><span>− {BRL(data.fees.zailom)}</span></div>
             <div className="flex justify-between"><span>Reservado</span><span>− {BRL(b.reserved)}</span></div>
             <div className="flex justify-between border-t pt-2 font-bold text-base"><span>Valor líquido</span><span className={data.net < 0 ? "text-destructive" : ""}>{BRL(data.net)}</span></div>
             <div className="flex justify-between"><span>Disponível para saque</span><span className="font-semibold">{BRL(data.withdrawable)}</span></div>
             <p className="text-xs text-muted-foreground">
-              O líquido deduz tudo o que já tem destinação (repasses, taxas e reservas). O “disponível para
-              saque” nunca passa do líquido e trava em R$ 0 quando as obrigações consomem o saldo.
+              O disponível para saque já desconta tudo o que tem destinação: parte dos autônomos,
+              taxas, salários dos fixos e custos reservados. Valor reservado não saca; quando as
+              destinações consomem o saldo, o disponível trava em R$ 0.
+            </p>
+          </CardContent>
+        </Card>
+
+        {/* Saque via PIX: só o disponível, já descontadas as reservas */}
+        <Card className="border-primary/20">
+          <CardHeader><CardTitle>Saque via PIX</CardTitle></CardHeader>
+          <CardContent>
+            <ZailomPayRecipientPanel
+              scope={isCompany ? "company" : "autonomous"}
+              companyId={data.company.id}
+              employeeId={isCompany ? undefined : data.employee?.id}
+              canManage={isCompany ? data.canManage : true}
+              canWithdraw={isCompany ? data.isOwner : true}
+              maxWithdrawAmount={data.withdrawable}
+              showRegistration={false}
+            />
+            <p className="text-xs text-muted-foreground mt-3">
+              {isCompany
+                ? "Cadastro e verificação ficam em Configurações → Pagamento. O saque da carteira da empresa é ato do dono, só sobre o disponível não reservado."
+                : "Cadastro e verificação ficam no seu perfil, em Meu recebimento pelo Zailom Pay."}
             </p>
           </CardContent>
         </Card>
@@ -237,8 +260,8 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
           <CardContent>
             <p className="text-3xl font-bold text-gradient mb-1">{BRL(data.gross)}</p>
             <p className="text-xs text-muted-foreground mb-4">
-              Soma dos pagamentos confirmados recebidos por {isCompany ? "a empresa" : "você"} no período
-              (fonte: <code>booking_payments</code>).
+              Soma dos pagamentos de clientes confirmados no período, antes da divisão entre
+              empresa e autônomo.
             </p>
             {chartData.length === 0 ? (
               <EmptyChart message="Sem recebimentos confirmados no período" />
@@ -267,36 +290,36 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
           <CardHeader><CardTitle>Saldos a receber</CardTitle></CardHeader>
           <CardContent className="space-y-2 text-sm">
             <div className="flex justify-between"><span>Pagamentos pendentes (a confirmar)</span><span>{BRL(data.toReceive.pendingPayments)}</span></div>
-            <div className="flex justify-between"><span>Repasses pendentes a receber</span><span>{BRL(data.toReceive.pendingPayouts)}</span></div>
+            <div className="flex justify-between"><span>Créditos pendentes na carteira</span><span>{BRL(data.toReceive.pendingPayouts)}</span></div>
             <div className="flex justify-between border-t pt-2 font-bold"><span>Total a receber</span><span>{BRL(data.toReceive.total)}</span></div>
             <p className="text-xs text-muted-foreground">
               {isCompany
-                ? "A parte do autônomo não passa pela empresa: o Zailom Pay repassa direto para a chave PIX dele e ela aparece abaixo em repasses a realizar."
-                : "Repasses pendentes a receber são a sua parte dos atendimentos, que o Zailom Pay repassa para a sua chave PIX cadastrada."}
+                ? "A parte do autônomo não passa pela carteira da empresa: a divisão credita direto a carteira dele, e ele saca via PIX quando quiser."
+                : "Créditos pendentes são a sua parte de atendimentos ainda em confirmação; ao confirmar, o valor entra no disponível da sua carteira."}
             </p>
           </CardContent>
         </Card>
 
         {/* Repasses a realizar */}
         <Card>
-          <CardHeader><CardTitle className="flex items-center gap-2"><Handshake className="w-5 h-5" /> {isCompany ? "Repasses a realizar pelo Zailom Pay" : "Repasses a receber via Zailom Pay"}</CardTitle></CardHeader>
+          <CardHeader><CardTitle className="flex items-center gap-2"><Handshake className="w-5 h-5" /> {isCompany ? "Parte dos autônomos (crédito na carteira deles)" : "Créditos na minha carteira"}</CardTitle></CardHeader>
           <CardContent className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div><Label>Data inicial</Label><Input type="date" value={dueFrom} onChange={(e) => setDueFrom(e.target.value)} /></div>
               <div><Label>Data final</Label><Input type="date" value={dueTo} onChange={(e) => setDueTo(e.target.value)} /></div>
             </div>
             <p className="text-xs text-muted-foreground">
-              O filtro começa no dia atual. A data usada é a de vencimento do repasse (<code>scheduled_for</code>)
-              ou, quando não há agendamento, a data de criação. O repasse é executado pelo Zailom Pay
-              para a chave PIX cadastrada — ninguém precisa repassar na mão.
+              O filtro começa no dia atual e usa a data prevista do crédito. A divisão do Zailom
+              Pay credita a carteira de cada autônomo; o saque via PIX é pedido por ele, quando
+              quiser, sobre o disponível dele.
             </p>
             {isCompany && sendFiltered.length === 0 && (
-              <p className="text-sm text-muted-foreground py-4 text-center">Nenhum repasse a realizar neste filtro.</p>
+              <p className="text-sm text-muted-foreground py-4 text-center">Nenhum crédito a autônomo neste filtro.</p>
             )}
             {isCompany && sendFiltered.length > 0 && (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
-                  <thead><tr className="border-b text-left"><th className="py-3 pr-4">Participante a receber</th><th className="py-3 pr-4">Repasses</th><th className="py-3 pr-4">Próximo vencimento</th><th className="py-3 text-right">Total a repassar</th></tr></thead>
+                  <thead><tr className="border-b text-left"><th className="py-3 pr-4">Autônomo</th><th className="py-3 pr-4">Créditos</th><th className="py-3 pr-4">Próxima data</th><th className="py-3 text-right">Total na carteira dele</th></tr></thead>
                   <tbody>
                     {sendFiltered.map((p) => (
                       <tr key={p.employee_id} className="border-b last:border-0">
@@ -311,13 +334,13 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
               </div>
             )}
             {!isCompany && receiveFiltered.length === 0 && (
-              <p className="text-sm text-muted-foreground py-4 text-center">Nenhum repasse a receber neste filtro.</p>
+              <p className="text-sm text-muted-foreground py-4 text-center">Nenhum crédito pendente neste filtro.</p>
             )}
             {receiveFiltered.length > 0 && (
               <div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
-                    <thead><tr className="border-b text-left"><th className="py-3 pr-4">Origem</th><th className="py-3 pr-4">Repasses</th><th className="py-3 pr-4 text-right">Total a receber</th></tr></thead>
+                    <thead><tr className="border-b text-left"><th className="py-3 pr-4">Origem</th><th className="py-3 pr-4">Créditos</th><th className="py-3 pr-4 text-right">Total a creditar</th></tr></thead>
                     <tbody>
                       {receiveFiltered.map((p) => (
                         <tr key={p.employee_id} className="border-b last:border-0">
@@ -395,9 +418,7 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
               </div>
             )}
             <p className="text-xs text-muted-foreground mt-4">
-              {data.ledgerAvailable
-                ? "Extrato do ledger (migration 2268): cada linha é um lançamento com origem em booking_payments ou autonomous_payouts."
-                : "Extrato derivado (ledger inativo): os lançamentos passam a ser registrados quando a migration 2268 for aplicada."}
+              Cada linha é um movimento desta carteira: crédito da divisão, reserva, taxa ou saída.
             </p>
           </CardContent>
         </Card>

@@ -326,7 +326,7 @@ export function HrChainSelector({
 
       {!isFixed && (
         <p className="text-xs text-muted-foreground">
-          Autônomos recebem por repasse de serviços, não por salário — por isso o salário e a hora
+          Autônomos recebem a parte deles na própria carteira, não por salário — por isso o salário e a hora
           extra não aparecem aqui. A cadeia (setor, categoria, cargo e função) continua valendo para
           organizar o colaborador.
         </p>

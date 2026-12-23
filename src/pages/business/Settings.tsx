@@ -386,7 +386,7 @@ export default function BusinessSettings() {
 
         {canViewAutonomousShare && (
           <Card className="flex w-full flex-col">
-            <CardHeader><CardTitle>Percentual do autônomo</CardTitle><CardDescription>Quando um cliente paga um agendamento, o Zailom Pay recebe e divide o valor entre a empresa e o profissional autônomo por este percentual, repassando cada parte para a chave PIX cadastrada.</CardDescription></CardHeader>
+            <CardHeader><CardTitle>Percentual do autônomo</CardTitle><CardDescription>Quando um cliente paga um agendamento, o Zailom Pay recebe, divide por este percentual e credita a parte da empresa na carteira da empresa e a do autônomo na carteira dele. PIX é só a saída: cada um saca o disponível quando quiser.</CardDescription></CardHeader>
             <CardContent><PaymentSettings companyId={company.id} companyName={company.name} canManage={canManageSettings} showOnlinePayment={false} showAutonomousShare showPaymentMethods={false} /></CardContent>
           </Card>
         )}

@@ -492,8 +492,9 @@ export default function BusinessProfile() {
             </Card>
           )}
 
-          {/* Conta de recebimento — visível para autônomos (qualquer role != owner) ou owner com profissional ativo */}
-          {(employee.role !== 'owner' || profileData.is_active) && (
+          {/* Recebimento/carteira só do autônomo: funcionário fixo não tem
+              carteira nem saldo — recebe salário da carteira da empresa. */}
+          {employee.employee_type === 'autonomo' && (
             <AutonomousPayoutSettings employeeId={employee.id} companyId={employee.company.id} />
           )}
 
@@ -506,7 +507,7 @@ export default function BusinessProfile() {
                   Minha carteira
                 </CardTitle>
                 <CardDescription>
-                  Faturamento bruto, extrato, repasses a receber e valor líquido dos seus serviços.
+                  Sua parte dos atendimentos creditada na carteira, extrato e saque do disponível via PIX.
                 </CardDescription>
               </CardHeader>
               <CardContent>

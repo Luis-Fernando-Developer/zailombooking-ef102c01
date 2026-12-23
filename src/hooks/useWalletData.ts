@@ -96,6 +96,8 @@ export interface WalletData {
   employee: any | null;
   currentUser: any | null;
   canManage: boolean;
+  /** Dono da empresa: só ele saca da carteira da empresa. */
+  isOwner: boolean;
   settings: any;
   sharePct: number;
   balances: WalletBalances;
@@ -149,6 +151,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
   const [allowed, setAllowed] = useState(false);
   const [allowedReason, setAllowedReason] = useState<string | null>(null);
   const [canManage, setCanManage] = useState(false);
+  const [isOwner, setIsOwner] = useState(false);
   const [ledgerAvailable, setLedgerAvailable] = useState(false);
   const [balances, setBalances] = useState<WalletBalances>({ pending: 0, available: 0, reserved: 0, blocked: 0, in_transit: 0 });
   const [statement, setStatement] = useState<LedgerRow[]>([]);
@@ -192,9 +195,11 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
           .maybeSingle();
         if (!cancelled && emp) setEmployee(emp);
 
-        const isOwner =
+        const ownerByEmail =
           String(c.owner_email || "").trim().toLowerCase() ===
           String(auth.user.email || "").trim().toLowerCase();
+        const isOwner = ownerByEmail || emp?.role === "owner";
+        if (!cancelled) setIsOwner(isOwner);
 
         if (mode === "autonomous") {
           if (!emp || emp.employee_type !== "autonomo") {
@@ -435,13 +440,13 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
             const sends = mode === "company";
             const receives = mode === "autonomous" && p.employee_id === myEmpId;
             if (p.status === "paid" && sends) {
-              derived.push({ id: `out-${p.id}`, date: d, description: `Repasse ao autônomo (Zailom Pay) — ${p.employee_name}`, category: "available", direction: "out", amount: p.amount, source_type: "autonomous_payout" });
+              derived.push({ id: `out-${p.id}`, date: d, description: `Parte do autônomo creditada na carteira dele — ${p.employee_name}`, category: "available", direction: "out", amount: p.amount, source_type: "autonomous_payout" });
             }
             if (p.status === "paid" && receives) {
-              derived.push({ id: `in-${p.id}`, date: d, description: `Repasse recebido via Zailom Pay — ${p.employee_name}`, category: "available", direction: "in", amount: p.amount, source_type: "autonomous_payout" });
+              derived.push({ id: `in-${p.id}`, date: d, description: `Crédito na sua carteira (divisão do Zailom Pay) — ${p.employee_name}`, category: "available", direction: "in", amount: p.amount, source_type: "autonomous_payout" });
             }
             if (p.status === "processing" && sends) {
-              derived.push({ id: `tr-${p.id}`, date: d, description: `Repasse em transferência — ${p.employee_name}`, category: "in_transit", direction: "in", amount: p.amount, source_type: "autonomous_payout" });
+              derived.push({ id: `tr-${p.id}`, date: d, description: `Parte do autônomo em processamento — ${p.employee_name}`, category: "in_transit", direction: "in", amount: p.amount, source_type: "autonomous_payout" });
             }
           }
           derived.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
@@ -566,6 +571,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
     employee,
     currentUser,
     canManage,
+    isOwner,
     settings,
     sharePct,
     balances: {

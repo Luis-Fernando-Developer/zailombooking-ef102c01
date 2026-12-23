@@ -402,10 +402,10 @@ export default function BusinessDashboard() {
 
         {/* ══ GROUP 4 — Repasses de Autônomos ══ */}
         <section>
-          <SectionTitle icon={Handshake}>Repasses de Autônomos</SectionTitle>
+          <SectionTitle icon={Handshake}>Parte dos Autônomos</SectionTitle>
           {loading ? <SkeletonCards n={3} /> : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <StatCard title="A repassar para Autônomos" value={BRL(d.toRepayAutonomous)} description="parte dos autônomos no período, repassada pelo Zailom Pay" icon={DollarSign} iconColor="text-orange-400" />
+              <StatCard title="Parte dos Autônomos" value={BRL(d.toRepayAutonomous)} description="creditada na carteira de cada autônomo pela divisão do Zailom Pay" icon={DollarSign} iconColor="text-orange-400" />
               <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20">
                 <CardHeader className="pb-2">
                   <CardTitle className="text-sm font-medium">Saldo Líquido Estimado</CardTitle>
@@ -414,7 +414,7 @@ export default function BusinessDashboard() {
                   <div className="text-2xl font-bold text-gradient">{BRL(netBalance)}</div>
                   <div className="text-xs text-muted-foreground space-y-0.5 pt-1">
                     <div>Receita: {BRL(d.revenue)}</div>
-                    <div>Repasses: − {BRL(d.toRepayAutonomous)}</div>
+                    <div>Parte dos autônomos: − {BRL(d.toRepayAutonomous)}</div>
                     <div className="font-medium text-foreground">Saldo: {BRL(netBalance)}</div>
                   </div>
                   {/* TODO: comparação com período anterior */}

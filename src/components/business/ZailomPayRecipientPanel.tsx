@@ -26,6 +26,12 @@ interface Props {
   companyId: string;
   employeeId?: string;
   canManage?: boolean;
+  /** Saque da carteira da empresa é ato do dono; autônomo saca o próprio. */
+  canWithdraw?: boolean;
+  /** Teto do saque já descontadas as reservas (carteira). */
+  maxWithdrawAmount?: number | null;
+  /** Na carteira, só status/saldo/saque; cadastro fica nas configurações. */
+  showRegistration?: boolean;
   prefillName?: string | null;
   prefillEmail?: string | null;
   prefillPhone?: string | null;
@@ -95,6 +101,9 @@ export function ZailomPayRecipientPanel({
   companyId,
   employeeId,
   canManage = true,
+  canWithdraw,
+  maxWithdrawAmount = null,
+  showRegistration = true,
   prefillName,
   prefillEmail,
   prefillPhone,
@@ -125,6 +134,7 @@ export function ZailomPayRecipientPanel({
   const pixColumn = scope === "company" ? "zailom_pay_pix_key" : "pix_key";
   const pixTypeColumn = scope === "company" ? "zailom_pay_pix_key_type" : "pix_key_type";
   const approved = kycStatus === "approved";
+  const withdrawAllowed = canWithdraw ?? canManage;
   const meta = KYC_META[kycStatus] ?? KYC_META.pending;
   const documentDigits = form.document.replace(/\D/g, "");
   const recipientType = documentDigits.length === 14 ? "company" : "individual";
@@ -239,6 +249,11 @@ export function ZailomPayRecipientPanel({
       if (!Number.isFinite(amount) || amount <= 0) {
         throw new Error("Informe um valor de saque maior que zero.");
       }
+      if (maxWithdrawAmount != null && amount > maxWithdrawAmount) {
+        throw new Error(
+          `Saque acima do disponível: ${brl(maxWithdrawAmount)} já descontadas as reservas (salários, custos e valores com destinação). Valor reservado não saca.`,
+        );
+      }
       if (!withdrawKeyRef.current) {
         withdrawKeyRef.current = crypto.randomUUID();
       }
@@ -286,6 +301,15 @@ export function ZailomPayRecipientPanel({
         quando exigidos, são concluídos na página de verificação.
       </p>
 
+      {scope === "company" && showRegistration && (
+        <p className="text-xs text-muted-foreground">
+          Empresa ainda sem CNPJ pode começar no CPF da pessoa dona: cadastre o nome civil, o CPF
+          e a chave PIX dela. Quando tiver CNPJ, atualize o cadastro. A carteira é da empresa;
+          o saque é ato do dono sobre o disponível não reservado.
+        </p>
+      )}
+
+      {showRegistration && (
       <div className="grid gap-3 sm:grid-cols-2">
         <div>
           <Label>{recipientType === "company" ? "Razão social" : "Nome civil completo do titular"}</Label>
@@ -333,8 +357,9 @@ export function ZailomPayRecipientPanel({
           </Select>
         </div>
       </div>
+      )}
 
-      {canManage && (
+      {canManage && showRegistration && (
         <div className="flex flex-wrap gap-2">
           <Button onClick={register} disabled={!!busy}>
             {busy === "register" && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
@@ -355,9 +380,24 @@ export function ZailomPayRecipientPanel({
         </div>
       )}
 
+      {!showRegistration && participantId && (
+        <div className="flex flex-wrap gap-2">
+          {!approved && canManage && (
+            <Button variant="outline" onClick={openKycLink} disabled={!!busy}>
+              {busy === "kyc_link" ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <ExternalLink className="w-4 h-4 mr-2" />}
+              Abrir verificação de identidade
+            </Button>
+          )}
+          <Button variant="outline" onClick={refreshStatus} disabled={!!busy}>
+            {busy === "status" ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <RefreshCw className="w-4 h-4 mr-2" />}
+            Atualizar status
+          </Button>
+        </div>
+      )}
+
       <div className="rounded-lg border bg-muted/40 p-4 space-y-3">
         <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
-          <Wallet className="w-4 h-4" /> Saldo e saque PIX
+          <Wallet className="w-4 h-4" /> Saldo na carteira e saque via PIX
           {balance && <Badge variant="secondary" className="text-[10px]">Disponível: {brl(balance.available)}</Badge>}
           {balance && balance.pending > 0 && (
             <Badge variant="outline" className="text-[10px]">A liberar: {brl(balance.pending)}</Badge>
@@ -386,16 +426,20 @@ export function ZailomPayRecipientPanel({
                 {busy === "balance" ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <RefreshCw className="w-4 h-4 mr-2" />}
                 Consultar saldo
               </Button>
-              {canManage && (
-                <Button onClick={withdraw} disabled={!!busy}>
+              {withdrawAllowed && (
+                <Button onClick={withdraw} disabled={!!busy || (maxWithdrawAmount != null && maxWithdrawAmount <= 0)}>
                   {busy === "withdraw" && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
                   {busy === "withdraw" ? "Pedindo saque..." : "Pedir saque PIX"}
                 </Button>
               )}
             </div>
             <p className="text-xs text-muted-foreground">
-              O saque vai para a chave PIX cadastrada acima, que precisa ser do mesmo titular do
-              CPF/CNPJ aprovado.
+              PIX é só a saída: o cliente paga pelo Zailom Pay, a divisão credita esta carteira e
+              o saque vai para a chave PIX cadastrada, do mesmo titular do CPF/CNPJ aprovado.
+              {maxWithdrawAmount != null &&
+                ` Disponível para saque agora: ${brl(Math.max(0, maxWithdrawAmount))}, já descontadas as reservas.`}
+              {scope === "company" && !withdrawAllowed &&
+                " O saque da carteira da empresa é feito pelo dono."}
             </p>
             {withdrawals.length > 0 && (
               <ul className="space-y-2">
@@ -413,7 +457,7 @@ export function ZailomPayRecipientPanel({
                       <Badge variant="outline" className="text-[10px]">
                         {WITHDRAWAL_STATUS[String(w.status).toLowerCase()] ?? w.status}
                       </Badge>
-                      {canManage && ["pending", "processing"].includes(String(w.status).toLowerCase()) && (
+                      {withdrawAllowed && ["pending", "processing"].includes(String(w.status).toLowerCase()) && (
                         <Button size="sm" variant="ghost" onClick={() => cancelWithdrawal(w.id)}
                           disabled={!!busy}>
                           {busy === `cancel-${w.id}` && <Loader2 className="w-3 h-3 mr-1 animate-spin" />}

@@ -237,3 +237,29 @@ Na cobrança (`POST /v1/charges`), `recipients` passa a levar também
 `company_recipient_id` e `autonomous_recipient_id`, além das chaves PIX
 (destino de saque). Testes puros da trava/validações:
 `bun run scripts/test-zailom-pay-kyc.ts`.
+
+### Regra das carteiras (correção de Luis, 2026-12-23)
+
+- **PIX é só saída** (saque/transferência), nunca recebimento direto. O
+  cliente paga pelo Zailom Pay; a divisão credita a **carteira da empresa**
+  e a **carteira de cada autônomo**; cada um saca o disponível via PIX
+  quando quiser, para chave do mesmo titular.
+- **Funcionário fixo não tem carteira nem saldo** e não vê carteira: o
+  salário sai da carteira da empresa via PIX nas datas de pagamento
+  configuradas (`company_payroll_settings.pay_day`/adiantamento). Até lá o
+  valor fica **reservado** (`wallet_reserves` kind `salary`, sincronizado
+  por `hr_sync_salary_reserves`) e não entra no disponível para saque.
+  A execução do pagamento de salário pelo Pay ainda não existe: hoje a
+  folha registra o pagamento e o dinheiro sai fora do sistema. Ponto de
+  execução futuro, sem inventar endpoint: quando o Pay expuser
+  transferência PIX a partir do saldo do recebedor empresa, a folha chama
+  essa operação por funcionário fixo na data configurada, com
+  idempotência por folha/funcionário, e baixa a reserva correspondente.
+- **Dono**: a carteira é da empresa. Dono que também é fixo recebe salário
+  como fixo (reserva igual à dos demais). O saque da carteira da empresa é
+  ato do dono, só sobre o disponível não reservado — a Edge Function
+  `zailom-pay-recipient` recusa saque/cancelamento de quem não é dono e
+  limita o valor ao saldo no Pay menos as reservas ativas.
+- **Empresa sem CNPJ no início**: cadastro/KYC da empresa pode ser no CPF
+  da pessoa dona (nome civil + CPF + chave PIX dela); CNPJ entra depois
+  atualizando o cadastro. Nenhuma tela presume CNPJ.

@@ -187,6 +187,24 @@ Deno.serve(async (req) => {
       );
     }
 
+    // Saque da carteira da empresa é ato do dono (mesmo que ele também
+    // seja funcionário fixo e receba salário como fixo). Cadastro/status/
+    // saldo seguem settings.view_payments; sacar/cancelar, só o dono.
+    async function assertCompanyOwner() {
+      if (scope !== "company") return;
+      const [{ data: company }, { data: employee }] = await Promise.all([
+        admin.from("companies").select("owner_email").eq("id", companyId).maybeSingle(),
+        admin.from("employees").select("role").eq("company_id", companyId).eq("user_id", userId).maybeSingle(),
+      ]);
+      const isOwner =
+        String(company?.owner_email || "").trim().toLowerCase() ===
+          String(authData.user.email || "").trim().toLowerCase() ||
+        employee?.role === "owner";
+      if (!isOwner) {
+        throw new UserError("O saque da carteira da empresa é feito pelo dono da empresa.", 403);
+      }
+    }
+
     const settings = await loadSettings();
     const participantId = str(settings?.zailom_pay_participant_id);
 
@@ -268,6 +286,7 @@ Deno.serve(async (req) => {
       }
 
       case "withdraw": {
+        await assertCompanyOwner();
         if (!participantId) {
           throw new UserError("Cadastre o recebedor e conclua a verificação de identidade antes de sacar.");
         }
@@ -288,7 +307,35 @@ Deno.serve(async (req) => {
         // Confere o saldo antes para recusar com motivo claro; o Pay
         // repete a conferência e a idempotência no pedido.
         const balance = await getZailomPayBalance(payConfig, participantId);
-        const validated = validateWithdrawalAmount(body.amount, balance.available);
+        // Carteira da empresa: salário de fixo, custos e demais reservas
+        // ativas (wallet_reserves) não sacam. O teto é o saldo no Pay
+        // menos as reservas; sem conseguir conferir, não saca no escuro.
+        let withdrawableCap = balance.available;
+        if (scope === "company") {
+          const { data: reserves, error: reservesError } = await admin
+            .from("wallet_reserves")
+            .select("amount")
+            .eq("company_id", companyId)
+            .eq("active", true);
+          if (reservesError) {
+            throw new UserError(
+              "Não foi possível conferir as reservas da carteira (salários e custos) antes do saque. Tente novamente em instantes.",
+              503,
+            );
+          }
+          const reservedTotal = (reserves ?? []).reduce(
+            (sum: number, r: any) => sum + (Number(r.amount) || 0),
+            0,
+          );
+          withdrawableCap = Math.max(0, Math.round((balance.available - reservedTotal) * 100) / 100);
+        }
+        const validated = validateWithdrawalAmount(body.amount, withdrawableCap);
+        if (!validated.ok && scope === "company" && withdrawableCap < balance.available) {
+          throw new UserError(
+            "Saque acima do disponível: parte do saldo está reservada para salários, custos e valores com destinação, e valor reservado não saca.",
+            422,
+          );
+        }
         if (!validated.ok) throw new UserError(validated.error, 422);
         const withdrawal = await createZailomPayWithdrawal(payConfig, {
           participantId,
@@ -320,6 +367,7 @@ Deno.serve(async (req) => {
       }
 
       case "cancel_withdrawal": {
+        await assertCompanyOwner();
         if (!participantId) throw new UserError("Recebedor ainda não cadastrado no Zailom Pay.");
         const withdrawalId = str(body.withdrawal_id);
         if (!withdrawalId) throw new UserError("Saque não identificado.");
