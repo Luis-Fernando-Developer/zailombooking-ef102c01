@@ -1,8 +1,9 @@
 import { ReactNode, useState } from "react";
-import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
+import { SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { BusinessSidebar } from "@/components/business/BusinessSidebar";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Button } from "../ui/button";
-import { Copy, Check } from "lucide-react";
+import { Copy, Check, Menu } from "lucide-react";
 import { User as SupabaseUser } from '@supabase/supabase-js';
 import { PlanOverageBanner } from "@/components/business/PlanOverageBanner";
 import { SubscriptionSuspendedBanner } from "@/components/business/SubscriptionSuspendedBanner";
@@ -23,6 +24,86 @@ interface BusinessLayoutProps {
   userRole: string;
   currentUser?: SupabaseUser | null;
   hideHeader?: boolean;
+  // Só no embed do Flow (hideHeader): a página dona do iframe passa o
+  // handler que pede ao Flow para expandir o menu dele via postMessage.
+  onExpandFlowMenu?: () => void;
+}
+
+/**
+ * Botão único "Menus" do embed do Flow.
+ *
+ * No embed não aparecem dois trilhos colapsados sobrepostos (Booking +
+ * Flow): a sidebar do Booking nasce escondida e fica só este botão fixo
+ * no canto inferior esquerdo, acima da safe-area e acima do iframe (e da
+ * Sheet mobile, z-50). Ele nunca some ao abrir/fechar qualquer sidebar:
+ * ao fechar, volta a ser só ele. O clique abre um popover acima do botão
+ * com exatamente duas opções — expandir os menus do Booking (sidebar
+ * expandida; no celular, Sheet expandido) ou os do Flow (postMessage
+ * enviado pela página dona do iframe). Toque fora ou Esc fecha o popover
+ * (comportamento do Popover do Radix).
+ */
+function EmbedMenusButton({ onExpandFlowMenu }: { onExpandFlowMenu?: () => void }) {
+  const { isMobile, setOpen, setOpenMobile } = useSidebar();
+  const [popoverOpen, setPopoverOpen] = useState(false);
+
+  const expandBookingMenu = () => {
+    setPopoverOpen(false);
+    if (isMobile) {
+      setOpenMobile(true);
+    } else {
+      setOpen(true);
+    }
+  };
+
+  const expandFlowMenu = () => {
+    setPopoverOpen(false);
+    onExpandFlowMenu?.();
+  };
+
+  return (
+    <div
+      className="fixed left-4 z-[70] pointer-events-auto"
+      style={{ bottom: "calc(env(safe-area-inset-bottom, 0px) + 1rem)" }}
+    >
+      <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            aria-label="Abrir opções de menus"
+            aria-expanded={popoverOpen}
+            className="flex min-h-11 touch-manipulation items-center gap-2 rounded-full border border-primary/30 bg-card/95 px-4 py-2.5 text-sm font-semibold text-foreground shadow-lg backdrop-blur-md transition hover:bg-primary/10 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+          >
+            <Menu className="h-5 w-5 shrink-0" aria-hidden="true" />
+            Menus
+          </button>
+        </PopoverTrigger>
+        <PopoverContent
+          side="top"
+          align="start"
+          sideOffset={8}
+          aria-label="Opções de menus"
+          className="z-[80] w-64 max-w-[calc(100vw-2rem)] p-1.5 pointer-events-auto"
+        >
+          <button
+            type="button"
+            aria-label="Expandir menus Booking"
+            onClick={expandBookingMenu}
+            className="flex min-h-11 w-full touch-manipulation items-center rounded-md px-3 py-2.5 text-left text-sm font-medium text-foreground transition hover:bg-primary/10 active:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+          >
+            Expandir menus Booking
+          </button>
+          <button
+            type="button"
+            aria-label="Expandir menus Flow"
+            onClick={expandFlowMenu}
+            className="flex min-h-11 w-full touch-manipulation items-center rounded-md px-3 py-2.5 text-left text-sm font-medium text-foreground transition hover:bg-primary/10 active:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+          >
+            Expandir menus Flow
+          </button>
+        </PopoverContent>
+      </Popover>
+    </div>
+  );
 }
 
 export function BusinessLayout({ 
@@ -32,7 +113,8 @@ export function BusinessLayout({
   companyId, 
   userRole, 
   currentUser,
-  hideHeader = false 
+  hideHeader = false,
+  onExpandFlowMenu
 }: BusinessLayoutProps) {
   const { toast } = useToast();
 
@@ -76,11 +158,12 @@ export function BusinessLayout({
     }
   };
 
-  // Sem header (embed do Flow), o botão mobile fica FIXO no canto inferior
-  // da viewport: no topo ele cobria o botão de menu do Flow dentro do
-  // iframe, e absoluto dentro do container h-screen ele podia cair fora da
-  // área visível do celular ao fechar a sidebar (hambúrguer sumia e não
-  // dava para reabrir). Fixo, ele nunca desaparece.
+  // Sem header (embed do Flow), a sidebar/trilho colapsado do Booking fica
+  // escondido e aparece UM botão fixo "Menus" (EmbedMenusButton): no topo
+  // ele cobria o botão de menu do Flow dentro do iframe, e absoluto dentro
+  // do container h-screen ele podia cair fora da área visível do celular
+  // ao fechar a sidebar (hambúrguer sumia e não dava para reabrir). Fixo
+  // no canto inferior, ele nunca desaparece. Fora do embed, nada muda.
   return (
     <SidebarProvider defaultOpen={!hideHeader} className="min-h-screen flex w-full">
       <PlatformNotificationModal companyId={companyId} />
@@ -90,6 +173,7 @@ export function BusinessLayout({
         companyId={companyId}
         userRole={userRole}
         currentUser={currentUser}
+        hideCollapsedRail={hideHeader}
       />
 
       <div className="flex min-w-0 min-h-0 flex-col flex-1 h-screen transition-[margin,width] duration-700 ease-[cubic-bezier(0.4,0,0.2,1)] relative overflow-hidden">
@@ -119,9 +203,7 @@ export function BusinessLayout({
             </div>
           </header>
         ) : (
-          <div className="fixed left-4 z-50 md:hidden" style={{ bottom: "calc(env(safe-area-inset-bottom, 0px) + 1rem)" }}>
-            <SidebarTrigger aria-label="Abrir menu" className="text-foreground hover:bg-primary/10 bg-card/90 backdrop-blur-md border border-primary/20 rounded-md p-2 shadow-lg" />
-          </div>
+          <EmbedMenusButton onExpandFlowMenu={onExpandFlowMenu} />
         )}
 
         <main className={`flex-1 ${hideHeader ? 'overflow-hidden h-screen' : 'overflow-y-auto'} bg-gradient-hero scrollbar-thin scrollbar-thumb-primary/20 scrollbar-track-transparent`}>

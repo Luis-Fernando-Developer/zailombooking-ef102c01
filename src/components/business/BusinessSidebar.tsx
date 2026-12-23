@@ -118,9 +118,13 @@ interface BusinessSidebarProps {
   companyId?: string;
   userRole: string;
   currentUser?: SupabaseUser | null;
+  // Embed do Flow: esconde o trilho colapsado (só ícones). A sidebar só
+  // aparece expandida, aberta pelo botão único "Menus" do BusinessLayout;
+  // ao fechar, volta a ficar escondida em vez de virar trilho sobre o Flow.
+  hideCollapsedRail?: boolean;
 }
 
-export function BusinessSidebar({ companySlug, companyName, companyId, userRole, currentUser }: BusinessSidebarProps) {
+export function BusinessSidebar({ companySlug, companyName, companyId, userRole, currentUser, hideCollapsedRail = false }: BusinessSidebarProps) {
   const { state, isMobile, setOpenMobile } = useSidebar();
   // "collapsed" é estado do desktop. No celular a sidebar abre em Sheet e
   // precisa vir expandida: antes, na tela do Flow (embed, sidebar nasce
@@ -308,6 +312,14 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
         })
         .filter((item): item is MenuItem => item !== null);
 
+  // Embed do Flow com a sidebar fechada/colapsada: nada de trilho de
+  // ícones sobreposto ao menu do Flow — fica só o botão "Menus". No
+  // celular `collapsed` é false e quem manda é a Sheet (fechada = fora
+  // da tela); expandida, a sidebar aparece normalmente nos dois casos.
+  if (hideCollapsedRail && collapsed) {
+    return null;
+  }
+
   return (
     <Sidebar collapsible="icon" collapsedWidth="4.5rem" className="border-r border-primary/20 h-screen sticky top-0 transition-all duration-700 ease-[cubic-bezier(0.4,0,0.2,1)]">
       <SidebarContent className="bg-card/30 backdrop-blur-sm border-r border-primary/20 min-h-0 overflow-hidden flex  transition-all duration-700 ease-[cubic-bezier(0.4,0,0.2,1)]">
@@ -382,7 +394,10 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
           </SidebarGroup>
         </div>
 
-        <div className="shrink-0 border-t border-primary/20 pt-2 pb-2">
+        {/* No embed, o botão fixo "Menus" fica no canto inferior esquerdo
+            por cima da sidebar expandida; o respiro extra embaixo evita
+            que ele cubra Meu Perfil/Sair. */}
+        <div className={`shrink-0 border-t border-primary/20 pt-2 ${hideCollapsedRail ? "pb-20" : "pb-2"}`}>
           <SidebarGroup>
             <SidebarGroupContent>
               <SidebarMenu>

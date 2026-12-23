@@ -16,6 +16,10 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
  *   e reflete na URL do Flow-Appoint (sem reload).
  * - Quando o usuário navega no Flow-Appoint (back/forward), envia
  *   { type: "zailomflow:set-path", path } pro iframe.
+ * - O botão único "Menus" (BusinessLayout, embed) oferece "Expandir menus
+ *   Booking" e "Expandir menus Flow"; a segunda opção chama
+ *   expandFlowMenu(), que envia { type: "zailom:expand-flow-menu" } pro
+ *   iframe com targetOrigin derivado da origem do src (nunca "*").
  */
 export default function ChatbotZailomFlow() {
   const { slug, "*": splat } = useParams();
@@ -174,6 +178,26 @@ export default function ChatbotZailomFlow() {
     );
   }, [subpath, iframeSrc, slug, builderBaseUrl]);
 
+  // "Expandir menus Flow" do botão único "Menus": pede ao Flow (iframe)
+  // para expandir o menu dele. targetOrigin sai da origem do src atual
+  // do iframe — nunca "*", para não vazar a mensagem para outra origem
+  // se o iframe navegar para fora do builder.
+  const expandFlowMenu = () => {
+    const iframe = iframeRef.current;
+    if (!iframe?.contentWindow || !iframeSrc) return;
+    let targetOrigin: string;
+    try {
+      targetOrigin = new URL(iframeSrc).origin;
+    } catch {
+      return;
+    }
+    if (!targetOrigin || targetOrigin === "null") return;
+    iframe.contentWindow.postMessage(
+      { type: "zailom:expand-flow-menu" },
+      targetOrigin,
+    );
+  };
+
   if (loading) {
     return (
       <BusinessLayout 
@@ -183,6 +207,7 @@ export default function ChatbotZailomFlow() {
         userRole="owner" 
         currentUser={user} 
         hideHeader
+        onExpandFlowMenu={expandFlowMenu}
       >
         <div className="flex items-center justify-center h-full"><Loader2 className="animate-spin h-8 w-8" /></div>
       </BusinessLayout>
@@ -223,6 +248,7 @@ export default function ChatbotZailomFlow() {
       userRole="owner" 
       currentUser={user}
       hideHeader
+      onExpandFlowMenu={expandFlowMenu}
     >
       <iframe
         ref={iframeRef}
