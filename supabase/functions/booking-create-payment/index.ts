@@ -7,6 +7,7 @@ import {
   getZailomPayCharge,
   localExternalReference,
   mapZailomPayStatus,
+  recipientGateError,
   zailomPayChargeMismatch,
   zailomPayConfigFromEnv,
   ZailomPayError,
@@ -484,7 +485,8 @@ serve(async (req) => {
       if (!payConfig) throw new ZailomPayError('O recebimento pelo Zailom Pay ainda não está configurado no servidor. Nenhum pagamento foi confirmado.', 503, 'zailom_pay_not_configured')
       const companyAccountId = String(settings.zailom_pay_account_id || '').trim() || null
       const companyPixKey = String(settings.zailom_pay_pix_key || '').trim() || null
-      if (!companyAccountId && !companyPixKey) throw new UserError('Esta empresa recebe pelo Zailom Pay, mas ainda não cadastrou a chave PIX de recebimento nas configurações. É só inserir a chave PIX, sem conta em gateway.')
+      const companyParticipantId = String(settings.zailom_pay_participant_id || '').trim() || null
+      const companyRecipientId = String(settings.zailom_pay_recipient_id || '').trim() || null
 
       // Parte do autônomo só existe para profissional autônomo; funcionário
       // fixo não tem repasse, a divisão é empresa x taxa da Zailom. Erro na
@@ -493,6 +495,9 @@ serve(async (req) => {
       let autonomousSharePct: number | null = null
       let autonomousAccountId: string | null = null
       let autonomousPixKey: string | null = null
+      let autonomousParticipantId: string | null = null
+      let autonomousRecipientId: string | null = null
+      let autonomousKycStatus: string | null = null
       if (targetEmployeeId) {
         const { data: empRow, error: empError } = await supabaseClient
           .from('employees')
@@ -506,16 +511,16 @@ serve(async (req) => {
           autonomousSharePct = Number(settings.autonomous_share_pct ?? 95)
           const { data: eps, error: epsError } = await supabaseClient
             .from('employee_payment_settings')
-            .select('zailom_pay_account_id, pix_key')
+            .select('zailom_pay_account_id, pix_key, zailom_pay_participant_id, zailom_pay_recipient_id, zailom_pay_kyc_status')
             .eq('employee_id', targetEmployeeId)
             .eq('company_id', companyId)
             .maybeSingle()
           if (epsError) { console.error('[BOOKING_PAYMENT] Employee payment settings error:', epsError.message); throw new Error('employee_payment_settings_failed') }
           autonomousAccountId = String(eps?.zailom_pay_account_id || '').trim() || null
           autonomousPixKey = String(eps?.pix_key || '').trim() || null
-          if (autonomousSharePct > 0 && !autonomousAccountId && !autonomousPixKey) {
-            throw new UserError('O profissional autônomo ainda não cadastrou a chave PIX de recebimento dele, então a parte dele não tem para onde ir. Peça para ele cadastrar a chave PIX antes de cobrar pelo Zailom Pay.')
-          }
+          autonomousParticipantId = String(eps?.zailom_pay_participant_id || '').trim() || null
+          autonomousRecipientId = String(eps?.zailom_pay_recipient_id || '').trim() || null
+          autonomousKycStatus = String(eps?.zailom_pay_kyc_status || '').trim() || null
         }
       }
 
@@ -532,6 +537,28 @@ serve(async (req) => {
       })
       zailomPaySplit = { ...split }
 
+      // Trava KYC no servidor (modelo 2026-12-23): quem tem parte > 0 na
+      // divisão precisa ser recebedor cadastrado e aprovado no Pay. Sem
+      // aprovação o checkout bloqueia aqui, com aviso claro — nunca cobra
+      // para depois reter a parte de alguém. O Pay repete a trava (422).
+      const gateError = recipientGateError([
+        {
+          amount: split.company_amount,
+          participantId: companyParticipantId,
+          recipientId: companyRecipientId,
+          kycStatus: settings.zailom_pay_kyc_status ?? null,
+          label: 'a empresa',
+        },
+        {
+          amount: split.autonomous_amount,
+          participantId: autonomousParticipantId,
+          recipientId: autonomousRecipientId,
+          kycStatus: autonomousKycStatus,
+          label: 'o profissional autônomo',
+        },
+      ])
+      if (gateError) throw new UserError(gateError, 422)
+
       const charge = await createZailomPayCharge(payConfig, {
         externalReference: paymentReference,
         amount,
@@ -545,6 +572,10 @@ serve(async (req) => {
         },
         companyAccountId,
         autonomousAccountId,
+        companyParticipantId,
+        autonomousParticipantId,
+        companyRecipientId,
+        autonomousRecipientId,
         companyPixKey,
         autonomousPixKey,
         split,

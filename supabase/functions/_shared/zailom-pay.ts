@@ -126,7 +126,12 @@ export interface CreateChargeInput {
   payer: { name?: string; email?: string; phone?: string; cpf_cnpj?: string };
   companyAccountId: string | null;
   autonomousAccountId: string | null;
-  /** Chave PIX de recebimento: é só isso que empresa/autônomo cadastram. */
+  /** Recebedor KYC no Pay (modelo 2026-12-23): participantId e/ou rec_. */
+  companyParticipantId?: string | null;
+  autonomousParticipantId?: string | null;
+  companyRecipientId?: string | null;
+  autonomousRecipientId?: string | null;
+  /** Chave PIX de destino do saque (mesmo titular do recebedor). */
   companyPixKey: string | null;
   autonomousPixKey: string | null;
   split: ZailomPaySplit;
@@ -155,6 +160,7 @@ async function requestJson(
   url: string,
   init: RequestInit,
   timeoutMs: number,
+  opts: { surfacePayMessage?: boolean } = {},
 ): Promise<Record<string, any>> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -184,20 +190,44 @@ async function requestJson(
     parsedJson = false;
   }
   if (!response.ok || !parsedJson) {
-    const code = parsedJson ? String(payload?.error?.code || "zailom_pay_rejected") : "zailom_pay_bad_response";
+    const code = parsedJson
+      ? String(payload?.error?.code || payload?.code || "zailom_pay_rejected")
+      : "zailom_pay_bad_response";
     console.error(`[ZAILOM_PAY] HTTP ${response.status} code=${code} json=${parsedJson}`);
     // Só mensagens conhecidas (por código) chegam ao cliente; qualquer
     // outra coisa do Pay vira mensagem genérica, sem detalhe interno.
+    // Nas rotas de recebedor/saque (usuário logado, não cliente final) a
+    // mensagem em português do Pay pode ser mostrada: ela explica o que
+    // falta no cadastro/KYC/saldo.
     const known: Record<string, string> = {
       invalid_method: "Este método de pagamento não é aceito para esta cobrança. Escolha outro método.",
       invalid_amount: "O valor desta cobrança é inválido. Nenhum pagamento foi confirmado.",
       payer_invalid: "Os dados do pagador são inválidos. Confira e tente novamente.",
-      recipient_missing: "Falta a chave PIX de recebimento de quem vai receber. Nenhum pagamento foi confirmado.",
+      recipient_missing: "Falta o cadastro de recebedor de quem vai receber. Nenhum pagamento foi confirmado.",
+      recipient_not_approved: "Quem vai receber ainda não teve o cadastro aprovado (KYC) no Zailom Pay. Nenhum pagamento foi confirmado.",
+      kyc_not_approved: "O cadastro de recebedor ainda não foi aprovado (KYC) no Zailom Pay.",
+      recipient_kyc_pending: "A verificação de identidade (KYC) do recebedor ainda está pendente no Zailom Pay.",
+      insufficient_balance: "Saldo insuficiente para este saque.",
+      withdrawal_not_allowed: "O saque não está liberado para este recebedor agora.",
+      pix_key_holder_mismatch: "A chave PIX de saque precisa ser do mesmo titular do cadastro aprovado.",
       charge_not_found: "A cobrança não foi encontrada no Zailom Pay. Nenhum pagamento foi confirmado.",
     };
+    const payMessage = typeof payload?.error === "string"
+      ? payload.error
+      : typeof payload?.error?.message === "string"
+      ? payload.error.message
+      : typeof payload?.message === "string"
+      ? payload.message
+      : null;
     const message = known[code] ??
-      "O Zailom Pay não conseguiu processar a operação agora. Nenhum pagamento foi confirmado; tente novamente.";
-    throw new ZailomPayError(message, response.status >= 500 || !parsedJson ? 503 : 400, code);
+      (opts.surfacePayMessage && payMessage && response.status < 500
+        ? payMessage.slice(0, 300)
+        : "O Zailom Pay não conseguiu processar a operação agora. Nenhum pagamento foi confirmado; tente novamente.");
+    throw new ZailomPayError(
+      message,
+      response.status >= 500 || !parsedJson ? 503 : response.status === 422 ? 422 : 400,
+      code,
+    );
   }
   return payload;
 }
@@ -247,6 +277,12 @@ export async function createZailomPayCharge(
       recipients: {
         company_account_id: input.companyAccountId,
         autonomous_account_id: input.autonomousAccountId,
+        // Recebedores KYC aprovados (modelo 2026-12-23): a divisão cai no
+        // saldo de cada recebedor; a chave PIX é só o destino do saque.
+        company_participant_id: input.companyParticipantId ?? null,
+        autonomous_participant_id: input.autonomousParticipantId ?? null,
+        company_recipient_id: input.companyRecipientId ?? null,
+        autonomous_recipient_id: input.autonomousRecipientId ?? null,
         company_pix_key: input.companyPixKey,
         autonomous_pix_key: input.autonomousPixKey,
       },
@@ -401,4 +437,470 @@ export async function verifyZailomPaySignature(
   );
   const digest = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(rawBody));
   return timingSafeEqualHex(hex(new Uint8Array(digest)), provided);
+}
+
+// ============================================================================
+// Recebedores KYC, saldo e saque PIX (modelo confirmado em 2026-12-23)
+//
+// O cliente paga a cobrança na conta da plataforma no Z2PAY via Zailom Pay;
+// a divisão cai no saldo de cada recebedor com KYC aprovado (empresa e/ou
+// autônomo) e o saldo sai por saque PIX para chave do mesmo titular. Sem
+// KYC aprovado, o recebedor não entra na divisão nem saca — a trava vale no
+// servidor (booking-create-payment e zailom-pay-recipient), não só na tela,
+// e o Pay repete a trava respondendo 422.
+//
+// Rotas do Pay (chave de produto, escopos recipients:*/payouts:*):
+//   POST /api/v1/recipients                      cadastra/atualiza recebedor
+//   GET  /api/v1/recipients/{participantId}      vínculo + status KYC
+//   POST /api/v1/recipients/{participantId}/sync sincroniza status
+//   POST /api/v1/recipients/{participantId}/kyc-link  link efêmero de KYC
+//   GET  /api/v1/recipients/{participantId}/balance   saldo
+//   POST /api/v1/recipients/{participantId}/withdrawals        pede saque
+//   GET  /api/v1/recipients/{participantId}/withdrawals        lista saques
+//   POST /api/v1/recipients/{participantId}/withdrawals/{id}/cancel
+// ============================================================================
+
+export type ZailomPayKycStatus =
+  | "not_registered"
+  | "pending"
+  | "under_review"
+  | "action_required"
+  | "approved"
+  | "rejected"
+  | "suspended";
+
+/** Status crus do Pay/Z2PAY -> status guardado no Booking. */
+export function normalizeKycStatus(value: unknown): ZailomPayKycStatus {
+  switch (String(value ?? "").trim().toLowerCase()) {
+    case "approved":
+    case "active":
+    case "verified":
+    case "completed":
+      return "approved";
+    case "rejected":
+    case "refused":
+    case "denied":
+      return "rejected";
+    case "action_required":
+    case "pending_documents":
+    case "needs_action":
+    case "documents_required":
+      return "action_required";
+    case "under_review":
+    case "in_review":
+    case "processing":
+    case "analysis":
+      return "under_review";
+    case "suspended":
+    case "blocked":
+      return "suspended";
+    case "pending":
+    case "created":
+    case "waiting":
+    case "new":
+      return "pending";
+    default:
+      return "pending";
+  }
+}
+
+export function isKycApproved(status: unknown): boolean {
+  return normalizeKycStatus(status) === "approved" &&
+    String(status ?? "").trim() !== "";
+}
+
+export interface RecipientGateSide {
+  /** Parte da divisão em reais; só quem tem parte > 0 precisa de KYC. */
+  amount: number;
+  participantId: string | null;
+  recipientId: string | null;
+  kycStatus: string | null;
+  /** Como chamar o lado na mensagem ("a empresa" / "o profissional autônomo"). */
+  label: string;
+}
+
+/**
+ * Trava da divisão: quem tem parte > 0 precisa estar cadastrado como
+ * recebedor no Pay E com KYC aprovado. Retorna a mensagem em português
+ * para bloquear o checkout, ou null quando pode cobrar. Pura/testável.
+ */
+export function recipientGateError(sides: RecipientGateSide[]): string | null {
+  for (const side of sides) {
+    if (!(Number(side.amount) > 0)) continue;
+    if (!side.participantId && !side.recipientId) {
+      return `O pagamento online está bloqueado: ${side.label} ainda não concluiu o cadastro de recebedor no Zailom Pay (dados e verificação de identidade). Nenhum pagamento foi gerado; combine o pagamento diretamente ou tente depois que o cadastro for concluído.`;
+    }
+    if (!isKycApproved(side.kycStatus)) {
+      const status = normalizeKycStatus(side.kycStatus);
+      const detail = status === "rejected"
+        ? "foi recusada"
+        : status === "suspended"
+        ? "está suspensa"
+        : status === "action_required"
+        ? "precisa de documentos/informações adicionais"
+        : "ainda está em análise";
+      return `O pagamento online está bloqueado: a verificação de identidade (KYC) de ${side.label} ${detail} no Zailom Pay. Sem aprovação, a parte dele não pode entrar na divisão. Nenhum pagamento foi gerado; combine o pagamento diretamente ou tente depois da aprovação.`;
+    }
+  }
+  return null;
+}
+
+export interface RecipientInput {
+  /** Nome/razão social do recebedor. Para CPF, nome civil completo. */
+  name: string;
+  /** CPF (11) ou CNPJ (14), com ou sem máscara. */
+  document: string;
+  email: string;
+  phone?: string | null;
+  /** 'individual' (CPF) ou 'company' (CNPJ); derivado do documento se vazio. */
+  type?: string | null;
+  /** Chave PIX de destino do saque, do mesmo titular. */
+  pixKey: string;
+  pixKeyType?: string | null;
+}
+
+export interface ValidatedRecipient {
+  name: string;
+  document: string;
+  email: string;
+  phone: string | null;
+  type: "individual" | "company";
+  pixKey: string;
+  pixKeyType: string | null;
+}
+
+const PIX_KEY_TYPES = ["cpf", "cnpj", "email", "phone", "random"];
+
+/** Validação pura do cadastro de recebedor. Erro em português ou dados limpos. */
+export function validateRecipientInput(
+  input: Partial<RecipientInput>,
+): { ok: true; value: ValidatedRecipient } | { ok: false; error: string } {
+  const name = String(input.name ?? "").trim().replace(/\s+/g, " ");
+  if (name.length < 3) return { ok: false, error: "Informe o nome completo ou a razão social de quem vai receber." };
+  const document = String(input.document ?? "").replace(/\D/g, "");
+  if (![11, 14].includes(document.length) || /^(\d)\1+$/.test(document)) {
+    return { ok: false, error: "Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido do titular que vai receber." };
+  }
+  const type = document.length === 11 ? "individual" : "company";
+  if (input.type && String(input.type) !== type) {
+    return {
+      ok: false,
+      error: type === "individual"
+        ? "Documento de 11 dígitos é CPF: o tipo do recebedor precisa ser pessoa física."
+        : "Documento de 14 dígitos é CNPJ: o tipo do recebedor precisa ser pessoa jurídica.",
+    };
+  }
+  if (type === "individual" && name.split(" ").length < 2) {
+    return { ok: false, error: "Para CPF, informe o nome civil completo do titular (nome e sobrenome)." };
+  }
+  const email = String(input.email ?? "").trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return { ok: false, error: "Informe um e-mail válido do titular que vai receber." };
+  }
+  const phoneDigits = String(input.phone ?? "").replace(/\D/g, "");
+  if (phoneDigits && (phoneDigits.length < 10 || phoneDigits.length > 13)) {
+    return { ok: false, error: "Telefone inválido: informe DDD + número, ou deixe em branco." };
+  }
+  const pixKey = String(input.pixKey ?? "").trim();
+  if (!pixKey) {
+    return { ok: false, error: "Informe a chave PIX de saque. Ela precisa ser do mesmo titular do CPF/CNPJ cadastrado." };
+  }
+  const pixKeyType = input.pixKeyType ? String(input.pixKeyType).trim().toLowerCase() : null;
+  if (pixKeyType && !PIX_KEY_TYPES.includes(pixKeyType)) {
+    return { ok: false, error: "Tipo de chave PIX inválido. Escolha CPF, CNPJ, e-mail, telefone ou aleatória." };
+  }
+  return {
+    ok: true,
+    value: {
+      name,
+      document,
+      email,
+      phone: phoneDigits || null,
+      type,
+      pixKey,
+      pixKeyType,
+    },
+  };
+}
+
+/** Valor de saque válido: positivo, 2 casas, dentro do saldo quando conhecido. */
+export function validateWithdrawalAmount(
+  amount: unknown,
+  availableBalance: number | null,
+): { ok: true; value: number } | { ok: false; error: string } {
+  const value = round2(Number(amount));
+  if (!Number.isFinite(value) || value <= 0) {
+    return { ok: false, error: "Informe um valor de saque maior que zero." };
+  }
+  if (availableBalance != null && value > round2(availableBalance)) {
+    return { ok: false, error: "O valor do saque é maior que o saldo disponível." };
+  }
+  return { ok: true, value };
+}
+
+export interface ZailomPayRecipient {
+  participantId: string | null;
+  recipientId: string | null;
+  kycStatus: ZailomPayKycStatus;
+  onboardingStatus: string | null;
+  kycUrl: string | null;
+  raw: Record<string, unknown>;
+}
+
+function normalizeRecipient(payload: Record<string, any>): ZailomPayRecipient {
+  const r = (payload?.recipient ?? payload?.data ?? payload) as Record<string, any>;
+  const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+  return {
+    participantId: str(r?.participantId) ?? str(r?.participant_id) ?? str(r?.id),
+    recipientId: str(r?.externalRecipientId) ?? str(r?.external_recipient_id) ??
+      str(r?.recipientId) ?? str(r?.recipient_id),
+    kycStatus: normalizeKycStatus(r?.kycStatus ?? r?.kyc_status ?? r?.status),
+    onboardingStatus: str(r?.onboardingStatus) ?? str(r?.onboarding_status),
+    kycUrl: str(r?.kycUrl) ?? str(r?.kyc_url) ?? str(payload?.kycUrl),
+    raw: r ?? {},
+  };
+}
+
+const recipientHeaders = (config: ZailomPayConfig) => ({
+  Authorization: `Bearer ${config.apiKey}`,
+  "Content-Type": "application/json",
+});
+
+/**
+ * Cadastra/atualiza o recebedor no Pay. externalOrganizationId é a chave
+ * estável do Booking (empresa: company_id; autônomo: employee:<id>), então
+ * repetir a chamada atualiza o mesmo recebedor, nunca duplica.
+ */
+export async function registerZailomPayRecipient(
+  config: ZailomPayConfig,
+  input: { externalOrganizationId: string; recipient: ValidatedRecipient },
+  fetchImpl: FetchLike = fetch,
+  timeoutMs = 20000,
+): Promise<ZailomPayRecipient> {
+  const r = input.recipient;
+  const payload = await requestJson(fetchImpl, `${config.apiUrl}/api/v1/recipients`, {
+    method: "POST",
+    headers: recipientHeaders(config),
+    body: JSON.stringify({
+      externalOrganizationId: input.externalOrganizationId,
+      externalUserId: input.externalOrganizationId,
+      legalName: r.type === "company" ? r.name : undefined,
+      displayName: r.name,
+      personName: r.type === "individual" ? r.name : undefined,
+      name: r.name,
+      email: r.email,
+      taxId: r.document,
+      document: r.document,
+      type: r.type,
+      phone: r.phone ?? undefined,
+      pixKey: r.pixKey,
+      pixKeyType: r.pixKeyType ?? undefined,
+    }),
+  }, timeoutMs, { surfacePayMessage: true });
+  return normalizeRecipient(payload);
+}
+
+export async function getZailomPayRecipient(
+  config: ZailomPayConfig,
+  participantId: string,
+  fetchImpl: FetchLike = fetch,
+  timeoutMs = 15000,
+): Promise<ZailomPayRecipient> {
+  const payload = await requestJson(
+    fetchImpl,
+    `${config.apiUrl}/api/v1/recipients/${encodeURIComponent(participantId)}`,
+    { headers: recipientHeaders(config) },
+    timeoutMs,
+    { surfacePayMessage: true },
+  );
+  const recipient = normalizeRecipient(payload);
+  if (!recipient.participantId) recipient.participantId = participantId;
+  return recipient;
+}
+
+/** Pede sincronização do status no provedor e devolve o vínculo atualizado. */
+export async function syncZailomPayRecipient(
+  config: ZailomPayConfig,
+  participantId: string,
+  fetchImpl: FetchLike = fetch,
+  timeoutMs = 20000,
+): Promise<ZailomPayRecipient> {
+  const payload = await requestJson(
+    fetchImpl,
+    `${config.apiUrl}/api/v1/recipients/${encodeURIComponent(participantId)}/sync`,
+    { method: "POST", headers: recipientHeaders(config), body: "{}" },
+    timeoutMs,
+    { surfacePayMessage: true },
+  );
+  const mapped = payload?.mappedStatus ?? payload?.mapped_status;
+  if (mapped || payload?.recipient) {
+    const recipient = normalizeRecipient(payload);
+    if (!recipient.participantId) recipient.participantId = participantId;
+    if (mapped) recipient.kycStatus = normalizeKycStatus(mapped);
+    return recipient;
+  }
+  return getZailomPayRecipient(config, participantId, fetchImpl, timeoutMs);
+}
+
+/** Link efêmero de KYC: mostrar na hora, nunca persistir. */
+export async function createZailomPayKycLink(
+  config: ZailomPayConfig,
+  participantId: string,
+  fetchImpl: FetchLike = fetch,
+  timeoutMs = 20000,
+): Promise<{ kycUrl: string; expiresAt: string | null }> {
+  const payload = await requestJson(
+    fetchImpl,
+    `${config.apiUrl}/api/v1/recipients/${encodeURIComponent(participantId)}/kyc-link`,
+    { method: "POST", headers: recipientHeaders(config), body: "{}" },
+    timeoutMs,
+    { surfacePayMessage: true },
+  );
+  const data = (payload?.data ?? payload) as Record<string, any>;
+  const kycUrl = typeof data?.kycUrl === "string" ? data.kycUrl
+    : typeof data?.kyc_url === "string" ? data.kyc_url : "";
+  if (!kycUrl.startsWith("https://")) {
+    throw new ZailomPayError(
+      "O Zailom Pay não retornou o link de verificação agora. Tente novamente em instantes.",
+      503,
+      "zailom_pay_bad_response",
+    );
+  }
+  return {
+    kycUrl,
+    expiresAt: typeof data?.expiresAt === "string" ? data.expiresAt : null,
+  };
+}
+
+export interface ZailomPayBalance {
+  available: number;
+  pending: number;
+  currency: string;
+  raw: Record<string, unknown>;
+}
+
+export async function getZailomPayBalance(
+  config: ZailomPayConfig,
+  participantId: string,
+  fetchImpl: FetchLike = fetch,
+  timeoutMs = 15000,
+): Promise<ZailomPayBalance> {
+  const payload = await requestJson(
+    fetchImpl,
+    `${config.apiUrl}/api/v1/recipients/${encodeURIComponent(participantId)}/balance`,
+    { headers: recipientHeaders(config) },
+    timeoutMs,
+    { surfacePayMessage: true },
+  );
+  const b = (payload?.balance ?? payload?.data ?? payload) as Record<string, any>;
+  const num = (...vals: unknown[]) => {
+    for (const v of vals) {
+      const n = Number(v);
+      if (Number.isFinite(n)) return round2(n);
+    }
+    return 0;
+  };
+  return {
+    available: num(b?.available, b?.availableBalance, b?.available_balance, b?.balance),
+    pending: num(b?.pending, b?.pendingBalance, b?.pending_balance),
+    currency: typeof b?.currency === "string" ? b.currency : "BRL",
+    raw: b ?? {},
+  };
+}
+
+export interface ZailomPayWithdrawal {
+  id: string;
+  status: string;
+  amount: number;
+  pixKey: string | null;
+  createdAt: string | null;
+  raw: Record<string, unknown>;
+}
+
+function normalizeWithdrawal(w: Record<string, any>): ZailomPayWithdrawal {
+  const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+  return {
+    id: String(w?.id ?? w?.withdrawalId ?? w?.withdrawal_id ?? ""),
+    status: String(w?.status ?? "pending"),
+    amount: round2(Number(w?.amount) || 0),
+    pixKey: str(w?.pixKey) ?? str(w?.pix_key),
+    createdAt: str(w?.createdAt) ?? str(w?.created_at),
+    raw: w ?? {},
+  };
+}
+
+/**
+ * Pedido de saque PIX. Idempotency-Key estável por pedido: repetir o mesmo
+ * pedido (duplo clique/retry) devolve o mesmo saque, nunca saca duas vezes.
+ */
+export async function createZailomPayWithdrawal(
+  config: ZailomPayConfig,
+  input: { participantId: string; amount: number; pixKey: string; idempotencyKey: string },
+  fetchImpl: FetchLike = fetch,
+  timeoutMs = 20000,
+): Promise<ZailomPayWithdrawal> {
+  const payload = await requestJson(
+    fetchImpl,
+    `${config.apiUrl}/api/v1/recipients/${encodeURIComponent(input.participantId)}/withdrawals`,
+    {
+      method: "POST",
+      headers: { ...recipientHeaders(config), "Idempotency-Key": input.idempotencyKey },
+      body: JSON.stringify({
+        amount: round2(input.amount),
+        currency: "BRL",
+        pixKey: input.pixKey,
+        idempotencyKey: input.idempotencyKey,
+      }),
+    },
+    timeoutMs,
+    { surfacePayMessage: true },
+  );
+  const withdrawal = normalizeWithdrawal(
+    (payload?.withdrawal ?? payload?.data ?? payload) as Record<string, any>,
+  );
+  if (!withdrawal.id) {
+    throw new ZailomPayError(
+      "O Zailom Pay não confirmou o pedido de saque. Confira o saldo e os saques antes de pedir de novo.",
+      503,
+      "zailom_pay_bad_response",
+    );
+  }
+  return withdrawal;
+}
+
+export async function listZailomPayWithdrawals(
+  config: ZailomPayConfig,
+  participantId: string,
+  fetchImpl: FetchLike = fetch,
+  timeoutMs = 15000,
+): Promise<ZailomPayWithdrawal[]> {
+  const payload = await requestJson(
+    fetchImpl,
+    `${config.apiUrl}/api/v1/recipients/${encodeURIComponent(participantId)}/withdrawals`,
+    { headers: recipientHeaders(config) },
+    timeoutMs,
+    { surfacePayMessage: true },
+  );
+  const list = (payload?.withdrawals ?? payload?.data ?? payload?.items ?? []) as unknown;
+  return Array.isArray(list)
+    ? list.map((w) => normalizeWithdrawal(w as Record<string, any>)).filter((w) => w.id)
+    : [];
+}
+
+export async function cancelZailomPayWithdrawal(
+  config: ZailomPayConfig,
+  input: { participantId: string; withdrawalId: string },
+  fetchImpl: FetchLike = fetch,
+  timeoutMs = 20000,
+): Promise<ZailomPayWithdrawal> {
+  const payload = await requestJson(
+    fetchImpl,
+    `${config.apiUrl}/api/v1/recipients/${encodeURIComponent(input.participantId)}/withdrawals/${encodeURIComponent(input.withdrawalId)}/cancel`,
+    { method: "POST", headers: recipientHeaders(config), body: "{}" },
+    timeoutMs,
+    { surfacePayMessage: true },
+  );
+  return normalizeWithdrawal(
+    (payload?.withdrawal ?? payload?.data ?? payload) as Record<string, any>,
+  );
 }

@@ -1,0 +1,119 @@
+// Testes puros da trava KYC/divisão/saque (modelo 2026-12-23).
+// Rodar: bun run scripts/test-zailom-pay-kyc.ts
+import assert from "node:assert/strict";
+import {
+  computeZailomPaySplit,
+  isKycApproved,
+  normalizeKycStatus,
+  recipientGateError,
+  validateRecipientInput,
+  validateWithdrawalAmount,
+} from "../supabase/functions/_shared/zailom-pay.ts";
+
+let passed = 0;
+const check = (name: string, fn: () => void) => {
+  fn();
+  passed++;
+  console.log(`ok - ${name}`);
+};
+
+check("status KYC normaliza e só aprovado libera", () => {
+  assert.equal(normalizeKycStatus("active"), "approved");
+  assert.equal(normalizeKycStatus("documents_required"), "action_required");
+  assert.equal(normalizeKycStatus(""), "pending");
+  assert.equal(isKycApproved("approved"), true);
+  assert.equal(isKycApproved("pending"), false);
+  assert.equal(isKycApproved(null), false);
+  assert.equal(isKycApproved("not_registered"), false);
+});
+
+const side = (amount: number, kycStatus: string | null, participantId: string | null = "part-1") => ({
+  amount,
+  participantId,
+  recipientId: null,
+  kycStatus,
+  label: "a empresa",
+});
+
+check("divisão bloqueia sem cadastro e sem KYC aprovado", () => {
+  assert.match(recipientGateError([side(50, null, null)]) ?? "", /cadastro de recebedor/);
+  assert.match(recipientGateError([side(50, "pending")]) ?? "", /em análise/);
+  assert.match(recipientGateError([side(50, "rejected")]) ?? "", /recusada/);
+  assert.match(recipientGateError([side(50, "action_required")]) ?? "", /documentos/);
+  assert.equal(recipientGateError([side(50, "approved")]), null);
+});
+
+check("parte zero não exige KYC daquele lado", () => {
+  assert.equal(
+    recipientGateError([side(0, null, null), { ...side(100, "approved"), label: "o profissional autônomo" }]),
+    null,
+  );
+  // Autônomo com parte > 0 sem aprovação bloqueia mesmo com empresa aprovada.
+  assert.match(
+    recipientGateError([
+      side(5, "approved"),
+      { amount: 95, participantId: "p2", recipientId: null, kycStatus: "under_review", label: "o profissional autônomo" },
+    ]) ?? "",
+    /profissional autônomo/,
+  );
+});
+
+check("divisão soma o total e alimenta a trava", () => {
+  const split = computeZailomPaySplit({
+    total: 100,
+    autonomousSharePct: 95,
+    feeRule: { fee_pct: 10, fee_fixed: 0, base: "company_share", active: true },
+  });
+  assert.equal(split.autonomous_amount, 95);
+  assert.equal(split.zailom_fee_amount, 0.5);
+  assert.equal(split.company_amount, 4.5);
+  assert.equal(split.autonomous_amount + split.company_amount + split.zailom_fee_amount, 100);
+  // 100% autônomo: empresa com parte zero não precisa de KYC.
+  const full = computeZailomPaySplit({ total: 80, autonomousSharePct: 100, feeRule: null });
+  assert.equal(full.company_amount, 0);
+  assert.equal(recipientGateError([side(full.company_amount, null, null)]), null);
+});
+
+check("cadastro valida documento, tipo, e-mail e chave PIX", () => {
+  const pf = validateRecipientInput({
+    name: "Maria Silva",
+    document: "123.456.789-09",
+    email: "MARIA@exemplo.com",
+    pixKey: "maria@exemplo.com",
+    pixKeyType: "email",
+  });
+  assert.equal(pf.ok, true);
+  if (pf.ok) {
+    assert.equal(pf.value.type, "individual");
+    assert.equal(pf.value.document, "12345678909");
+    assert.equal(pf.value.email, "maria@exemplo.com");
+  }
+  const pj = validateRecipientInput({
+    name: "Barbearia Exemplo LTDA",
+    document: "12.345.678/0001-90",
+    email: "contato@exemplo.com",
+    pixKey: "12345678000190",
+    pixKeyType: "cnpj",
+  });
+  assert.equal(pj.ok, true);
+  if (pj.ok) assert.equal(pj.value.type, "company");
+
+  assert.equal(validateRecipientInput({ name: "Maria", document: "12345678909", email: "a@b.com", pixKey: "x" }).ok, false);
+  assert.equal(validateRecipientInput({ name: "Maria Silva", document: "11111111111", email: "a@b.com", pixKey: "x" }).ok, false);
+  assert.equal(validateRecipientInput({ name: "Maria Silva", document: "12345678909", email: "invalido", pixKey: "x" }).ok, false);
+  assert.equal(validateRecipientInput({ name: "Maria Silva", document: "12345678909", email: "a@b.com", pixKey: "" }).ok, false);
+  assert.equal(
+    validateRecipientInput({ name: "Maria Silva", document: "12345678909", email: "a@b.com", pixKey: "x", type: "company" }).ok,
+    false,
+  );
+});
+
+check("saque valida valor e saldo", () => {
+  assert.deepEqual(validateWithdrawalAmount(50, 100), { ok: true, value: 50 });
+  assert.equal(validateWithdrawalAmount(0, 100).ok, false);
+  assert.equal(validateWithdrawalAmount(-5, 100).ok, false);
+  assert.equal(validateWithdrawalAmount(150, 100).ok, false);
+  assert.equal(validateWithdrawalAmount("abc", null).ok, false);
+});
+
+console.log(`\n${passed} testes puros passaram.`);

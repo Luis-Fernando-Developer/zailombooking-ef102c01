@@ -6,6 +6,7 @@ import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
 import { Loader2, CreditCard, QrCode, Receipt, Banknote } from "lucide-react";
+import { ZailomPayRecipientPanel } from "./ZailomPayRecipientPanel";
 
 interface Props {
   companyId: string;
@@ -29,6 +30,9 @@ const DEFAULT_METHODS = { pix: true, credit_card: true, debit_card: true, boleto
 
 export function PaymentSettings({
   companyId,
+  companyName,
+  ownerEmail,
+  ownerPhone,
   canManage = false,
   showOnlinePayment = true,
   showAutonomousShare = true,
@@ -41,8 +45,6 @@ export function PaymentSettings({
     payment_mode: "none" as "zailom_pay" | "none",
     accepted_methods: { ...DEFAULT_METHODS },
     autonomous_share_pct: 95,
-    zailom_pay_account_id: "",
-    zailom_pay_pix_key: "",
   });
 
   useEffect(() => { load(); }, [companyId]);
@@ -51,7 +53,7 @@ export function PaymentSettings({
     setLoading(true);
     const { data } = await (supabase as any)
       .from("company_payment_settings")
-      .select("payment_mode, accepted_methods, autonomous_share_pct, zailom_pay_account_id, zailom_pay_pix_key")
+      .select("payment_mode, accepted_methods, autonomous_share_pct")
       .eq("company_id", companyId)
       .maybeSingle();
     if (data) {
@@ -61,8 +63,6 @@ export function PaymentSettings({
         payment_mode: data.payment_mode && data.payment_mode !== "none" ? "zailom_pay" : "none",
         accepted_methods: data.accepted_methods || { ...DEFAULT_METHODS },
         autonomous_share_pct: data.autonomous_share_pct ?? 95,
-        zailom_pay_account_id: data.zailom_pay_account_id || "",
-        zailom_pay_pix_key: data.zailom_pay_pix_key || "",
       });
     }
     setLoading(false);
@@ -80,8 +80,8 @@ export function PaymentSettings({
         payment_mode: settings.payment_mode === "none" ? "none" : "zailom_pay",
         accepted_methods: settings.accepted_methods,
         autonomous_share_pct: Math.round(sharePct * 100) / 100,
-        zailom_pay_account_id: String(settings.zailom_pay_account_id || "").trim() || null,
-        zailom_pay_pix_key: String(settings.zailom_pay_pix_key || "").trim() || null,
+        // Recebedor/KYC/chave PIX de saque são gravados pelo painel abaixo
+        // via Edge Function; não entram neste upsert para não sobrescrever.
       };
       const { error } = await (supabase as any).from("company_payment_settings").upsert(payload, { onConflict: "company_id" });
       if (error) throw error;
@@ -100,7 +100,6 @@ export function PaymentSettings({
   if (loading) return <div className="flex justify-center py-8"><Loader2 className="w-6 h-6 animate-spin" /></div>;
 
   const enabled = settings.payment_mode !== "none";
-  const readyToReceive = !!(String(settings.zailom_pay_pix_key || "").trim() || String(settings.zailom_pay_account_id || "").trim());
 
   return (
     <div className="space-y-6">
@@ -111,44 +110,24 @@ export function PaymentSettings({
               <Banknote className={`w-5 h-5 mt-1 ${enabled ? "text-primary" : "text-muted-foreground"}`} />
               <div>
                 <div className="font-medium flex items-center gap-2">Aceitar pagamento online {enabled && <Badge variant="secondary" className="text-[10px]">Ativo</Badge>}</div>
-                <p className="text-sm text-muted-foreground">{enabled ? "Cliente pode pagar online no momento do agendamento. Quem recebe é o Zailom Pay, que divide o valor entre empresa, autônomo e a taxa da Zailom e repassa para as chaves PIX cadastradas." : "Cliente apenas agenda e paga presencialmente no estabelecimento."}</p>
+                <p className="text-sm text-muted-foreground">{enabled ? "Cliente pode pagar online no momento do agendamento. Quem recebe é o Zailom Pay, que divide o valor entre empresa, autônomo e a taxa da Zailom no saldo de cada recebedor aprovado; o saque sai por PIX." : "Cliente apenas agenda e paga presencialmente no estabelecimento."}</p>
               </div>
             </div>
             <Switch checked={enabled} disabled={!canManage} onCheckedChange={(v) => canManage && setSettings({ ...settings, payment_mode: v ? "zailom_pay" : "none" })} />
           </div>
 
           <div className="rounded-lg border bg-muted/40 p-4 space-y-3">
-            <div className="flex items-center gap-2 text-sm font-medium">
-              Recebimento pelo Zailom Pay
-              {readyToReceive
-                ? <Badge variant="secondary" className="text-[10px]">Pronto para receber</Badge>
-                : <Badge variant="destructive" className="text-[10px]">Falta a chave PIX</Badge>}
-            </div>
-            <div>
-              <label className="text-sm font-medium">Chave PIX de recebimento da empresa</label>
-              <Input
-                value={settings.zailom_pay_pix_key || ""}
-                onChange={(e) => setSettings({ ...settings, zailom_pay_pix_key: e.target.value })}
-                placeholder="CPF, CNPJ, e-mail, telefone ou chave aleatória"
-                disabled={!canManage}
-                className="mt-1"
-              />
-              <p className="text-xs text-muted-foreground mt-1">
-                É só isso: o Zailom Pay recebe do cliente e manda a parte da empresa direto para essa chave PIX, sem você precisar de conta em gateway nenhum. O profissional autônomo cadastra a chave PIX dele nas configurações dele; sem a chave dele, a cobrança dos atendimentos dele fica bloqueada para a parte dele não ficar retida.
-              </p>
-            </div>
-            <div>
-              <label className="text-sm font-medium">Conta da empresa no Zailom Pay (opcional)</label>
-              <Input
-                value={settings.zailom_pay_account_id || ""}
-                onChange={(e) => setSettings({ ...settings, zailom_pay_account_id: e.target.value })}
-                placeholder="Identificador da conta no Zailom Pay, se tiver"
-                disabled={!canManage}
-                className="mt-1"
-              />
-            </div>
+            <div className="text-sm font-medium">Recebimento pelo Zailom Pay</div>
+            <ZailomPayRecipientPanel
+              scope="company"
+              companyId={companyId}
+              canManage={canManage}
+              prefillName={companyName}
+              prefillEmail={ownerEmail}
+              prefillPhone={ownerPhone}
+            />
             <p className="text-xs text-muted-foreground">
-              A assinatura da sua empresa continua no Asaas — isso não muda. O Zailom Pay cuida só dos pagamentos dos clientes nos agendamentos, e você não precisa de conta em gateway nenhum para receber deles.
+              A assinatura da sua empresa continua no Asaas — isso não muda. O Zailom Pay cuida só dos pagamentos dos clientes nos agendamentos: a divisão cai no saldo de quem tem cadastro aprovado (empresa e autônomo) e cada um saca por PIX para a chave do próprio titular.
             </p>
           </div>
         </>
@@ -172,7 +151,7 @@ export function PaymentSettings({
               <p className="text-xs text-muted-foreground">
                 Do valor do serviço, {Number(settings.autonomous_share_pct ?? 95) || 0}% vai para o
                 autônomo. O restante é da empresa, já descontada a taxa da Zailom quando houver
-                taxa configurada. O Zailom Pay faz essa divisão e repassa cada parte para a chave PIX cadastrada.
+                taxa configurada. O Zailom Pay faz essa divisão no saldo de cada recebedor aprovado, e cada um saca por PIX.
               </p>
             </div>
           </div>

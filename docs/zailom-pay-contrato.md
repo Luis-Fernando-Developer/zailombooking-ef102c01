@@ -189,3 +189,51 @@ Sem empresas reais no sistema, Luis mandou remover em vez de manter legado:
 Continuam: carteira/ledger do Booking (visão do que o Pay executou),
 `autonomous_payouts` como registro, acordos/percentuais e taxa da Zailom
 como fonte da divisão, e todo o Asaas de assinatura.
+
+## Atualização 2026-12-23 — recebedores KYC, saldo e saque
+
+Modelo confirmado por Luis, que substitui o "repasse direto na chave PIX"
+descrito acima: o cliente paga a cobrança na conta da plataforma no Z2PAY
+via Zailom Pay; a divisão cai no **saldo de cada recebedor com KYC
+aprovado** (empresa e/ou autônomo); o saldo sai por **saque PIX para chave
+do mesmo titular**. A chave PIX cadastrada é o destino do saque. **Sem KYC
+aprovado, o recebedor não entra na divisão nem saca** — a trava vale no
+servidor do Booking (`booking-create-payment`, parte > 0 exige
+participant/recipient + status `approved`, senão 422 com aviso em
+português) e o Pay repete a trava.
+
+Cadastro nas telas de recebimento existentes (empresa em
+`PaymentSettings`, autônomo em `AutonomousPayoutSettings`, painel
+compartilhado `ZailomPayRecipientPanel`): nome/razão, CPF/CNPJ, e-mail,
+telefone, tipo (PF/PJ pelo documento) e chave PIX de saque + tipo. Quem
+fala com o Pay é a Edge Function **`zailom-pay-recipient`**
+(verify_jwt ligado; empresa exige `settings.view_payments`, autônomo só o
+próprio) usando os secrets existentes `ZAILOM_PAY_API_URL`/
+`ZAILOM_PAY_API_KEY` — a chave do produto booking precisa dos escopos
+`payments:*`, `recipients:write/read` e `payouts:write/read`.
+
+Rotas do Pay consumidas:
+
+- `POST /api/v1/recipients` — `externalOrganizationId` estável (empresa:
+  `company_id`; autônomo: `employee:<employee_id>`), `legalName`/
+  `displayName`/`personName`, `email`, `taxId`, `type`, `phone`,
+  `pixKey`, `pixKeyType`. Resposta `{recipient:{participantId,
+  externalRecipientId, kycStatus, ...}}`; vínculo e status gravados nas
+  tabelas de recebimento (migration 2314, escrita só via service_role).
+- `GET /api/v1/recipients/{participantId}` e
+  `POST /api/v1/recipients/{participantId}/sync` — status do KYC
+  (`pending`/`under_review`/`action_required`/`approved`/`rejected`/
+  `suspended`).
+- `POST /api/v1/recipients/{participantId}/kyc-link` — link efêmero
+  `{kycUrl, expiresAt}`, mostrado na hora e **nunca persistido**. Dados
+  bancários adicionais são concluídos nessa página hospedada.
+- `GET /api/v1/recipients/{participantId}/balance` — `{available, pending}`.
+- `POST /api/v1/recipients/{participantId}/withdrawals` — saque PIX com
+  `Idempotency-Key` por pedido (repetir devolve o mesmo saque);
+  `GET .../withdrawals` lista; `POST .../withdrawals/{id}/cancel` cancela.
+
+Na cobrança (`POST /v1/charges`), `recipients` passa a levar também
+`company_participant_id`, `autonomous_participant_id`,
+`company_recipient_id` e `autonomous_recipient_id`, além das chaves PIX
+(destino de saque). Testes puros da trava/validações:
+`bun run scripts/test-zailom-pay-kyc.ts`.
