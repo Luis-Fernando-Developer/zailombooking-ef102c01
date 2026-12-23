@@ -6,6 +6,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
   getZailomPayCharge,
+  localExternalReference,
   mapZailomPayStatus,
   zailomPayChargeMismatch,
   zailomPayConfigFromEnv,
@@ -60,7 +61,7 @@ serve(async (req) => {
       return json({ error: "booking_id ou payment_id é obrigatório" }, 400);
     }
 
-    const selectFields = "id, booking_id, company_id, asaas_id, provider_payment_id, provider, status, amount, metadata";
+    const selectFields = "id, booking_id, company_id, asaas_id, provider_payment_id, provider, status, amount, external_reference, metadata";
     let paymentRow: any = null;
 
     // O identificador retornado ao checkout é o da cobrança no Zailom Pay.
@@ -196,7 +197,7 @@ serve(async (req) => {
       // não confirma nada e responde erro para o polling tentar de novo.
       const mismatch = zailomPayChargeMismatch(charge, {
         amount: Number(paymentRow.amount ?? 0),
-        externalReference: paymentRow.metadata?.external_reference ?? null,
+        externalReference: localExternalReference(paymentRow),
       });
       if (mismatch) {
         console.error(`[BOOKING_STATUS] Charge mismatch (${mismatch}) charge=${providerPaymentId}`);

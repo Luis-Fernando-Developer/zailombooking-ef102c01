@@ -279,6 +279,25 @@ export async function getZailomPayCharge(
 }
 
 /**
+ * Referência externa do pagamento local: a coluna
+ * booking_payments.external_reference é a fonte única (gravada na criação
+ * pela booking-create-payment). O fallback para metadata só cobre registro
+ * antigo, anterior à coluna (migration 2312 faz o backfill).
+ */
+export function localExternalReference(
+  paymentRow: {
+    external_reference?: unknown;
+    metadata?: { external_reference?: unknown } | null;
+  } | null | undefined,
+): string | null {
+  const fromColumn = paymentRow?.external_reference;
+  if (typeof fromColumn === "string" && fromColumn.trim()) return fromColumn;
+  const fromMetadata = paymentRow?.metadata?.external_reference;
+  if (typeof fromMetadata === "string" && fromMetadata.trim()) return fromMetadata;
+  return null;
+}
+
+/**
  * Confere a cobrança devolvida pelo Pay contra o pagamento local: valor e
  * referência precisam bater centavo a centavo. Retorna o motivo da
  * divergência ou null quando confere. Ausência de amount/external_reference

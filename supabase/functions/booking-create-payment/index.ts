@@ -5,6 +5,7 @@ import {
   computeZailomPaySplit,
   createZailomPayCharge,
   getZailomPayCharge,
+  localExternalReference,
   mapZailomPayStatus,
   zailomPayChargeMismatch,
   zailomPayConfigFromEnv,
@@ -302,7 +303,7 @@ serve(async (req) => {
     {
       let existingQuery = supabaseClient
         .from('booking_payments')
-        .select('id, booking_id, company_id, provider_payment_id, amount, status, method, payment_data, metadata, created_at')
+        .select('id, booking_id, company_id, provider_payment_id, amount, status, method, payment_data, external_reference, metadata, created_at')
         .eq('provider', 'zailom_pay')
         .eq('company_id', companyId)
         .in('status', ['pending', 'confirmed', 'paid', 'received'])
@@ -337,7 +338,7 @@ serve(async (req) => {
           method: existing.method ?? saved.method ?? selectedMethod,
           amount: Number(existing.amount ?? saved.amount ?? 0),
           status: ['confirmed', 'paid', 'received'].includes(existingStatus) ? 'confirmed' : 'pending',
-          external_reference: saved.external_reference ?? existing.metadata?.external_reference ?? null,
+          external_reference: localExternalReference(existing) ?? saved.external_reference ?? null,
           invoice_url: saved.invoice_url ?? null,
           bank_slip_url: saved.bank_slip_url ?? null,
           pix_qr_code: saved.pix_qr_code ?? null,
@@ -606,6 +607,7 @@ serve(async (req) => {
       company_id: companyId,
       provider_payment_id: String(paymentResult.id),
       provider: 'zailom_pay',
+      external_reference: paymentReference,
       amount,
       status: 'pending',
       method: billingType,
@@ -625,7 +627,7 @@ serve(async (req) => {
         original_amount: couponCode ? originalAmount : null,
         coupon_discount_amount: couponCode ? couponDiscountAmount : null,
       }
-    }).select('id, booking_id, company_id, provider_payment_id, amount, status, metadata').single()
+    }).select('id, booking_id, company_id, provider_payment_id, amount, status, external_reference, metadata').single()
 
     if (dbErr || !insertedPayment) {
       console.error('[BOOKING_PAYMENT] DB Insert Error:', dbErr?.message)

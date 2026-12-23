@@ -26,7 +26,7 @@
 // ============================================================================
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { mapZailomPayStatus, verifyZailomPaySignature, zailomPayChargeMismatch } from "../_shared/zailom-pay.ts";
+import { localExternalReference, mapZailomPayStatus, verifyZailomPaySignature, zailomPayChargeMismatch } from "../_shared/zailom-pay.ts";
 import { applyZailomPayStatus } from "../_shared/zailom-pay-apply.ts";
 
 const corsHeaders = {
@@ -107,7 +107,7 @@ serve(async (req) => {
   try {
     const { data: paymentRow, error: paymentError } = await supabase
       .from("booking_payments")
-      .select("id, booking_id, company_id, provider, provider_payment_id, status, amount, metadata")
+      .select("id, booking_id, company_id, provider, provider_payment_id, status, amount, external_reference, metadata")
       .eq("provider", "zailom_pay")
       .eq("provider_payment_id", chargeId)
       .maybeSingle();
@@ -136,7 +136,7 @@ serve(async (req) => {
       },
       {
         amount: Number(paymentRow.amount ?? 0),
-        externalReference: paymentRow.metadata?.external_reference ?? null,
+        externalReference: localExternalReference(paymentRow),
       },
     );
     if (mismatch) {
