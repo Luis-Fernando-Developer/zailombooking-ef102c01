@@ -23,6 +23,15 @@ Deno.serve(async (req) => {
     if (password.length < 8) return reply({ success: false, error: "A senha deve ter pelo menos 8 caracteres." }, 400);
     if (new TextEncoder().encode(password).length > 72) return reply({ success: false, error: "A senha deve ter no máximo 72 bytes." }, 400);
 
+    // O e-mail informado tem que ser o da posse inicial (segundo formulário).
+    if (body.email) {
+      const { data: claimCheck } = await admin.from("company_ownership_claims")
+        .select("possession_email,status")
+        .eq("possession_email", String(body.email).trim().toLowerCase())
+        .in("status", ["awaiting_company_confirmation", "temporary"])
+        .limit(1).maybeSingle();
+      if (!claimCheck) return reply({ success: false, error: "Este e-mail não é o que recebeu o link de confirmação." }, 400);
+    }
     const { data, error } = await admin.rpc("set_owner_company_password", { p_token: token, p_password: password });
     if (error || !data?.success) return reply({ success: false, error: data?.error || error?.message || "Não foi possível ativar a empresa." }, 400);
 

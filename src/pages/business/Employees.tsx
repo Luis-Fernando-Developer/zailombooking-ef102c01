@@ -199,8 +199,8 @@ export default function BusinessEmployees() {
     <BusinessLayout companySlug={company.slug} companyName={company.name} companyId={company.id} userRole={currentEmployee.role} currentUser={currentUser}>
       <div className="p-4 sm:p-6 sm:px-10 w-full">
         <div className="flex flex-col space-y-2 mb-6 sm:flex sm:items-start sm:space-y-2 md:flex-row md:items-center md:space-y-0 justify-between">
-          <div><h1 className="text-3xl font-bold text-gradient">Colaboradores</h1><p className="text-muted-foreground">Gerencie a equipe da sua empresa</p></div>
-          {canAddEmployees && <AddEmployeeDialog companyId={company.id} onEmployeeAdded={fetchData} />}
+          <div><h1 className="text-3xl font-bold text-gradient">{(ownership?.status === 'temporary' || ownership?.status === 'awaiting_real_owner') ? "Cadastrar proprietário" : "Colaboradores"}</h1><p className="text-muted-foreground">{(ownership?.status === 'temporary' || ownership?.status === 'awaiting_real_owner') ? "Cadastre o proprietário real para liberar os menus da empresa" : "Gerencie a equipe da sua empresa"}</p></div>
+          {canAddEmployees && ownership?.status !== 'temporary' && ownership?.status !== 'awaiting_real_owner' && <AddEmployeeDialog companyId={company.id} onEmployeeAdded={fetchData} />}
         </div>
         {(ownership?.status === 'temporary' || ownership?.status === 'awaiting_real_owner') && (
           <Card className="mb-6 border-amber-500/60">
@@ -208,7 +208,7 @@ export default function BusinessEmployees() {
             <CardContent className="space-y-4">
               <p className="text-sm text-muted-foreground">
                 {ownership.status === 'temporary'
-                  ? <>Os outros menus ficam bloqueados até você cadastrar o proprietário real aqui em Colaboradores. Prazo: <strong>{ownership.link_deadline_at ? new Date(ownership.link_deadline_at).toLocaleString("pt-BR") : "24 horas"}</strong>. Se for você mesmo, use o mesmo e-mail da posse inicial e vira permanente na hora.</>
+                  ? <>Os outros menus ficam bloqueados até você cadastrar o proprietário real aqui em Cadastrar proprietário. Prazo: <strong>{ownership.link_deadline_at ? new Date(ownership.link_deadline_at).toLocaleString("pt-BR") : "24 horas"}</strong>. Se for você mesmo, use o mesmo e-mail da posse inicial e vira permanente na hora.</>
                   : <>Proprietário real vinculado ({ownership.real_owner_email}). Ele tem até <strong>{ownership.activation_deadline_at ? new Date(ownership.activation_deadline_at).toLocaleString("pt-BR") : "24 horas"}</strong> para confirmar pelo e-mail e criar a senha dele. Se não confirmar, o cadastro é encerrado e o valor pago é reembolsado.</>}
               </p>
               {ownership.status === 'temporary' && (
@@ -219,7 +219,8 @@ export default function BusinessEmployees() {
                     <Input id="real-owner-email" type="email" value={realOwner.email} onChange={(e) => setRealOwner({ ...realOwner, email: e.target.value })} /></div>
                   <div className="space-y-1"><Label htmlFor="real-owner-document">CPF do proprietário real</Label>
                     <Input id="real-owner-document" value={realOwner.document} onChange={(e) => setRealOwner({ ...realOwner, document: e.target.value })} /></div>
-                  <Button onClick={linkRealOwner} disabled={linkingOwner || !realOwner.name.trim() || !realOwner.email.includes("@")}>
+                  <p className="text-xs text-muted-foreground sm:col-span-3">Sem opções de permissão nesta etapa: as permissões de proprietário são liberadas automaticamente pelo vínculo do e-mail com o CPF. Depois de vinculado e confirmado, ao cadastrar colaboradores as opções de permissão voltam a aparecer normalmente.</p>
+                  <Button onClick={linkRealOwner} disabled={linkingOwner || !realOwner.name.trim() || !realOwner.email.includes("@") || realOwner.document.replace(/\D/g, "").length !== 11}>
                     {linkingOwner ? "Vinculando..." : "Vincular proprietário real"}
                   </Button>
                 </div>
@@ -227,6 +228,7 @@ export default function BusinessEmployees() {
             </CardContent>
           </Card>
         )}
+        {ownership?.status !== 'temporary' && ownership?.status !== 'awaiting_real_owner' && (
         <div className="grid gap-6">
           {employees.map((employee) => (
             <Card key={employee.id}>
@@ -270,6 +272,7 @@ export default function BusinessEmployees() {
             </Card>
           ))}
         </div>
+        )}
         <SelfEditEmployeeDialog employee={currentEmployee as any} open={selfDialogOpen} onOpenChange={setSelfDialogOpen} onEmployeeUpdated={fetchData} />
         <EditEmployeeDialog employee={editingEmployee ? { ...editingEmployee, email: editingEmployee.email || "", role: editingEmployee.role || "employee", employee_type: editingEmployee.employee_type || "fixo", is_active: editingEmployee.is_active ?? true } as any : null} companyId={company.id} open={editDialogOpen} onOpenChange={setEditDialogOpen} onEmployeeUpdated={fetchData} />
       </div>

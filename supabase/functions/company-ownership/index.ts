@@ -163,8 +163,8 @@ Deno.serve(async (req) => {
       const name = String(body.name ?? "").trim();
       const email = norm(body.email);
       const document = String(body.document ?? "").replace(/\D/g, "");
-      if (!companyId || !name || !email.includes("@")) {
-        return reply({ success: false, error: "Informe nome e e-mail do proprietário real." }, 400);
+      if (!companyId || !name || !email.includes("@") || document.length !== 11) {
+        return reply({ success: false, error: "Informe nome, e-mail e CPF (11 dígitos) do proprietário real. As permissões de proprietário são liberadas pelo vínculo e-mail + CPF." }, 400);
       }
       const { data: claim } = await admin.from("company_ownership_claims")
         .select("*").eq("company_id", companyId).maybeSingle();

@@ -289,7 +289,7 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
 
   const temporaryOwnership = ownershipStatus === 'temporary' || ownershipStatus === 'awaiting_real_owner';
   const allowedMenuItems = temporaryOwnership
-    ? menuItems.filter((item) => item.url === '/admin/colaboradores')
+    ? menuItems.filter((item) => item.url === '/admin/colaboradores').map((item) => ({ ...item, title: 'Cadastrar proprietário' }))
     : permissionsLoading && effectiveUserRole !== 'owner' && effectiveUserRole !== 'admin'
     ? []
     : menuItems
