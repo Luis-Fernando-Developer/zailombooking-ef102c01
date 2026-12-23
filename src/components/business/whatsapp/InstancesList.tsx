@@ -219,7 +219,13 @@ export function InstancesList({ companyId }: { companyId: string }) {
     const r = await call({ action: "refresh-status", instance_id: id });
     setBusy(false);
     if (!r.ok) return toast.error(String(r.body.error ?? "Falha ao sincronizar"));
-    toast.success(`Sincronizadas ${r.body?.updated ?? 0} conexão(ões)`);
+    const total = typeof r.body?.total === "number" ? r.body.total : (r.body?.updated ?? 0);
+    const errors = Array.isArray(r.body?.errors) ? (r.body.errors as string[]) : [];
+    if (errors.length > 0) {
+      toast.warning(`Sincronizadas ${total} conexão(ões), com aviso: ${errors.join("; ")}`);
+    } else {
+      toast.success(`Sincronizadas ${total} conexão(ões)`);
+    }
     load();
   };
 

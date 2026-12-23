@@ -6,7 +6,7 @@ Edge function para gerenciar a integração WhatsApp (Evolution API) por empresa
 
 1. Rode a migration `supabase/migrations_manual/2059_whatsapp_integration.sql`.
 2. Crie a function `whatsapp-integration` no dashboard e cole `index.ts`.
-3. Marque `verify_jwt = false` (a função valida o JWT em código via `getUser`).
+3. Mantenha `verify_jwt = true` (a função também valida o JWT em código via `getUser`).
 4. Deploy.
 
 ## Ações (body JSON, sempre requer `company_id`)
@@ -21,7 +21,7 @@ Edge function para gerenciar a integração WhatsApp (Evolution API) por empresa
 | `register-instance`      | registra instância existente com apikey própria           |
 | `delete-instance`        | remove instância local + tenta remover na Evolution       |
 | `get-qrcode`             | retorna QR base64 (`/instance/connect/{name}`)            |
-| `refresh-status`         | sincroniza status/número (todas ou uma)                   |
+| `refresh-status`         | sincroniza status/número; com Flow provisionado espelha instâncias do wa-service (`GET /v1/instances/all-instances`) e da API do Flow (`GET /v1/instances`), inclusive offline; retorna `total`, `mirrored`, `inventory`, `flow` e `errors` |
 | `send-test`              | envia mensagem de teste                                   |
 | `set-default-instance`   | marca instância como padrão                               |
 | `list-templates`         | lista templates da empresa                                |

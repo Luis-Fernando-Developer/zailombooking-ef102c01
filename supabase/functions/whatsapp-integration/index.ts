@@ -103,6 +103,155 @@ async function waFetch(apiKey: string, path: string, init: RequestInit = {}): Pr
 
 function prefixOf(k: string) { return k ? k.substring(0, 12) : null; }
 
+// __PURE_MIRROR_START__
+// Espelho Booking <-> Flow (funções puras, testadas em scripts/test-whatsapp-mirror.mjs).
+// Duas fontes, só com o Flow provisionado:
+//  - wa-service GET /v1/instances/all-instances (tenant do Booking: booking/<company_id>)
+//  - Flow API  GET /v1/instances (flow_api_key do chatbot_integration)
+// A segunda fonte é indispensável: o provisionamento Booking->Flow nunca
+// enviou o wa_tenant_id do Booking nem recebeu o tenant do Flow, então uma
+// instância criada no Flow pode viver em outro tenant do wa-service e nunca
+// aparecer no inventário do Booking (cada painel via só a sua conexão).
+const UUID_RX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function extractInstanceList(body: any): any[] {
+  if (Array.isArray(body)) return body;
+  if (!body || typeof body !== "object") return [];
+  for (const key of ["instances", "data", "results", "items"]) {
+    const v = body[key];
+    if (Array.isArray(v)) return v;
+    if (v && typeof v === "object") {
+      const nested = extractInstanceList(v);
+      if (nested.length) return nested;
+    }
+  }
+  return [];
+}
+
+function mapRemoteStatus(rawState: any): string {
+  const s = String(rawState ?? "").trim().toLowerCase();
+  if (["open", "connected", "online", "authenticated", "ready", "open_connection", "connection_open"].includes(s)) return "connected";
+  if (["close", "closed", "disconnected", "offline", "connection_closed", "logout", "logged_out"].includes(s)) return "disconnected";
+  if (["qrcode", "qr", "qr_code", "waiting_qr"].includes(s)) return "qrcode";
+  if (["connecting", "pairing", "connection_pending"].includes(s)) return "connecting";
+  return "unknown";
+}
+
+function normalizeRemoteInstance(raw: any, source: string): any {
+  const inst = (raw && typeof raw === "object" && raw.instance && typeof raw.instance === "object")
+    ? { ...raw, ...raw.instance }
+    : (raw ?? {});
+  const pick = (...keys: string[]) => {
+    for (const k of keys) {
+      const v = inst[k];
+      if (typeof v === "string" && v.trim()) return v.trim();
+      if (typeof v === "number") return String(v);
+    }
+    return "";
+  };
+  const evolutionName = pick("evolution_instance_name", "evolutionInstanceName");
+  const instanceName = evolutionName
+    || pick("instance_name", "instanceName", "name", "label", "id", "instanceId", "instance_id", "uuid");
+  if (!instanceName) return null;
+  // Nome amigável: o "name" do Flow ("Flow-whast empresa geral"); no wa-service
+  // "name" é o nome pedido na criação, só vale se diferir do nome Evolution.
+  const friendlyName = pick("friendly_name", "friendlyName", "display_name", "displayName", "label")
+    || (pick("name") && pick("name") !== instanceName ? pick("name") : "")
+    || instanceName;
+  // wa_instance_id é o UUID no wa-service. O id genérico só é esse UUID na
+  // fonte wa-service; na API do Flow ele é o id da linha do Flow e gravá-lo
+  // aqui faria o refresh chamar o wa-service com id errado (404 -> órfã).
+  const explicitWaId = pick("wa_instance_id", "waInstanceId", "wa_id", "waId");
+  const genericId = pick("id", "instanceId", "instance_id", "uuid");
+  const waInstanceId = UUID_RX.test(explicitWaId) ? explicitWaId
+    : (source === "wa" && UUID_RX.test(genericId) ? genericId : null);
+  const status = mapRemoteStatus(
+    inst.state ?? inst.status ?? inst.connectionStatus ?? inst.connection_state ?? inst.connectionState,
+  );
+  return { instanceName, friendlyName, waInstanceId, status, source, rawId: genericId || null };
+}
+
+function dedupeRemotes(remotes: any[]): any[] {
+  const byKey = new Map();
+  for (const r of remotes) {
+    if (!r) continue;
+    const keys = [
+      r.waInstanceId ? `wa:${r.waInstanceId.toLowerCase()}` : "",
+      `name:${r.instanceName.toLowerCase()}`,
+    ].filter(Boolean);
+    const foundKey = keys.find((k) => byKey.has(k));
+    if (!foundKey) {
+      byKey.set(keys[0], r);
+      for (const k of keys) byKey.set(k, r);
+      continue;
+    }
+    const prev = byKey.get(foundKey);
+    // Mesma instância nas duas fontes: nome amigável do Flow, id/status do wa.
+    const merged = {
+      ...prev,
+      friendlyName: r.source === "flow" && r.friendlyName !== r.instanceName ? r.friendlyName : prev.friendlyName,
+      waInstanceId: prev.waInstanceId ?? r.waInstanceId,
+      status: prev.status !== "unknown" ? prev.status : r.status,
+      source: prev.source === r.source ? prev.source : "wa+flow",
+    };
+    for (const k of [...keys, `name:${merged.instanceName.toLowerCase()}`,
+      merged.waInstanceId ? `wa:${merged.waInstanceId.toLowerCase()}` : ""]) {
+      if (k) byKey.set(k, merged);
+    }
+  }
+  return [...new Set(byKey.values())];
+}
+
+function planMirror(existing: any[], remotes: any[]) {
+  const inserts = [];
+  const updates = [];
+  const takenFriendly = new Map(
+    existing.map((row) => [String(row.friendly_name ?? "").trim().toLowerCase(), row.id]),
+  );
+  for (const remote of dedupeRemotes(remotes)) {
+    const match = existing.find((row) =>
+      (remote.waInstanceId && row.wa_instance_id === remote.waInstanceId) ||
+      String(row.instance_name ?? "").toLowerCase() === remote.instanceName.toLowerCase() ||
+      (remote.waInstanceId && row.instance_name === remote.waInstanceId) ||
+      (remote.friendlyName !== remote.instanceName &&
+        String(row.friendly_name ?? "").trim().toLowerCase() === remote.friendlyName.toLowerCase())
+    );
+    if (match) {
+      const patch = {};
+      if (remote.waInstanceId && match.wa_instance_id !== remote.waInstanceId) {
+        patch.wa_instance_id = remote.waInstanceId;
+      }
+      if (remote.status !== "unknown" && match.status !== remote.status) patch.status = remote.status;
+      // Só troca o nome exibido se ele ainda é o nome técnico espelhado;
+      // nome que o usuário editou no Booking nunca é sobrescrito.
+      const currentFriendly = String(match.friendly_name ?? "").trim();
+      if (remote.friendlyName !== remote.instanceName &&
+          (!currentFriendly || currentFriendly === match.instance_name)) {
+        patch.friendly_name = remote.friendlyName;
+      }
+      if (Object.keys(patch).length) updates.push({ id: match.id, patch, remote });
+      continue;
+    }
+    let friendly = remote.friendlyName;
+    if (takenFriendly.has(friendly.toLowerCase())) {
+      friendly = `${friendly} (Flow)`;
+      let n = 2;
+      while (takenFriendly.has(friendly.toLowerCase())) friendly = `${remote.friendlyName} (Flow ${n++})`;
+    }
+    takenFriendly.set(friendly.toLowerCase(), `new:${remote.instanceName}`);
+    inserts.push({ ...remote, friendlyName: friendly });
+  }
+  return { inserts, updates };
+}
+
+function shouldDeleteOrphan({ flowProvisioned, inventoryOk, flowOk, inventoryWaIds, flowWaIds, waInstanceId }: any): boolean {
+  // Nunca apaga com fonte indisponível: tenant divergente ou API fora do ar
+  // não pode virar exclusão da conexão espelhada.
+  if (!flowProvisioned || !inventoryOk || !flowOk || !waInstanceId) return false;
+  return !inventoryWaIds.has(waInstanceId) && !flowWaIds.has(waInstanceId);
+}
+// __PURE_MIRROR_END__
+
 // ─── Provisioning ───────────────────────────────────────────────────────────
 async function ensureTenantAndKey(
   supabase: SupabaseClient,
@@ -484,84 +633,121 @@ serve(async (req) => {
       const cred = await ensure();
       if ("errorResp" in cred) return cred.errorResp;
 
-      // Reconcilia o inventário do Booking com o tenant compartilhado.
-      // Assim, instâncias criadas no Flow passam a existir também no painel Booking.
-      // Regra (Luis, 2026-12-23): só sincroniza se o Flow estiver provisionado
-      // para esta empresa (chatbot_integration.talkmap_provisioned). Empresa só
-      // com Booking, sem chatbot, funciona sozinha e nada é espelhado/apagado.
-      // Com Flow provisionado, sincroniza mesmo offline/desconectada.
-      // Só fazemos isso após uma listagem bem-sucedida; falha da API não apaga dados.
+      // Reconcilia Booking <-> Flow. Regra (Luis, 2026-12-23): só sincroniza
+      // se o Flow estiver provisionado para esta empresa
+      // (chatbot_integration.talkmap_provisioned). Empresa só com Booking,
+      // sem chatbot, funciona sozinha e nada é espelhado/apagado. Com Flow
+      // provisionado, sincroniza mesmo offline/desconectada.
+      // Fontes (ver helpers puros no topo): inventário do wa-service E API
+      // do Flow — o tenant do wa-service pode divergir entre os painéis.
       const { data: flowLink } = await supabase.from("chatbot_integration")
-        .select("talkmap_provisioned").eq("company_id", company_id).maybeSingle();
+        .select("talkmap_provisioned, flow_api_key, flow_api_base_url")
+        .eq("company_id", company_id).maybeSingle();
       const flowProvisioned = flowLink?.talkmap_provisioned === true;
+
+      const syncErrors: string[] = [];
       let mirrored = 0;
-      // O wa-service lista o inventário do tenant em /v1/instances/all-instances
-      // (mesma rota que o Flow usa); GET /v1/instances não é o inventário.
-      const inventory = flowProvisioned
-        ? await waFetch(cred.apiKey, "/v1/instances/all-instances")
-        : { ok: false, status: 0, body: null, raw: "" };
-      if (inventory.ok) {
-        const rawInventory = inventory.body as any;
-        const remoteInstances: any[] = Array.isArray(rawInventory)
-          ? rawInventory
-          : Array.isArray(rawInventory?.instances)
-            ? rawInventory.instances
-            : Array.isArray(rawInventory?.data)
-              ? rawInventory.data
-              : [];
-        const { data: existingRows } = await supabase.from("whatsapp_instances")
-          .select("id, wa_instance_id, instance_name")
+      let inventoryOk = false;
+      let inventoryStatus = 0;
+      let flowOk = false;
+      let flowStatus = 0;
+      let flowSkipped = !flowProvisioned;
+      const inventoryWaIds = new Set<string>();
+      const flowWaIds = new Set<string>();
+      let inventoryCount = 0;
+      let flowCount = 0;
+
+      if (flowProvisioned) {
+        const flowBase = String(flowLink?.flow_api_base_url || "https://api-flowbuilder.zailom.com/functions/v1/flow-api").replace(/\/$/, "");
+        const flowKey = String(flowLink?.flow_api_key || "");
+        const [inventory, flowList] = await Promise.all([
+          waFetch(cred.apiKey, "/v1/instances/all-instances").catch((e) => {
+            syncErrors.push(`wa_inventory:${(e as Error).message}`);
+            return { ok: false, status: 0, body: null, raw: "" };
+          }),
+          flowKey
+            ? fetch(`${flowBase}/v1/instances`, {
+                headers: {
+                  "Authorization": `Bearer ${flowKey}`,
+                  "x-flow-api-key": flowKey,
+                  "Content-Type": "application/json",
+                },
+              }).then(async (res) => {
+                const raw = await res.text();
+                let body: unknown = null;
+                try { body = raw ? JSON.parse(raw) : null; } catch { body = { raw }; }
+                return { ok: res.ok, status: res.status, body };
+              }).catch((e) => {
+                syncErrors.push(`flow_instances:${(e as Error).message}`);
+                return { ok: false, status: 0, body: null };
+              })
+            : Promise.resolve(null),
+        ]);
+
+        inventoryOk = inventory.ok;
+        inventoryStatus = inventory.status;
+        if (!inventory.ok) {
+          syncErrors.push(`wa_inventory_http_${inventory.status}`);
+          console.warn("[refresh-status] wa inventory unavailable:", inventory.status, inventory.body);
+        }
+        if (flowList === null) {
+          flowSkipped = true;
+          syncErrors.push("flow_api_key_missing");
+        } else {
+          flowOk = flowList.ok;
+          flowStatus = flowList.status;
+          if (!flowList.ok) {
+            syncErrors.push(`flow_instances_http_${flowList.status}`);
+            console.warn("[refresh-status] Flow instances unavailable:", flowList.status, flowList.body);
+          }
+        }
+
+        const waRemotes = inventoryOk
+          ? extractInstanceList(inventory.body).map((raw: any) => normalizeRemoteInstance(raw, "wa")).filter(Boolean)
+          : [];
+        const flowRemotes = flowOk
+          ? extractInstanceList((flowList as any)?.body).map((raw: any) => normalizeRemoteInstance(raw, "flow")).filter(Boolean)
+          : [];
+        inventoryCount = waRemotes.length;
+        flowCount = flowRemotes.length;
+        for (const r of waRemotes) if (r.waInstanceId) inventoryWaIds.add(r.waInstanceId);
+        for (const r of flowRemotes) if (r.waInstanceId) flowWaIds.add(r.waInstanceId);
+
+        const { data: existingRows, error: existingErr } = await supabase.from("whatsapp_instances")
+          .select("id, wa_instance_id, instance_name, friendly_name, status")
           .eq("company_id", company_id);
+        if (existingErr) throw existingErr;
         const existing = (existingRows ?? []) as Array<{
           id: string; wa_instance_id: string | null; instance_name: string;
+          friendly_name: string | null; status: string;
         }>;
 
-        for (const raw of remoteInstances) {
-          const inst = (raw?.instance && typeof raw.instance === "object") ? raw.instance : raw;
-          const remoteId = String(inst?.id ?? inst?.instanceId ?? inst?.instance_id ?? inst?.uuid ?? "");
-          const remoteName = String(inst?.evolution_instance_name ?? inst?.evolutionInstanceName ?? inst?.instanceName ?? inst?.instance_name ?? inst?.name ?? inst?.label ?? remoteId).trim();
-          if (!remoteName) continue;
-
-          const alreadyKnown = existing.some((row) =>
-            (remoteId && row.wa_instance_id === remoteId) ||
-            row.instance_name === remoteName ||
-            (remoteId && row.instance_name === remoteId)
-          );
-          if (alreadyKnown) continue;
-
-          const rawState = String(
-            inst?.state ?? inst?.status ?? inst?.connectionStatus ?? raw?.state ?? raw?.status ?? "",
-          ).trim().toLowerCase();
-          const status =
-            ["open", "connected", "online", "authenticated", "ready"].includes(rawState) ? "connected"
-            : ["close", "closed", "disconnected", "offline"].includes(rawState) ? "disconnected"
-            : ["qrcode", "qr", "qr_code", "waiting_qr"].includes(rawState) ? "qrcode"
-            : ["connecting", "pairing", "connection_pending"].includes(rawState) ? "connecting"
-            : "unknown";
-
-          const { data: inserted, error: insertError } = await supabase.from("whatsapp_instances")
-            .upsert({
-              company_id,
-              provider: "evolution",
-              instance_name: remoteName,
-              friendly_name: remoteName,
-              // wa_instance_id é UUID no Booking; nome de instância não entra aqui.
-              wa_instance_id: /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(remoteId) ? remoteId : null,
-              status,
-              metadata: { created_via: "flow", shared_remote: true, wa_service_snapshot: raw },
-              last_synced_at: new Date().toISOString(),
-            }, { onConflict: "company_id,instance_name", ignoreDuplicates: true })
-            .select("id, wa_instance_id, instance_name")
-            .maybeSingle();
+        const plan = planMirror(existing, [...waRemotes, ...flowRemotes]);
+        for (const remote of plan.inserts) {
+          const { error: insertError } = await supabase.from("whatsapp_instances").insert({
+            company_id,
+            provider: "evolution",
+            instance_name: remote.instanceName,
+            friendly_name: remote.friendlyName,
+            wa_instance_id: remote.waInstanceId,
+            status: remote.status,
+            metadata: { created_via: remote.source === "wa" ? "flow" : remote.source, shared_remote: true },
+            last_synced_at: new Date().toISOString(),
+          });
           if (insertError) {
-            console.warn("[refresh-status] could not mirror Flow instance:", remoteName, insertError.message);
-          } else if (inserted) {
-            existing.push(inserted as { id: string; wa_instance_id: string | null; instance_name: string });
+            // Não engole: o painel mostra o erro em vez de "Sincronizadas 1".
+            syncErrors.push(`mirror_insert:${remote.instanceName}:${insertError.message}`);
+            console.warn("[refresh-status] could not mirror instance:", remote.instanceName, insertError.message);
+          } else {
             mirrored++;
           }
         }
-      } else {
-        console.warn("[refresh-status] shared instance inventory unavailable:", inventory.status, inventory.body);
+        for (const upd of plan.updates) {
+          const { error: updateError } = await supabase.from("whatsapp_instances")
+            .update({ ...upd.patch, last_synced_at: new Date().toISOString() })
+            .eq("id", upd.id).eq("company_id", company_id);
+          if (updateError) syncErrors.push(`mirror_update:${upd.id}:${updateError.message}`);
+        }
       }
 
       const q = supabase.from("whatsapp_instances")
@@ -572,18 +758,21 @@ serve(async (req) => {
       for (const r of (rows ?? []) as { id: string; wa_instance_id: string | null }[]) {
         if (!r.wa_instance_id) continue;
         const res = await waFetch(cred.apiKey, `/v1/instances/${r.wa_instance_id}/refresh-status`, { method: "POST" });
-        if (res.status === 404 && flowProvisioned) {
-          // A instância foi excluída no outro painel (Flow) ou diretamente no wa-service.
-          // Remova o registro órfão do Booking durante a reconciliação.
-          const { error: orphanErr } = await supabase.from("whatsapp_instances")
-            .delete().eq("id", r.id).eq("company_id", company_id);
-          if (!orphanErr) updated++;
-          else console.error("[refresh-status] failed to remove orphan instance:", orphanErr.message);
+        if (res.status === 404) {
+          // Só apaga órfã com as duas fontes OK e o id ausente nas duas.
+          if (shouldDeleteOrphan({
+            flowProvisioned, inventoryOk, flowOk, inventoryWaIds, flowWaIds,
+            waInstanceId: r.wa_instance_id,
+          })) {
+            const { error: orphanErr } = await supabase.from("whatsapp_instances")
+              .delete().eq("id", r.id).eq("company_id", company_id);
+            if (!orphanErr) updated++;
+            else console.error("[refresh-status] failed to remove orphan instance:", orphanErr.message);
+          }
           continue;
         }
         if (!res.ok) continue;
         const b = res.body as Record<string, unknown> | null;
-        console.log("[refresh-status] raw body:", JSON.stringify(b));
         const rawState =
           ((b?.instance as Record<string, unknown> | undefined)?.state as string | undefined) ??
           ((b?.instance as Record<string, unknown> | undefined)?.connectionStatus as string | undefined) ??
@@ -592,21 +781,13 @@ serve(async (req) => {
           (b?.connectionStatus as string | undefined) ??
           (b?.status as string | undefined) ??
           "unknown";
-        const state = String(rawState).trim().toLowerCase();
-        const mapped =
-          ["open", "connected", "online", "open_connection", "connection_open"].includes(state) ? "connected"
-          : ["close", "closed", "disconnected", "offline", "connection_closed"].includes(state) ? "disconnected"
-          : ["connecting", "pairing", "connecting...", "connection_pending"].includes(state) ? "connecting"
-          : ["qrcode", "qr", "qr_code", "waiting_qr"].includes(state) ? "qrcode"
-          : "unknown";
+        const mapped = mapRemoteStatus(rawState);
 
         // Deep-scan any string field that looks like a phone / jid.
         const phoneKeyRx = /(number|phone|owner|jid|wid|msisdn|remotejid|user|me|wuid)/i;
         const digitsOnly = (v: unknown) => {
           if (v == null) return null;
           const raw = String(v).trim();
-          // Evolution may return the connected WhatsApp identity as a JID,
-          // e.g. 5511999999999@s.whatsapp.net or 5511999999999:12@s.whatsapp.net.
           const jid = raw.match(/^([0-9]{10,15})(?::[0-9]+)?@s\.whatsapp\.net$/i);
           if (jid) return jid[1];
           const d = raw.split("@")[0].split(":")[0].replace(/\D/g, "");
@@ -616,7 +797,6 @@ serve(async (req) => {
           if (val == null) return null;
           if (typeof val === "string" || typeof val === "number") {
             const raw = String(val).trim();
-            // Some Evolution responses put the WhatsApp JID under a generic "id" key.
             if (/@s\.whatsapp\.net$/i.test(raw)) return digitsOnly(raw);
             if (phoneKeyRx.test(keyHint)) return digitsOnly(raw);
             return null;
@@ -627,7 +807,6 @@ serve(async (req) => {
           }
           if (typeof val === "object") {
             const record = val as Record<string, unknown>;
-            // Common Evolution identity shapes: { me: { id: "..." } }, { user: { id: "..." } }.
             for (const key of ["me", "user", "owner", "wid", "jid", "wuid", "phone", "number"]) {
               if (key in record) {
                 const found = findPhone(record[key], key);
@@ -653,7 +832,18 @@ serve(async (req) => {
         updated++;
       }
 
-      return json({ success: true, updated });
+      const { count: total } = await supabase.from("whatsapp_instances")
+        .select("id", { count: "exact", head: true }).eq("company_id", company_id);
+      return json({
+        success: true,
+        updated,
+        mirrored,
+        total: total ?? (rows ?? []).length,
+        flow_provisioned: flowProvisioned,
+        inventory: { ok: inventoryOk, status: inventoryStatus, count: inventoryCount },
+        flow: { ok: flowOk, status: flowStatus, count: flowCount, skipped: flowSkipped },
+        errors: syncErrors,
+      });
     }
 
     // ---------- SEND TEST ------------------------------------------------

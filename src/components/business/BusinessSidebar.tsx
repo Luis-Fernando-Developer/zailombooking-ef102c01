@@ -121,7 +121,14 @@ interface BusinessSidebarProps {
 }
 
 export function BusinessSidebar({ companySlug, companyName, companyId, userRole, currentUser }: BusinessSidebarProps) {
-  const { state } = useSidebar();
+  const { state, isMobile, setOpenMobile } = useSidebar();
+  // "collapsed" é estado do desktop. No celular a sidebar abre em Sheet e
+  // precisa vir expandida: antes, na tela do Flow (embed, sidebar nasce
+  // colapsada) o menu mobile mostrava só ícones e o submenu nem era
+  // renderizado, então clicar no pai não abria as opções.
+  const collapsed = state === "collapsed" && !isMobile;
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
+  const closeMobileMenu = () => { if (isMobile) setOpenMobile(false); };
   const location = useLocation();
   const navigate = useNavigate();
   const { toast } = useToast();
@@ -308,7 +315,7 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
           <div className="absolute top-auto right-2 bottom-2 min-[649px]:top-2 min-[649px]:bottom-auto z-20">
             <SidebarTrigger className="h-7 w-7 text-foreground hover:bg-primary/10" />
           </div>
-          {state !== "collapsed" ? (
+          {!collapsed ? (
             <div className="w-full pr-9 transition-all duration-500 opacity-100 scale-100">
               <BookingLogo showText={false} className="mb-2" />
               <h2 className="font-semibold text-gradient truncate">{companyName}</h2>
@@ -321,24 +328,23 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
 
         <div className="overflow-y-auto flex-1 min-h-0 scrollbar-none">
           <SidebarGroup>
-            <SidebarGroupLabel className={state === "collapsed" ? "sr-only" : "transition-opacity duration-500"}>Menu Principal</SidebarGroupLabel>
+            <SidebarGroupLabel className={collapsed ? "sr-only" : "transition-opacity duration-500"}>Menu Principal</SidebarGroupLabel>
             <SidebarGroupContent>
-              <SidebarMenu className={state === "collapsed" ? "flex flex-col items-center" : ""}>
+              <SidebarMenu className={collapsed ? "flex flex-col items-center" : ""}>
                 {allowedMenuItems.map((item) => {
                   const parentBadge = badges[item.title];
                   if (item.children && item.children.length > 0) {
                     const childActive = item.children.some((c) => isActive(c.url));
-                    const collapsed = state === "collapsed";
                     const childrenBadgeTotal = item.children.reduce((sum, c) => sum + (badges[c.title]?.count ?? 0), parentBadge?.count ?? 0);
                     const childrenWorstSev = item.children.some((c) => badges[c.title]?.severity === "red") || parentBadge?.severity === "red" ? "red" : "yellow";
                     const groupBadge: BadgeInfo | undefined = childrenBadgeTotal > 0 ? { count: childrenBadgeTotal, severity: childrenWorstSev as "red" | "yellow" } : undefined;
                     return (
-                      <Collapsible key={item.title} defaultOpen={childActive} className="w-full">
+                      <Collapsible key={item.title} open={openGroups[item.title] ?? childActive} onOpenChange={(open) => setOpenGroups((prev) => ({ ...prev, [item.title]: open }))} className="w-full">
                         <SidebarMenuItem className={collapsed ? "flex justify-center w-full" : ""}>
                           <CollapsibleTrigger asChild>
                             <SidebarMenuButton isActive={childActive} className={cn("relative flex items-center gap-3 px-3 py-2 rounded-lg transition-all duration-300", collapsed ? "justify-center group-data-[collapsible=icon]:!size-10 group-data-[collapsible=icon]:!p-0" : "w-full", getNavCls(childActive))}>
                               <span className="relative"><item.icon className="w-5 h-5 flex-shrink-0" />{collapsed && collapsedBadgeDot(groupBadge)}</span>
-                              {!collapsed && <><span className="flex-1 text-left transition-opacity duration-500">{item.title}</span>{renderBadge(groupBadge)}<ChevronDown className="w-4 h-4 ml-1 transition-transform duration-300 data-[state=open]:rotate-180" /></>}
+                              {!collapsed && <><span className="flex-1 text-left transition-opacity duration-500">{item.title}</span>{renderBadge(groupBadge)}<ChevronDown className={cn("w-4 h-4 ml-1 transition-transform duration-300", (openGroups[item.title] ?? childActive) && "rotate-180")} /></>}
                             </SidebarMenuButton>
                           </CollapsibleTrigger>
                           {!collapsed && (
@@ -347,7 +353,7 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
                                 {item.children.map((child) => {
                                   const childBadge = badges[child.title];
                                   return (
-                                    <NavLink key={child.title} to={`${basePath}${child.url}`} className={({ isActive: navActive }) => `flex items-center gap-2 px-3 py-1.5 rounded-md text-sm transition-colors ${getNavCls(navActive || isActive(child.url))}`}>
+                                    <NavLink key={child.title} onClick={closeMobileMenu} to={`${basePath}${child.url}`} className={({ isActive: navActive }) => `flex items-center gap-2 px-3 py-1.5 rounded-md text-sm transition-colors ${getNavCls(navActive || isActive(child.url))}`}>
                                       <child.icon className="w-4 h-4" /><span className="flex-1">{child.title}</span>{renderBadge(childBadge)}
                                     </NavLink>
                                   );
@@ -361,11 +367,11 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
                   }
                   const itemActive = isActive(item.url);
                   return (
-                    <SidebarMenuItem key={item.title} className={state === "collapsed" ? "flex justify-center w-full" : ""}>
-                      <SidebarMenuButton asChild isActive={itemActive} className={cn("relative flex items-center gap-3 px-3 py-2 rounded-lg transition-all duration-300", state === "collapsed" ? "justify-center group-data-[collapsible=icon]:!size-10 group-data-[collapsible=icon]:!p-0" : "w-full", getNavCls(itemActive))}>
-                        <NavLink to={`${basePath}${item.url}`}>
-                          <span className="relative"><item.icon className="w-5 h-5 flex-shrink-0" />{state === "collapsed" && collapsedBadgeDot(parentBadge)}</span>
-                          {state !== "collapsed" && <><span className="flex-1 transition-opacity duration-500">{item.title}</span>{renderBadge(parentBadge)}</>}
+                    <SidebarMenuItem key={item.title} className={collapsed ? "flex justify-center w-full" : ""}>
+                      <SidebarMenuButton asChild isActive={itemActive} className={cn("relative flex items-center gap-3 px-3 py-2 rounded-lg transition-all duration-300", collapsed ? "justify-center group-data-[collapsible=icon]:!size-10 group-data-[collapsible=icon]:!p-0" : "w-full", getNavCls(itemActive))}>
+                        <NavLink onClick={closeMobileMenu} to={`${basePath}${item.url}`}>
+                          <span className="relative"><item.icon className="w-5 h-5 flex-shrink-0" />{collapsed && collapsedBadgeDot(parentBadge)}</span>
+                          {!collapsed && <><span className="flex-1 transition-opacity duration-500">{item.title}</span>{renderBadge(parentBadge)}</>}
                         </NavLink>
                       </SidebarMenuButton>
                     </SidebarMenuItem>
@@ -380,25 +386,25 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
           <SidebarGroup>
             <SidebarGroupContent>
               <SidebarMenu>
-                <SidebarMenuItem className={state === "collapsed" ? "flex justify-center w-full" : ""}>
-                  <SidebarMenuButton asChild isActive={isActive("/admin/perfil")} className={cn("relative flex items-center gap-3 px-3 py-2 rounded-lg transition-all duration-300", state === "collapsed" ? "justify-center group-data-[collapsible=icon]:!size-10 group-data-[collapsible=icon]:!p-0" : "w-full", getNavCls(isActive("/admin/perfil")))}>
-                    <NavLink to={`${basePath}/admin/perfil`}>
+                <SidebarMenuItem className={collapsed ? "flex justify-center w-full" : ""}>
+                  <SidebarMenuButton asChild isActive={isActive("/admin/perfil")} className={cn("relative flex items-center gap-3 px-3 py-2 rounded-lg transition-all duration-300", collapsed ? "justify-center group-data-[collapsible=icon]:!size-10 group-data-[collapsible=icon]:!p-0" : "w-full", getNavCls(isActive("/admin/perfil")))}>
+                    <NavLink onClick={closeMobileMenu} to={`${basePath}/admin/perfil`}>
                       <User className="w-5 h-5 flex-shrink-0" />
-                      {state !== "collapsed" && <span className="flex-1">Meu Perfil</span>}
+                      {!collapsed && <span className="flex-1">Meu Perfil</span>}
                     </NavLink>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
-                <SidebarMenuItem className={state === "collapsed" ? "flex justify-center w-full" : ""}>
+                <SidebarMenuItem className={collapsed ? "flex justify-center w-full" : ""}>
                   <SidebarMenuButton
                     type="button"
                     onClick={handleLogout}
                     className={cn(
                       "relative flex items-center gap-3 px-3 py-2 rounded-lg transition-all duration-300 border-l-4 border-l-transparent hover:bg-destructive/10 hover:text-destructive",
-                      state === "collapsed" ? "justify-center group-data-[collapsible=icon]:!size-10 group-data-[collapsible=icon]:!p-0" : "w-full"
+                      collapsed ? "justify-center group-data-[collapsible=icon]:!size-10 group-data-[collapsible=icon]:!p-0" : "w-full"
                     )}
                   >
                     <LogOut className="w-5 h-5 flex-shrink-0" />
-                    {state !== "collapsed" && <span className="flex-1 text-left">Sair</span>}
+                    {!collapsed && <span className="flex-1 text-left">Sair</span>}
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               </SidebarMenu>

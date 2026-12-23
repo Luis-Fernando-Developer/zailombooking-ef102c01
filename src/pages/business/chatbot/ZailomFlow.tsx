@@ -228,8 +228,8 @@ export default function ChatbotZailomFlow() {
         ref={iframeRef}
         src={iframeSrc ?? undefined}
         title="ZailomFlow Builder"
-        className="w-full h-full border-0"
-        allow="clipboard-read; clipboard-write"
+        className="block w-full flex-1 min-h-0 min-w-0 border-0"
+        allow="clipboard-read; clipboard-write; fullscreen"
       />
     </BusinessLayout>
   );

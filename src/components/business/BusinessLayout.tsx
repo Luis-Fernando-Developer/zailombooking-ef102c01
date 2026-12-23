@@ -76,6 +76,8 @@ export function BusinessLayout({
     }
   };
 
+  // Sem header (embed do Flow), o botão mobile fica no canto inferior:
+  // no topo ele cobria o botão de menu do Flow dentro do iframe.
   return (
     <SidebarProvider defaultOpen={!hideHeader} className="min-h-screen flex w-full">
       <PlatformNotificationModal companyId={companyId} />
@@ -114,7 +116,7 @@ export function BusinessLayout({
             </div>
           </header>
         ) : (
-          <div className="absolute top-4 left-4 z-50 md:hidden">
+          <div className="absolute bottom-4 left-4 z-50 md:hidden">
             <SidebarTrigger className="text-foreground hover:bg-primary/10 bg-card/80 backdrop-blur-md border border-primary/20 rounded-md p-2" />
           </div>
         )}
