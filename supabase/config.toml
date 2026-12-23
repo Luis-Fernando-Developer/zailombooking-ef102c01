@@ -60,3 +60,6 @@ verify_jwt = false
 
 [functions.zailom-pay-webhook]
 verify_jwt = false
+
+[functions.company-ownership]
+verify_jwt = false

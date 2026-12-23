@@ -131,6 +131,8 @@ serve(async (req) => {
     }
 
     const c = body.company;
+    // Posse inicial: o e-mail que confirma a criação e recebe os avisos.
+    if (c.possession_email) c.owner_email = c.possession_email;
     const required = ["name", "slug", "owner_name", "owner_email", "cpf_cnpj"];
     for (const k of required) {
       if (!c[k]) return json({ ok: false, error: `Campo ${k} é obrigatório.` }, 200);
@@ -264,7 +266,9 @@ serve(async (req) => {
       booking_subdomain: c.booking_subdomain ?? null,
       custom_domain: c.custom_domain ?? null,
       owner_name: c.owner_name,
-      owner_email: c.owner_email,
+      owner_email: c.possession_email || c.owner_email,
+      slogan: c.slogan ?? null,
+      company_email: c.company_email ?? null,
       owner_phone: c.owner_phone ?? null,
       owner_cpf: c.cpf_cnpj,
       cnpj: c.cnpj ?? null,
@@ -278,6 +282,8 @@ serve(async (req) => {
     // empresa nasce com o default do banco ('active') e o cadastro é liberado
     // sem pagamento — exatamente o bug que estamos corrigindo.
     const optionalKeys = [
+      "slogan",
+      "company_email",
       "billing_period",
       "plan_id",
       "company_niche",
@@ -383,6 +389,20 @@ serve(async (req) => {
       await admin.from("companies").delete().eq("id", companyId);
       if (createdNewAuthUser && userId) await admin.auth.admin.deleteUser(userId).catch(() => {});
       return json({ ok: false, error: ownerAccess?.error || ownerAccessError?.message || "Falha ao criar a credencial empresarial." }, 200);
+    }
+    // Posse temporária (2326): quem cadastra recebe a posse inicial por
+    // e-mail e, ao confirmar a criação, tem 24h para vincular o
+    // proprietário real (só menu Colaboradores). Empresas existentes
+    // não têm claim e não entram neste fluxo.
+    {
+      const { error: claimError } = await admin.from("company_ownership_claims").insert({
+        company_id: companyId,
+        status: "awaiting_company_confirmation",
+        possession_email: String(c.possession_email || c.owner_email).trim().toLowerCase(),
+        possession_user_id: userId,
+        possession_employee_id: ownerAccess?.employee_id ?? null,
+      });
+      if (claimError) console.error("[signup-with-payment] claim de posse:", claimError.message);
     }
     // 5) Assinatura no Asaas ---------------------------------------------
     const ASAAS_API_KEY = (await getGatewayConfig(admin, "asaas", "ASAAS_API_KEY") ?? "").trim();

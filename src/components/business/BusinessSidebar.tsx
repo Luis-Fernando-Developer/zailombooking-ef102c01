@@ -105,7 +105,7 @@ const menuItems: MenuItem[] = [
   },
   { title: "Relatórios", url: "/admin/relatorios", icon: BarChart3, permission: "reports.view_basic" },
   { title: "Financeiro", url: "/admin/financeiro", icon: Wallet, permission: "finance.view" },
-  { title: "Carteira", url: "/admin/carteira", icon: Wallet, permission: "finance.view" },
+  { title: "Carteira da empresa", url: "/admin/carteira", icon: Wallet, permission: "finance.view" },
   { title: "Sócios", url: "/admin/socios", icon: Handshake, permission: "finance.view" },
   { title: "Minha Carteira", url: "/admin/minha-carteira", icon: Wallet, permission: "wallet.own" },
   { title: "Meu investimento", url: "/admin/meu-investimento", icon: Handshake, permission: "partner.own" },
@@ -150,6 +150,7 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
   const [isAutonomous, setIsAutonomous] = useState(false);
   const [isPartner, setIsPartner] = useState(false);
   const [isEmployee, setIsEmployee] = useState(false);
+  const [ownershipStatus, setOwnershipStatus] = useState<string | null>(null);
   useEffect(() => {
     if (!companyId || !sidebarUser?.id) {
       setIsAutonomous(false);
@@ -170,6 +171,13 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
           p.user_id === sidebarUser?.id ||
           (p.email && String(p.email).trim().toLowerCase() === email)));
       });
+    // Posse temporária: só Colaboradores até vincular o proprietário real.
+    (supabase as any)
+      .from("company_ownership_claims")
+      .select("status")
+      .eq("company_id", companyId)
+      .maybeSingle()
+      .then(({ data }: any) => { if (!cancelled) setOwnershipStatus(data?.status ?? null); });
     supabase
       .from("employees")
       .select("employee_type")
@@ -279,7 +287,10 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
     return hasPermission(permission);
   };
 
-  const allowedMenuItems = permissionsLoading && effectiveUserRole !== 'owner' && effectiveUserRole !== 'admin'
+  const temporaryOwnership = ownershipStatus === 'temporary' || ownershipStatus === 'awaiting_real_owner';
+  const allowedMenuItems = temporaryOwnership
+    ? menuItems.filter((item) => item.url === '/admin/colaboradores')
+    : permissionsLoading && effectiveUserRole !== 'owner' && effectiveUserRole !== 'admin'
     ? []
     : menuItems
         .map((item) => {

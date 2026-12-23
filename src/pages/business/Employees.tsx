@@ -2,6 +2,8 @@ import { useState, useEffect } from "react";
 import { useParams } from "react-router-dom";
 import { BusinessLayout } from "@/components/business/BusinessLayout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -37,6 +39,9 @@ export default function BusinessEmployees() {
   const [editDialogOpen, setEditDialogOpen] = useState(false);
   const [selfDialogOpen, setSelfDialogOpen] = useState(false);
   const [canManagePermissions, setCanManagePermissions] = useState(false);
+  const [ownership, setOwnership] = useState<any>(null);
+  const [realOwner, setRealOwner] = useState({ name: "", email: "", document: "" });
+  const [linkingOwner, setLinkingOwner] = useState(false);
   const [resendingInviteId, setResendingInviteId] = useState<string | null>(null);
   const { toast } = useToast();
   const hr = useHrStructure(company?.id ?? null);
@@ -74,6 +79,8 @@ export default function BusinessEmployees() {
       const { data: companyData } = await supabase.from('companies').select('*').eq('slug', slug).single();
       if (!companyData) return;
       setCompany(companyData);
+      const { data: claim } = await (supabase as any).from('company_ownership_claims').select('*').eq('company_id', companyData.id).maybeSingle();
+      setOwnership(claim ?? null);
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return;
       setCurrentUser(user);
@@ -102,6 +109,22 @@ export default function BusinessEmployees() {
       console.error('Error fetching data:', error);
       toast({ title: "Erro", description: "Erro ao carregar dados", variant: "destructive" });
     } finally { setLoading(false); }
+  };
+
+  const linkRealOwner = async () => {
+    if (!company || linkingOwner) return;
+    setLinkingOwner(true);
+    try {
+      const { data, error } = await supabase.functions.invoke("company-ownership", {
+        body: { action: "link_real_owner", company_id: company.id, ...realOwner },
+      });
+      if (error || !data?.success) throw new Error(data?.error || "Não foi possível vincular o proprietário.");
+      toast({ title: data.permanent ? "Proprietário permanente vinculado" : "Convite enviado ao proprietário real",
+        description: data.permanent ? "Os menus da empresa foram liberados." : "Ele tem 24 horas para confirmar pelo e-mail e criar a senha dele." });
+      await fetchData();
+    } catch (e: any) {
+      toast({ title: "Não foi possível vincular", description: e.message, variant: "destructive" });
+    } finally { setLinkingOwner(false); }
   };
 
   const getRoleBadge = (role: string) => {
@@ -179,6 +202,31 @@ export default function BusinessEmployees() {
           <div><h1 className="text-3xl font-bold text-gradient">Colaboradores</h1><p className="text-muted-foreground">Gerencie a equipe da sua empresa</p></div>
           {canAddEmployees && <AddEmployeeDialog companyId={company.id} onEmployeeAdded={fetchData} />}
         </div>
+        {(ownership?.status === 'temporary' || ownership?.status === 'awaiting_real_owner') && (
+          <Card className="mb-6 border-amber-500/60">
+            <CardHeader><CardTitle>Você é o proprietário temporário desta empresa</CardTitle></CardHeader>
+            <CardContent className="space-y-4">
+              <p className="text-sm text-muted-foreground">
+                {ownership.status === 'temporary'
+                  ? <>Os outros menus ficam bloqueados até você cadastrar o proprietário real aqui em Colaboradores. Prazo: <strong>{ownership.link_deadline_at ? new Date(ownership.link_deadline_at).toLocaleString("pt-BR") : "24 horas"}</strong>. Se for você mesmo, use o mesmo e-mail da posse inicial e vira permanente na hora.</>
+                  : <>Proprietário real vinculado ({ownership.real_owner_email}). Ele tem até <strong>{ownership.activation_deadline_at ? new Date(ownership.activation_deadline_at).toLocaleString("pt-BR") : "24 horas"}</strong> para confirmar pelo e-mail e criar a senha dele. Se não confirmar, o cadastro é encerrado e o valor pago é reembolsado.</>}
+              </p>
+              {ownership.status === 'temporary' && (
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="space-y-1"><Label htmlFor="real-owner-name">Nome do proprietário real</Label>
+                    <Input id="real-owner-name" value={realOwner.name} onChange={(e) => setRealOwner({ ...realOwner, name: e.target.value })} /></div>
+                  <div className="space-y-1"><Label htmlFor="real-owner-email">E-mail do proprietário real</Label>
+                    <Input id="real-owner-email" type="email" value={realOwner.email} onChange={(e) => setRealOwner({ ...realOwner, email: e.target.value })} /></div>
+                  <div className="space-y-1"><Label htmlFor="real-owner-document">CPF do proprietário real</Label>
+                    <Input id="real-owner-document" value={realOwner.document} onChange={(e) => setRealOwner({ ...realOwner, document: e.target.value })} /></div>
+                  <Button onClick={linkRealOwner} disabled={linkingOwner || !realOwner.name.trim() || !realOwner.email.includes("@")}>
+                    {linkingOwner ? "Vinculando..." : "Vincular proprietário real"}
+                  </Button>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
         <div className="grid gap-6">
           {employees.map((employee) => (
             <Card key={employee.id}>

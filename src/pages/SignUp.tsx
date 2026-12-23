@@ -90,6 +90,9 @@ export default function SignUp() {
     ownerName: "",
     ownerCpf: "",
     ownerMail: "",
+    companySlogan: "",
+    companyEmail: "",
+    possessionEmail: "",
     ownerPhone: "",
     companyCnpj: "",
     companySegment: "",
@@ -314,7 +317,10 @@ export default function SignUp() {
           booking_subdomain: bookingUrlType === "subdomain" ? bookingSubdomain.trim().toLowerCase() : null,
           custom_domain: bookingUrlType === "custom_domain" ? customDomain.trim().toLowerCase() : null,
           owner_name: formData.ownerName,
-          owner_email: formData.ownerMail,
+          owner_email: formData.possessionEmail || formData.ownerMail,
+          possession_email: formData.possessionEmail || formData.ownerMail,
+          company_email: formData.companyEmail || null,
+          slogan: formData.companySlogan || null,
           owner_phone: formData.ownerPhone || null,
           cpf_cnpj: cpfCnpj,
           cnpj: formData.companyCnpj || null,
@@ -556,12 +562,22 @@ export default function SignUp() {
                 )}
               </div>
 
+              <div className="space-y-2">
+                <Label htmlFor="companySlogan">Slogan da Empresa</Label>
+                <Input id="companySlogan" placeholder="Ex: Seu estilo, nosso cuidado" value={formData.companySlogan} onChange={(e) => handleInputChange("companySlogan", e.target.value)} className="bg-background/50 border-primary/30 focus:border-primary" />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="companyEmail">E-mail da Empresa</Label>
+                <Input id="companyEmail" type="email" placeholder="contato@empresa.com" value={formData.companyEmail} onChange={(e) => handleInputChange("companyEmail", e.target.value)} className="bg-background/50 border-primary/30 focus:border-primary" />
+                <p className="text-xs text-muted-foreground">Dados da empresa ficam separados dos dados de quem terá a posse inicial. Quem cadastrar recebe a posse temporária por e-mail e terá 24 horas, após confirmar a criação, para vincular o proprietário real.</p>
+              </div>
+
               {/* Email */}
               <div className="space-y-2">
-                <Label htmlFor="ownerMail">Email da Empresa *</Label>
+                <Label htmlFor="ownerMail">E-mail de quem terá a posse inicial da empresa *</Label>
                 <div className="relative">
                   <Mail className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground w-4 h-4" />
-                  <Input id="ownerMail" type="email" placeholder="empresa@exemplo.com" value={formData.ownerMail} onChange={(e) => handleInputChange("ownerMail", e.target.value)} className="pl-10 bg-background/50 border-primary/30 focus:border-primary" required />
+                  <Input id="ownerMail" type="email" placeholder="empresa@exemplo.com" value={formData.ownerMail} onChange={(e) => { handleInputChange("ownerMail", e.target.value); handleInputChange("possessionEmail", e.target.value); }} className="pl-10 bg-background/50 border-primary/30 focus:border-primary" required />
                 </div>
               </div>
 

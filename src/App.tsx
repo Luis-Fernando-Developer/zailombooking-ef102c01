@@ -28,6 +28,7 @@ import BusinessLogin from "./pages/business/Login";
 import CompanyLoginEntry from "./pages/business/CompanyLoginEntry";
 import ResetPassword from "./pages/ResetPassword";
 import ResetOwnerPassword from "./pages/ResetOwnerPassword";
+import ActivateOwner from "./pages/ActivateOwner";
 import CompanyLandingPage from "./pages/company/[slug]";
 import BusinessDashboard from "./pages/business/Dashboard";
 import BusinessBookings from "./pages/business/Bookings";
@@ -107,6 +108,7 @@ const App = () => (
             <Route path="/login" element={<CompanyLoginEntry />} />
             <Route path="/reset-password" element={<ResetPassword />} />
             <Route path="/reset-owner-password" element={<ResetOwnerPassword />} />
+            <Route path="/ativar-proprietario" element={<ActivateOwner />} />
             <Route path="/:slug/admin/login" element={<BusinessLogin />} />
             <Route path="/:slug/login" element={<BusinessLogin />} />
             <Route path="/super-admin/login" element={<AdminLogin />} />

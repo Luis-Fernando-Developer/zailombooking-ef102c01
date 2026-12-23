@@ -26,6 +26,22 @@ Deno.serve(async (req) => {
     const { data, error } = await admin.rpc("set_owner_company_password", { p_token: token, p_password: password });
     if (error || !data?.success) return reply({ success: false, error: data?.error || error?.message || "Não foi possível ativar a empresa." }, 400);
 
+    // Confirmar a criação abre as 24h do proprietário temporário (2326).
+    // Só vale para o claim da posse inicial; ativação do proprietário
+    // real passa pela company-ownership e não reinicia o relógio.
+    {
+      const { data: claim } = await admin.from("company_ownership_claims")
+        .select("id,status,possession_email").eq("company_id", data.company_id).maybeSingle();
+      if (claim?.status === "awaiting_company_confirmation" &&
+          String(data.email || "").trim().toLowerCase() === String(claim.possession_email).trim().toLowerCase()) {
+        const now = new Date();
+        await admin.from("company_ownership_claims").update({
+          status: "temporary", company_confirmed_at: now.toISOString(),
+          link_deadline_at: new Date(now.getTime() + 24 * 3600_000).toISOString(),
+          updated_at: now.toISOString(),
+        }).eq("id", claim.id);
+      }
+    }
     const resendKey = (Deno.env.get("RESEND_API_KEY") ?? "").trim();
     let welcomeEmailSent = false;
     if (resendKey && data.email) {
