@@ -110,6 +110,8 @@ export interface WalletData {
   participantsToSend: ParticipantDue[];
   participantsToReceive: ParticipantDue[];
   obligations: number;
+  /** Pró-labore/lucro de sócios confirmado e ainda não pago (2316). */
+  partnerObligations: number;
   net: number;
   withdrawable: number;
   statement: LedgerRow[];
@@ -158,6 +160,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
   const [payouts, setPayouts] = useState<PayoutRow[]>([]);
   const [feeRule, setFeeRule] = useState<any>(null);
   const [reservesTotal, setReservesTotal] = useState(0);
+  const [partnerObligations, setPartnerObligations] = useState(0);
   const [allTimeGross, setAllTimeGross] = useState(0);
   const [reloadKey, setReloadKey] = useState(0);
 
@@ -389,6 +392,25 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
           setReservesTotal(0);
         }
 
+        // Sócios (2316): fechamento confirmado e item pendente é
+        // obrigação da carteira da empresa — o dono não saca esse
+        // dinheiro como se estivesse livre. Antes da migration, zero.
+        if (mode === "company") {
+          try {
+            const { data: partnerItems } = await (supabase as any)
+              .from("partner_closing_items")
+              .select("amount, partner_profit_closings!inner(status)")
+              .eq("company_id", c.id)
+              .eq("payment_status", "pending")
+              .eq("partner_profit_closings.status", "confirmed");
+            setPartnerObligations(((partnerItems || []) as any[]).reduce((sum, i) => sum + num(i.amount), 0));
+          } catch {
+            setPartnerObligations(0);
+          }
+        } else {
+          setPartnerObligations(0);
+        }
+
         // --- Fallback derivado (sem ledger): mesmos números, calculados
         // das fontes de verdade. Também alimenta o extrato derivado.
         if (!ledgerOk) {
@@ -532,7 +554,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
     // Reserva efetiva: com ledger, vem da view; sem ledger, das reservas
     // lidas de wallet_reserves (o retorno do hook aplica a mesma regra).
     const effectiveReserved = ledgerAvailable ? balances.reserved : reservesTotal;
-    const obligations = toSendTotal + zailomTotal + effectiveReserved;
+    const obligations = toSendTotal + zailomTotal + effectiveReserved + (mode === "company" ? partnerObligations : 0);
     const net = balances.available - obligations;
     const withdrawable = Math.max(0, net);
 
@@ -556,10 +578,11 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
       participantsToSend: groupPayoutParticipants(toSendPending),
       participantsToReceive: groupPayoutParticipants(toReceivePending),
       obligations,
+      partnerObligations: mode === "company" ? partnerObligations : 0,
       net,
       withdrawable,
     };
-  }, [statement, payouts, mode, employee?.id, range.from, range.to, balances, feeRule, allTimeGross, sharePct, ledgerAvailable, reservesTotal]);
+  }, [statement, payouts, mode, employee?.id, range.from, range.to, balances, feeRule, allTimeGross, sharePct, ledgerAvailable, reservesTotal, partnerObligations]);
 
 
   return {
@@ -589,6 +612,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
     participantsToSend: computed.participantsToSend,
     participantsToReceive: computed.participantsToReceive,
     obligations: computed.obligations,
+    partnerObligations: computed.partnerObligations,
     net: computed.net,
     withdrawable: computed.withdrawable,
     statement,
