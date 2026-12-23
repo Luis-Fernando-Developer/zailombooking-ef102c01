@@ -76,8 +76,11 @@ export function BusinessLayout({
     }
   };
 
-  // Sem header (embed do Flow), o botão mobile fica no canto inferior:
-  // no topo ele cobria o botão de menu do Flow dentro do iframe.
+  // Sem header (embed do Flow), o botão mobile fica FIXO no canto inferior
+  // da viewport: no topo ele cobria o botão de menu do Flow dentro do
+  // iframe, e absoluto dentro do container h-screen ele podia cair fora da
+  // área visível do celular ao fechar a sidebar (hambúrguer sumia e não
+  // dava para reabrir). Fixo, ele nunca desaparece.
   return (
     <SidebarProvider defaultOpen={!hideHeader} className="min-h-screen flex w-full">
       <PlatformNotificationModal companyId={companyId} />
@@ -116,8 +119,8 @@ export function BusinessLayout({
             </div>
           </header>
         ) : (
-          <div className="absolute bottom-4 left-4 z-50 md:hidden">
-            <SidebarTrigger className="text-foreground hover:bg-primary/10 bg-card/80 backdrop-blur-md border border-primary/20 rounded-md p-2" />
+          <div className="fixed left-4 z-50 md:hidden" style={{ bottom: "calc(env(safe-area-inset-bottom, 0px) + 1rem)" }}>
+            <SidebarTrigger aria-label="Abrir menu" className="text-foreground hover:bg-primary/10 bg-card/90 backdrop-blur-md border border-primary/20 rounded-md p-2 shadow-lg" />
           </div>
         )}
 
