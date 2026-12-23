@@ -343,6 +343,17 @@ export function IntervalConflictAlerts({ companyId, slug }: IntervalConflictAler
         .not("break_end", "is", null);
       if (entriesError) throw entriesError;
 
+      // [2318] Autônomo não tem entry de escala: o intervalo dele é
+      // o da disponibilidade do dia, com o mesmo alerta (não encolhe).
+      const { data: availabilities } = await supabase
+        .from("employee_availability")
+        .select("employee_id, break_start, break_end, employee:employees!inner(employee_type)")
+        .eq("company_id", companyId)
+        .eq("available_date", today)
+        .eq("employee.employee_type", "autonomo")
+        .not("break_start", "is", null)
+        .not("break_end", "is", null);
+
       // Intervalo do dia por funcionário. Se houver mais de uma
       // escala aprovada cobrindo o dia, a entry da escala nova
       // (generated/manual/repeat) ganha da legada.
@@ -357,6 +368,12 @@ export function IntervalConflictAlerts({ companyId, slug }: IntervalConflictAler
         const end = hhmmToMinutes(entry.break_end);
         if (start == null || end == null) continue;
         breakByEmployee.set(entry.employee_id, { startMinutes: start, endMinutes: end });
+      }
+      for (const avail of (availabilities ?? []) as any[]) {
+        const start = hhmmToMinutes(avail.break_start);
+        const end = hhmmToMinutes(avail.break_end);
+        if (start == null || end == null || end <= start) continue;
+        breakByEmployee.set(avail.employee_id, { startMinutes: start, endMinutes: end });
       }
 
       // Fim real de quem já concluiu: hora em que a conclusão foi

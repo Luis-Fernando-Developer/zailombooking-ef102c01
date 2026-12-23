@@ -13,6 +13,7 @@ import { useToast } from "@/hooks/use-toast";
 import { Plus, Trash2, Users, Lock } from "lucide-react";
 import { format } from "date-fns";
 import { ptBR } from "date-fns/locale";
+import { autonomousDayError } from "@/lib/autonomousAvailability";
 
 interface AutonomousAvailabilityConfigProps {
   companyId: string;
@@ -112,6 +113,16 @@ export function AutonomousAvailabilityConfig({ companyId, restrictToEmployeeId, 
   };
 
   const handleAddAvailability = async () => {
+    const validationError = autonomousDayError({
+      startTime: newAvailability.start_time,
+      endTime: newAvailability.end_time,
+      breakStart: newAvailability.break_start || null,
+      breakEnd: newAvailability.break_end || null,
+    });
+    if (validationError) {
+      toast({ title: "Confira os horários", description: validationError, variant: "destructive" });
+      return;
+    }
     try {
       const dateStr = format(newAvailability.date, 'yyyy-MM-dd');
       // Delete-then-insert (sem unique constraint confiável)
@@ -257,7 +268,11 @@ export function AutonomousAvailabilityConfig({ companyId, restrictToEmployeeId, 
       <CardHeader className="px-4 sm:px-6">
         <CardTitle>Disponibilidade por Data</CardTitle>
         <CardDescription>
-          Colaboradores podem definir sua disponibilidade por data específica.
+          O autônomo não entra na escala dos fixos: ele cadastra os dias em que
+          atende, com início, fim e intervalo. Dia sem disponibilidade é folga —
+          nenhum horário é oferecido ao cliente. O intervalo bloqueia os
+          horários e não encolhe se um atendimento atrasar.
+          {readOnly ? " Você, como gestor, só visualiza: quem edita é o próprio autônomo." : ""}
         </CardDescription>
       </CardHeader>
       <CardContent className="px-4 sm:px-6 space-y-6">
@@ -356,7 +371,8 @@ export function AutonomousAvailabilityConfig({ companyId, restrictToEmployeeId, 
         <div className="space-y-2">
           {availabilities.length === 0 ? (
             <p className="text-muted-foreground text-center py-8">
-              Nenhuma disponibilidade cadastrada para este colaborador.
+              Nenhuma disponibilidade cadastrada. Sem disponibilidade no dia, é
+              folga: o cliente não vê horários deste profissional.
             </p>
           ) : (
             availabilities.map(avail => (

@@ -75,10 +75,11 @@ export function EmployeeServicePointPicker({ companyId, employeeId }: Props) {
   const [queueRows, setQueueRows] = useState<QueueRow[]>([]);
   const [calledIds, setCalledIds] = useState<string[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
+  const [isAutonomous, setIsAutonomous] = useState(false);
 
   const load = useCallback(async () => {
     const today = todayInSaoPaulo();
-    const [stateRes, pointsRes, assignmentsRes, pausesRes, bookingsRes, callsRes] =
+    const [stateRes, pointsRes, assignmentsRes, pausesRes, bookingsRes, empRes, callsRes] =
       await Promise.all([
         db.rpc("service_point_clock_state", {
           p_employee: employeeId,
@@ -117,6 +118,11 @@ export function EmployeeServicePointPicker({ companyId, employeeId }: Props) {
           .not("checked_in_at", "is", null)
           .in("booking_status", ["pending", "confirmed"]),
         db
+          .from("employees")
+          .select("employee_type")
+          .eq("id", employeeId)
+          .maybeSingle(),
+        db
           .from("service_calls")
           .select("booking_id")
           .eq("company_id", companyId)
@@ -125,6 +131,7 @@ export function EmployeeServicePointPicker({ companyId, employeeId }: Props) {
     if (!stateRes.error && stateRes.data) {
       setClockState(stateRes.data as ClockState);
     }
+    setIsAutonomous(empRes.data?.employee_type === "autonomo");
     setPoints(pointsRes.data ?? []);
     const pointName = new Map(
       (pointsRes.data ?? []).map((point: any) => [point.id, point.name]),
@@ -238,8 +245,10 @@ export function EmployeeServicePointPicker({ companyId, employeeId }: Props) {
           });
       if (error) throw error;
       return myPause
-        ? "Pausa temporária encerrada."
-        : "Pausa temporária iniciada. Seu ponto continua reservado.";
+        ? "Pausa encerrada. Escolha um ponto livre para voltar a atender."
+        : isAutonomous
+          ? "Pausa iniciada e ponto liberado."
+          : "Pausa temporária iniciada. Seu ponto continua reservado.";
     });
   }
 
@@ -278,9 +287,9 @@ export function EmployeeServicePointPicker({ companyId, employeeId }: Props) {
           Meu ponto de atendimento
         </CardTitle>
         <CardDescription>
-          Escolha onde você atende hoje, depois de bater o ponto de entrada.
-          No intervalo e na saída o ponto libera sozinho; ao voltar do
-          intervalo, escolha um ponto livre.
+          {isAutonomous
+            ? "Você é autônomo e não bate ponto: escolha onde atende ao chegar — a escolha é a sua presença. Na pausa e no fim do dia, libere o ponto; ao voltar, escolha um livre."
+            : "Escolha onde você atende hoje, depois de bater o ponto de entrada. No intervalo e na saída o ponto libera sozinho; ao voltar do intervalo, escolha um ponto livre."}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
@@ -291,9 +300,15 @@ export function EmployeeServicePointPicker({ companyId, employeeId }: Props) {
         ) : (
           <>
             <div className="flex flex-wrap items-center gap-2 text-sm">
-              <Badge variant={clockState === "working" ? "default" : "secondary"}>
-                {CLOCK_STATE_LABEL[clockState]}
-              </Badge>
+              {isAutonomous ? (
+                <Badge variant={myAssignment ? "default" : "secondary"}>
+                  {myAssignment ? "Presente (ponto escolhido)" : "Autônomo — ainda não escolheu o ponto"}
+                </Badge>
+              ) : (
+                <Badge variant={clockState === "working" ? "default" : "secondary"}>
+                  {CLOCK_STATE_LABEL[clockState]}
+                </Badge>
+              )}
               {myAssignment ? (
                 <Badge variant="outline">
                   Hoje: {myAssignment.service_point_name}
@@ -314,13 +329,13 @@ export function EmployeeServicePointPicker({ companyId, employeeId }: Props) {
               )}
             </div>
 
-            {clockState === "not_arrived" && (
+            {!isAutonomous && clockState === "not_arrived" && (
               <p className="rounded-lg border border-dashed p-3 text-sm text-muted-foreground">
                 Bata o ponto de entrada para poder escolher seu ponto de
                 atendimento. Quem chega primeiro, escolhe primeiro.
               </p>
             )}
-            {clockState === "on_break" && (
+            {!isAutonomous && clockState === "on_break" && (
               <p className="rounded-lg border border-dashed p-3 text-sm text-muted-foreground">
                 Você está em intervalo e seu ponto foi liberado. Ao bater o
                 retorno, escolha um ponto livre.
@@ -345,6 +360,7 @@ export function EmployeeServicePointPicker({ companyId, employeeId }: Props) {
                     : null;
                   const check = canClaimServicePoint({
                     clockState,
+                    isAutonomous,
                     point,
                     occupiedByEmployeeId: occupation?.employee_id ?? null,
                     employeeId,
@@ -404,15 +420,15 @@ export function EmployeeServicePointPicker({ companyId, employeeId }: Props) {
               <div className="max-w-md space-y-0.5">
                 <p className="font-medium">Pausa temporária</p>
                 <p className="text-sm text-muted-foreground">
-                  Para uma pausa rápida sem bater intervalo: seu ponto continua
-                  reservado, o cliente atual continua com você e nenhum próximo
-                  é chamado automaticamente enquanto a pausa estiver ativa.
+                  {isAutonomous
+                    ? "Ao pausar, seu ponto é liberado para outra pessoa usar. Ao voltar, escolha um ponto livre de novo."
+                    : "Para uma pausa rápida sem bater intervalo: seu ponto continua reservado, o cliente atual continua com você e nenhum próximo é chamado automaticamente enquanto a pausa estiver ativa."}
                 </p>
               </div>
               <Button
                 variant={myPause ? "default" : "outline"}
                 onClick={togglePause}
-                disabled={clockState !== "working" || busy === "pause"}
+                disabled={(!isAutonomous && clockState !== "working") || busy === "pause"}
               >
                 {busy === "pause" ? (
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -424,6 +440,20 @@ export function EmployeeServicePointPicker({ companyId, employeeId }: Props) {
                 {myPause ? "Voltar da pausa" : "Iniciar pausa temporária"}
               </Button>
             </div>
+
+            {isAutonomous && myAssignment && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-4">
+                <div className="max-w-md space-y-0.5">
+                  <p className="font-medium">Fim do dia</p>
+                  <p className="text-sm text-muted-foreground">
+                    Ao encerrar, seu ponto é liberado. Amanhã você escolhe de novo ao chegar.
+                  </p>
+                </div>
+                <Button variant="outline" onClick={release} disabled={busy === "release"}>
+                  Encerrar o dia e liberar o ponto
+                </Button>
+              </div>
+            )}
 
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">

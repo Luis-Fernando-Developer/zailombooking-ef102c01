@@ -148,25 +148,27 @@ export function canClaimServicePoint(input: {
   point: Pick<ServicePoint, "id" | "is_active">;
   occupiedByEmployeeId: string | null;
   employeeId: string;
+  /** Autônomo não bate ponto: escolher o PA é a presença dele (2318). */
+  isAutonomous?: boolean;
 }): ClaimCheck {
   if (!input.point.is_active) {
     return { ok: false, reason: "Este ponto de atendimento está desativado." };
   }
-  if (input.clockState === "not_arrived") {
+  if (!input.isAutonomous && input.clockState === "not_arrived") {
     return {
       ok: false,
       reason:
         "Bata o ponto de entrada antes de escolher o ponto de atendimento.",
     };
   }
-  if (input.clockState === "on_break") {
+  if (!input.isAutonomous && input.clockState === "on_break") {
     return {
       ok: false,
       reason:
         "Você está em intervalo. Ao voltar, escolha um ponto de atendimento livre.",
     };
   }
-  if (input.clockState === "left") {
+  if (!input.isAutonomous && input.clockState === "left") {
     return { ok: false, reason: "Você já bateu a saída de hoje." };
   }
   if (
