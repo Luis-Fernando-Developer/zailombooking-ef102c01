@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { comboDurationMinutes } from "@/lib/comboDuration";
 import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -232,7 +233,7 @@ export default function ClientBooking() {
           name: combo.name,
           description: combo.description || "",
           price: combo.price || combo.combo_price || 0,
-          duration_minutes: combo.total_duration_minutes ?? (combo.items?.reduce((sum: number, item: any) => sum + (item.service?.duration_minutes || 0), 0) || 0),
+          duration_minutes: comboDurationMinutes(combo),
           image_url: combo.image_url || combo.items?.[0]?.service?.image_url,
         };
       } else {
@@ -337,7 +338,7 @@ export default function ClientBooking() {
             name: combo.name,
             description: combo.description || '',
             price: combo.price || combo.combo_price || 0,
-            duration_minutes: combo.total_duration_minutes ?? (combo.items?.reduce((s: number, it: any) => s + (it.service?.duration_minutes || 0), 0) || 0),
+            duration_minutes: comboDurationMinutes(combo),
             image_url: combo.image_url || combo.items?.[0]?.service?.image_url,
           };
           setSelectedService(comboAsService);
@@ -522,7 +523,7 @@ export default function ClientBooking() {
       name: combo.name,
       description: combo.description || "",
       price: combo.price || combo.combo_price || 0,
-      duration_minutes: combo.total_duration_minutes ?? (combo.items?.reduce((s: number, it: any) => s + (it.service?.duration_minutes || 0), 0) || 0),
+      duration_minutes: comboDurationMinutes(combo),
       image_url: combo.items?.[0]?.service?.image_url
     };
     setSelectedService(synthetic);
@@ -1089,7 +1090,7 @@ export default function ClientBooking() {
                     name: combo.name,
                     description: combo.description || '',
                     price: combo.price || combo.combo_price || 0,
-                    duration_minutes: combo.total_duration_minutes ?? (combo.items?.reduce((s: number, it: any) => s + (it.service?.duration_minutes || 0), 0) || 0),
+                    duration_minutes: comboDurationMinutes(combo),
                     image_url: combo.items?.[0]?.service?.image_url
                   };
                   return (

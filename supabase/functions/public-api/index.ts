@@ -356,6 +356,7 @@ const listServices: Handler = async (ctx) => {
     service_type: "service",
   }));
 
+  const durationByServiceId = new Map((services ?? []).map((s: any) => [s.id, Number(s.duration_minutes) || 0]));
   const comboData = (combos ?? []).map((combo: any) => ({
     id: `combo:${combo.id}`,
     combo_id: combo.id,
@@ -363,7 +364,10 @@ const listServices: Handler = async (ctx) => {
     description: combo.description ?? null,
     price: combo.price ?? 0,
     original_total_price: combo.original_total_price ?? null,
-    duration_minutes: combo.total_duration_minutes ?? 0,
+    // Duração do combo é a soma atual dos serviços; o gravado é só reserva.
+    duration_minutes: (combo.items ?? []).reduce(
+      (sum: number, item: any) => sum + (durationByServiceId.get(item.service_id) || 0), 0,
+    ) || combo.total_duration_minutes || 0,
     is_active: combo.is_active,
     image_url: combo.image_url ?? null,
     type: "combo",

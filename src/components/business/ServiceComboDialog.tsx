@@ -346,6 +346,7 @@ export function ServiceComboDialog({ companyId, onComboAdded }: ServiceComboDial
                     <div>
                       <p className="text-sm text-muted-foreground">Duração Total</p>
                       <p className="font-semibold">{formatDuration(totalDuration)}</p>
+                      <p className="text-xs text-muted-foreground">Soma dos serviços; acompanha se a duração deles mudar.</p>
                     </div>
                   </div>
                 </div>

@@ -9,6 +9,7 @@ import { Calendar } from "@/components/ui/calendar";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Loader2, Plus, ArrowLeft, CalendarIcon, Clock, User, Check } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
+import { comboDurationMinutes } from "@/lib/comboDuration";
 import { useToast } from "@/hooks/use-toast";
 import { getAvailability } from "@/lib/api/availability";
 import { format, addDays, isBefore, startOfDay } from "date-fns";
@@ -374,9 +375,7 @@ export function AddBookingDialog({ companyId, companySlug, onBookingAdded }: Add
     } else {
       const combo = combos.find(c => c.id === selectedComboId);
       if (!combo) return null;
-      const totalDuration = combo.service_combo_items.reduce(
-        (sum, item) => sum + (item.services?.[0]?.duration_minutes || 0), 0
-      );
+      const totalDuration = comboDurationMinutes(combo);
       return {
         name: combo.name,
         price: combo.price,
@@ -550,9 +549,7 @@ export function AddBookingDialog({ companyId, companySlug, onBookingAdded }: Add
                     <div className="space-y-2">
                       <Label className="text-muted-foreground text-sm">Combos</Label>
                       {combos.map(combo => {
-                        const totalDuration = combo.service_combo_items.reduce(
-                          (sum, item) => sum + (item.services?.[0]?.duration_minutes || 0), 0
-                        );
+                        const totalDuration = comboDurationMinutes(combo);
                         return (
                           <div
                             key={combo.id}

@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Clock, DollarSign, Briefcase, Package, Gift } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
+import { comboDurationMinutes } from "@/lib/comboDuration";
 import { useToast } from "@/hooks/use-toast";
 import { usePermissions } from "@/hooks/use-permissions";
 import { AddServiceDialog } from "@/components/business/AddServiceDialog";
@@ -49,7 +50,7 @@ interface Combo {
   total_duration_minutes?: number;
   is_active?: boolean;
   image_url?: string;
-  items?: { service_id: string; service?: { id?: string; name?: string } }[];
+  items?: { service_id: string; service?: { id?: string; name?: string; duration_minutes?: number } }[];
 }
 
 export default function BusinessServices() {
@@ -120,7 +121,7 @@ export default function BusinessServices() {
         if (serviceIds.length > 0) {
           const { data: servicesList } = await supabase
             .from('services')
-            .select('id, name')
+            .select('id, name, duration_minutes')
             .in('id', serviceIds);
           servicesMap = (servicesList || []).reduce((acc: any, s: any) => {
             acc[s.id] = s;
@@ -346,7 +347,7 @@ export default function BusinessServices() {
                         <div className="space-y-2 text-sm">
                           <div className="flex justify-between"><span className="text-muted-foreground">Preço do combo:</span><span className="font-semibold">{formatPrice(combo.price)}</span></div>
                           <div className="flex justify-between"><span className="text-muted-foreground">Preço original:</span><span className="line-through text-muted-foreground">{formatPrice(combo.original_total_price || 0)}</span></div>
-                          <div className="flex justify-between"><span className="text-muted-foreground">Duração:</span><span>{formatDuration(combo.total_duration_minutes || 0)}</span></div>
+                          <div className="flex justify-between"><span className="text-muted-foreground">Duração:</span><span>{formatDuration(comboDurationMinutes(combo))}</span></div>
                           <div className="mt-3 pt-3 border-t">
                             <p className="text-xs text-muted-foreground mb-2">Serviços inclusos:</p>
                             {combo.items?.map((it) => <div key={it.service_id} className="text-sm">• {it.service?.name || 'Serviço não encontrado'}</div>)}

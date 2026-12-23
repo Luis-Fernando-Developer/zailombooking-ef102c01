@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
+import { comboDurationMinutes } from "@/lib/comboDuration";
 import { useParams, useNavigate } from "react-router-dom";
 import { MapPin, Phone, Mail, Menu, LogInIcon, UserPlus2, ChevronDown, DoorClosedIcon, X, ChevronRight, TimerIcon, User, Clock } from "lucide-react";
 import { supabaseClient } from "@/lib/supabaseClient";
@@ -31,7 +32,7 @@ interface Combo {
   total_duration_minutes?: number;
   is_active?: boolean;
   image_url?: string;
-  items?: { service_id: string; service?: { id?: string; name?: string; price?: number; image_url?: string } }[];
+  items?: { service_id: string; service?: { id?: string; name?: string; price?: number; image_url?: string; duration_minutes?: number } }[];
 }
 
 interface CompanyData {
@@ -165,7 +166,7 @@ export default function CustomLandingPage() {
         const serviceIds = Array.from(new Set(combosData.flatMap((c: any) => (c.items || []).map((it: any) => it.service_id)).filter(Boolean)));
         let servicesMap: Record<string, any> = {};
         if (serviceIds.length > 0) {
-          const { data: servicesList } = await supabaseClient.from('services').select('id, name, price, image_url').in('id', serviceIds);
+          const { data: servicesList } = await supabaseClient.from('services').select('id, name, price, image_url, duration_minutes').in('id', serviceIds);
           servicesMap = (servicesList || []).reduce((acc: any, s: any) => ({ ...acc, [s.id]: s }), {});
         }
         setCombos(combosData.map((c: any) => ({ ...c, items: (c.items || []).map((it: any) => ({ ...it, service: servicesMap[it.service_id] || null })) })));
@@ -434,8 +435,8 @@ export default function CustomLandingPage() {
                     {comboImage && <img src={comboImage} alt={combo.name} className="w-full h-48 object-cover rounded-lg mb-4" />}
                     <div className="flex items-center gap-2 mb-2">
                       <Badge variant="secondary">Combo</Badge>
-                      {combo.total_duration_minutes ? (
-                        <span className="text-xs opacity-70 flex items-center gap-1"><TimerIcon className="w-3 h-3" />{combo.total_duration_minutes} min</span>
+                      {comboDurationMinutes(combo) ? (
+                        <span className="text-xs opacity-70 flex items-center gap-1"><TimerIcon className="w-3 h-3" />{comboDurationMinutes(combo)} min</span>
                       ) : null}
                     </div>
                     <h3 style={getTypographyStyles(customization?.services?.cards?.title_typography)} className="text-xl font-bold mb-2">{combo.name}</h3>

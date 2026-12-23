@@ -233,7 +233,7 @@ export function EditComboDialog({ combo, services, companyId, onComboUpdated }: 
             {selectedServices.length >= 2 && (
               <div className="bg-muted p-3 rounded-md space-y-1 text-sm">
                 <div>Preço original: {formatPrice(totalPrice)}</div>
-                <div>Duração total: {totalDuration} min</div>
+                <div>Duração total: {totalDuration} min (soma dos serviços; acompanha se a duração deles mudar)</div>
               </div>
             )}
 
