@@ -150,6 +150,76 @@ async function nameById(admin: ReturnType<typeof createClient>, table: string, i
   return (data?.name as string | null) ?? null;
 }
 
+// ---- Aviso WhatsApp ao profissional (2321) -------------------------------
+// Um remetente (numero da empresa); destino e o WhatsApp pessoal do
+// profissional. Sem numero/opt-in/tipo desligado: nao envia, nao quebra.
+// Log idempotente por dedupe_key: retry nao duplica.
+const EMPLOYEE_NOTICE_DEFAULTS: Record<string, string> = {
+  employee_booking_created: "📅 Novo agendamento para você, {{employee_name}}!\n\n👤 Cliente: {{client_name}}\n📋 Serviço: {{service_name}}\n📅 Data: {{date}}\n⏰ Horário: {{time}}\n\nSua agenda: {{agenda_url}}",
+  employee_booking_cancelled: "❌ Agendamento cancelado, {{employee_name}}.\n\n👤 Cliente: {{client_name}}\n📋 Serviço: {{service_name}}\n📅 Data: {{date}}\n⏰ Horário: {{time}}\n\nSua agenda: {{agenda_url}}",
+  employee_booking_rescheduled: "🔄 Agendamento alterado, {{employee_name}}.\n\n👤 Cliente: {{client_name}}\n📋 Serviço: {{service_name}}\n📅 Data: {{date}}\n⏰ Horário: {{time}}\n\nSua agenda: {{agenda_url}}",
+  employee_client_arrived: "🙋 {{client_name}} chegou, {{employee_name}}!\n\n📋 Serviço: {{service_name}}\n⏰ Horário: {{time}}\n\nSua agenda: {{agenda_url}}",
+  employee_booking_reminder: "⏰ Lembrete, {{employee_name}}: {{client_name}} — {{service_name}} em {{date}} às {{time}}.\n\nSua agenda: {{agenda_url}}",
+};
+const EMPLOYEE_PREF_BY_EVENT: Record<string, string> = {
+  employee_booking_created: "created", employee_booking_cancelled: "cancelled",
+  employee_booking_rescheduled: "rescheduled", employee_client_arrived: "client_arrived",
+  employee_booking_reminder: "reminder",
+};
+function normalizeWhatsappPhone(raw: unknown): string | null {
+  let d = String(raw ?? "").replace(/\D/g, "");
+  if (d.startsWith("0")) d = d.slice(1);
+  if (d.length === 10 || d.length === 11) d = "55" + d;
+  if (d.length !== 12 && d.length !== 13) return null;
+  if (!d.startsWith("55")) return null;
+  const local = d.slice(4);
+  if (local.length === 9 && !local.startsWith("9")) return null;
+  return d;
+}
+async function notifyEmployeeWhatsApp(
+  admin: any,
+  args: { companyId: string; bookingId: string; employeeId: string | null | undefined;
+          eventKey: string; date: string; time: string;
+          vars: Record<string, string> },
+): Promise<{ ok: boolean; skipped?: string; via?: string; error?: string }> {
+  try {
+    if (!args.employeeId) return { ok: false, skipped: "no_employee" };
+    const { data: emp } = await admin.from("employees")
+      .select("id, name, whatsapp_notice_phone, whatsapp_notice_opt_in_at, whatsapp_notice_prefs")
+      .eq("id", args.employeeId).eq("company_id", args.companyId).maybeSingle();
+    if (!emp) return { ok: false, skipped: "employee_not_found" };
+    if (!emp.whatsapp_notice_opt_in_at) return { ok: false, skipped: "no_opt_in" };
+    const phone = normalizeWhatsappPhone(emp.whatsapp_notice_phone);
+    if (!phone) return { ok: false, skipped: "no_phone" };
+    const prefs = emp.whatsapp_notice_prefs ?? {};
+    if (prefs[EMPLOYEE_PREF_BY_EVENT[args.eventKey]] === false) {
+      return { ok: false, skipped: "type_disabled" };
+    }
+    const dedupeKey = [args.bookingId, args.eventKey, args.employeeId,
+      args.date, String(args.time).slice(0, 5)].join(":");
+    const { data: log, error: logErr } = await admin
+      .from("employee_whatsapp_notices")
+      .insert({ company_id: args.companyId, booking_id: args.bookingId,
+        employee_id: args.employeeId, event_key: args.eventKey, dedupe_key: dedupeKey })
+      .select("id").maybeSingle();
+    if (logErr || !log) return { ok: false, skipped: "duplicate" };
+    const tpl = await loadWhatsAppTemplate(admin, args.companyId, args.eventKey);
+    const text = renderTemplate(tpl ?? EMPLOYEE_NOTICE_DEFAULTS[args.eventKey] ?? "", {
+      ...args.vars, employee_name: emp.name ?? args.vars.employee_name ?? "",
+    });
+    const wa = await sendWhatsApp(admin, args.companyId, phone, text, args.eventKey);
+    await admin.from("employee_whatsapp_notices").update({
+      status: wa.ok ? "sent" : "failed", via: wa.via ?? null,
+      error: wa.ok ? null : (wa.error ?? "send_failed"),
+      sent_at: wa.ok ? new Date().toISOString() : null,
+    }).eq("id", log.id);
+    return { ok: !!wa.ok, via: wa.via, error: wa.error };
+  } catch (e: any) {
+    console.warn("[employee-whatsapp] ignored:", e?.message ?? e);
+    return { ok: false, error: "internal_error" };
+  }
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
@@ -354,7 +424,41 @@ Deno.serve(async (req) => {
       }
     }
 
-    return json({ ok: true, whatsapp: whatsappResult, email: emailResult });
+    // Aviso ao(s) profissional(is): realocacao avisa quem perdeu e
+    // quem ganhou; reagendamento/cancelamento avisa o profissional.
+    let employeeWhatsapp: unknown = { ok: false, skipped: "event_not_mapped" };
+    try {
+      const employeeEvent = body.change_type === "cancellation"
+        ? "employee_booking_cancelled"
+        : (body.change_type === "reschedule" || body.change_type === "reallocation")
+          ? "employee_booking_rescheduled" : null;
+      if (employeeEvent && channels.includes("whatsapp")) {
+        const prevId = (previousBooking as any)?.employee_id ?? null;
+        const currId = (currentBooking as any)?.employee_id ?? c.employee_id;
+        const recipients = [...new Set([prevId, currId].filter(Boolean))];
+        const results = [];
+        for (const employeeId of recipients) {
+          const isPrevious = employeeId === prevId && employeeId !== currId;
+          results.push(await notifyEmployeeWhatsApp(admin, {
+            companyId: c.company_id, bookingId: String(c.id),
+            employeeId, eventKey: employeeEvent,
+            date: String((isPrevious ? previousBooking : currentBooking)?.booking_date ?? c.booking_date ?? ""),
+            time: isPrevious ? previousTime : currentTime,
+            vars: {
+              client_name: clientName, company_name: c.company?.name ?? "",
+              service_name: serviceName,
+              employee_name: isPrevious ? previousEmployeeName : currentEmployeeName,
+              date: isPrevious ? previousDate : currentDate,
+              time: isPrevious ? previousTime : currentTime,
+              agenda_url: `https://booking.zailom.com/${encodeURIComponent(String(c.company?.slug ?? ""))}/admin/agendamentos`,
+            },
+          }));
+        }
+        employeeWhatsapp = results;
+      }
+    } catch (e) { console.warn("[notify-booking-change] employee whatsapp ignored:", e); }
+
+    return json({ ok: true, whatsapp: whatsappResult, email: emailResult, employee_whatsapp: employeeWhatsapp });
 
   } catch (e: any) {
     console.error("notify-booking-change failed:", e);

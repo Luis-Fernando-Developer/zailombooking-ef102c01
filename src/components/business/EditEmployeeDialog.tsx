@@ -16,6 +16,8 @@ import {
   applyIrreducibilityComplement, loadSalaryData, salaryMovePreview,
   type SalaryData,
 } from "@/lib/hrIrreducibility";
+import { EmployeeWhatsappNoticeFields, EMPTY_EMPLOYEE_WHATSAPP, type EmployeeWhatsappNoticeValue } from "@/components/business/EmployeeWhatsappNoticeFields";
+import { DEFAULT_EMPLOYEE_WHATSAPP_PREFS, normalizeWhatsappPhone, whatsappPhoneError } from "@/lib/employeeWhatsapp";
 import {
   EMPTY_HR_CHAIN,
   HrChainSelector,
@@ -46,6 +48,8 @@ interface Employee {
   base_salary_override?: number | null; overtime_hour_value_override?: number | null;
   admission_date?: string | null; dependents_count?: number | null;
   uses_transport_voucher?: boolean | null; fgts_balance_reported?: number | null;
+  whatsapp_notice_phone?: string | null; whatsapp_notice_opt_in_at?: string | null;
+  whatsapp_notice_prefs?: Record<string, boolean> | null;
 }
 interface SystemProfile { id: string; code: string; name: string; }
 
@@ -68,6 +72,7 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
   const [selectedPreset, setSelectedPreset] = useState("");
   const { toast } = useToast();
   const [hrChain, setHrChain] = useState<HrChainValue>(EMPTY_HR_CHAIN);
+  const [whatsappNotice, setWhatsappNotice] = useState<EmployeeWhatsappNoticeValue>(EMPTY_EMPLOYEE_WHATSAPP);
   const [salaryData, setSalaryData] = useState<SalaryData | null>(null);
   const [formData, setFormData] = useState({ first_name: "", second_name: "", last_name: "", nickname: "", email: "", phone: "", role: "employee" as string, employee_type: "fixo" as string, is_active: true, services: [] as string[], system_profile_id: "", performs_client_service: true, admission_date: "", dependents_count: "0", uses_transport_voucher: true, fgts_balance_reported: "" });
 
@@ -83,6 +88,7 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
         baseSalaryOverride: moneyInput(employee.base_salary_override),
         overtimeHourValueOverride: moneyInput(employee.overtime_hour_value_override),
       });
+      setWhatsappNotice({ phone: employee.whatsapp_notice_phone || "", optIn: !!employee.whatsapp_notice_opt_in_at, prefs: { ...DEFAULT_EMPLOYEE_WHATSAPP_PREFS, ...(employee.whatsapp_notice_prefs ?? {}) } });
       setFormData({ first_name: employee.first_name ?? fallback.first_name, second_name: employee.second_name ?? fallback.second_name, last_name: employee.last_name ?? fallback.last_name, nickname: employee.nickname ?? "", email: employee.email, phone: employee.phone || "", role: employee.role as any, employee_type: employee.employee_type as any, is_active: employee.is_active, services: [], system_profile_id: employee.system_profile_id || "", performs_client_service: employee.performs_client_service ?? true, admission_date: employee.admission_date || "", dependents_count: String(employee.dependents_count ?? 0), uses_transport_voucher: employee.uses_transport_voucher ?? true, fgts_balance_reported: employee.fgts_balance_reported != null ? String(employee.fgts_balance_reported) : "" });
       fetchServices(); fetchEmployeeServices(); fetchSystemProfiles(); fetchPermissions(); fetchEmployeePermissions();
       loadSalaryData(companyId).then(setSalaryData).catch(() => setSalaryData(null));
@@ -129,6 +135,8 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
           { groupId: hrChain.groupId || null, positionId: hrChain.positionId || null,
             functionId: hrChain.functionId || null, baseSalaryOverride: baseOverride })
       : null;
+    const whatsappError = whatsappPhoneError(whatsappNotice.phone);
+    if (whatsappError) { toast({ title: "WhatsApp para avisos inválido", description: whatsappError, variant: "destructive" }); return; }
     try {
       const { error: employeeError } = await supabase
         .from("employees")
@@ -140,6 +148,10 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
           nickname: formData.nickname || null,
           email: formData.email,
           phone: formData.phone,
+          whatsapp_notice_phone: normalizeWhatsappPhone(whatsappNotice.phone),
+          whatsapp_notice_opt_in_at: whatsappNotice.optIn && normalizeWhatsappPhone(whatsappNotice.phone)
+            ? (employee.whatsapp_notice_opt_in_at || new Date().toISOString()) : null,
+          whatsapp_notice_prefs: whatsappNotice.prefs,
           role: formData.role,
           employee_type: formData.employee_type,
           // is_active não é mais editado aqui: ativo/desligado é
@@ -288,6 +300,7 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
                 />
               </div>
             </div>
+            <EmployeeWhatsappNoticeFields employeeId={employee.id} value={whatsappNotice} onChange={setWhatsappNotice} />
             <div className="flex space-x-2 items-center">
               <BriefcaseBusiness className="w-6 h-6 text-muted-foreground" />
               <p className="text-lg font-semibold uppercase">Vínculo e acesso</p>

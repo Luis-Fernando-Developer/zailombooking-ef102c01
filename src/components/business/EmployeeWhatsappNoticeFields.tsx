@@ -1,0 +1,101 @@
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { supabase } from "@/lib/supabaseClient";
+import { useToast } from "@/hooks/use-toast";
+import {
+  DEFAULT_EMPLOYEE_WHATSAPP_PREFS, normalizeWhatsappPhone, whatsappPhoneError,
+  type EmployeeWhatsappPrefs,
+} from "@/lib/employeeWhatsapp";
+
+export interface EmployeeWhatsappNoticeValue {
+  phone: string;
+  optIn: boolean;
+  prefs: EmployeeWhatsappPrefs;
+}
+export const EMPTY_EMPLOYEE_WHATSAPP: EmployeeWhatsappNoticeValue = {
+  phone: "", optIn: false, prefs: { ...DEFAULT_EMPLOYEE_WHATSAPP_PREFS },
+};
+
+const TYPES: Array<{ key: keyof EmployeeWhatsappPrefs; label: string }> = [
+  { key: "created", label: "Novo agendamento" },
+  { key: "cancelled", label: "Cancelamento" },
+  { key: "rescheduled", label: "Reagendamento / realocação" },
+  { key: "client_arrived", label: "Cliente chegou" },
+  { key: "reminder", label: "Lembrete do agendamento" },
+];
+
+export function EmployeeWhatsappNoticeFields({ employeeId, value, onChange }: {
+  employeeId?: string | null;
+  value: EmployeeWhatsappNoticeValue;
+  onChange: (v: EmployeeWhatsappNoticeValue) => void;
+}) {
+  const { toast } = useToast();
+  const [testing, setTesting] = useState(false);
+  const error = whatsappPhoneError(value.phone);
+  const valid = !!normalizeWhatsappPhone(value.phone);
+
+  const sendTest = async () => {
+    if (!employeeId || testing) return;
+    if (!valid) {
+      toast({ title: "Número inválido", description: error ?? "Informe DDD + número.", variant: "destructive" });
+      return;
+    }
+    setTesting(true);
+    try {
+      const { data, error: fnError } = await supabase.functions.invoke("employee-whatsapp-test", {
+        body: { employee_id: employeeId, phone: value.phone },
+      });
+      if (fnError) throw fnError;
+      toast({
+        title: data?.ok ? "Teste enviado" : "Teste não enviado",
+        description: data?.message ?? "Confira o WhatsApp do profissional.",
+        variant: data?.ok ? undefined : "destructive",
+      });
+    } catch {
+      toast({ title: "Teste não enviado", description: "Não foi possível enviar agora. Tente de novo.", variant: "destructive" });
+    } finally { setTesting(false); }
+  };
+
+  return (
+    <div className="space-y-3 rounded-lg border p-3">
+      <div>
+        <p className="font-semibold">WhatsApp para avisos</p>
+        <p className="text-xs text-muted-foreground">
+          Os avisos dos agendamentos deste profissional vão para o WhatsApp pessoal dele,
+          enviados pelo número da empresa. Sem número ou sem autorização, nada é enviado.
+        </p>
+      </div>
+      <div className="space-y-2">
+        <Label htmlFor="whatsapp_notice_phone">WhatsApp do profissional</Label>
+        <div className="flex gap-2">
+          <Input id="whatsapp_notice_phone" inputMode="tel" placeholder="(11) 99999-9999"
+            value={value.phone}
+            onChange={(e) => onChange({ ...value, phone: e.target.value })} />
+          {employeeId && (
+            <Button type="button" variant="outline" disabled={testing || !valid} onClick={sendTest}>
+              {testing ? "Enviando…" : "Enviar teste"}
+            </Button>
+          )}
+        </div>
+        {error && <p className="text-xs text-destructive">{error}</p>}
+      </div>
+      <label className="flex items-center justify-between gap-3 text-sm">
+        <span>Profissional autorizou receber os avisos neste número</span>
+        <Switch checked={value.optIn}
+          onCheckedChange={(v) => onChange({ ...value, optIn: v })} />
+      </label>
+      <div className="grid gap-2 sm:grid-cols-2">
+        {TYPES.map((t) => (
+          <label key={t.key} className="flex items-center justify-between gap-3 text-sm">
+            <span>{t.label}</span>
+            <Switch checked={value.prefs[t.key]}
+              onCheckedChange={(v) => onChange({ ...value, prefs: { ...value.prefs, [t.key]: v } })} />
+          </label>
+        ))}
+      </div>
+    </div>
+  );
+}

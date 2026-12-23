@@ -524,6 +524,9 @@ export default function BusinessBookings() {
     }
     if (codeResultFailed(data)) return;
     toast({ title: "Cliente compareceu: chegada registrada" });
+    supabase.functions.invoke('notify-booking-event', {
+      body: { booking_id: bookingId, event_key: 'booking_client_arrived' },
+    }).catch((err) => console.warn('[notify-booking-event] arrived failed:', err));
     await refreshAfterAttendance();
   };
 
