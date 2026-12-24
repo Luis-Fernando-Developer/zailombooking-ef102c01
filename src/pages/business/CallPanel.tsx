@@ -25,6 +25,14 @@ import {
   todayInSaoPaulo,
   type CallQueueCall,
 } from "@/lib/servicePoints";
+import {
+  announcementText,
+  beepPeakGain,
+  CALL_PANEL_ANNOUNCE_REPEATS,
+  CALL_PANEL_VOLUME_MAX,
+  CALL_PANEL_VOLUME_MIN,
+  clampCallPanelVolume,
+} from "@/lib/callPanelSound";
 
 interface Props {
   companyId?: string;
@@ -49,37 +57,93 @@ export default function CallPanel({ companyId: companyIdProp }: Props) {
   );
   const soundRef = useRef(soundOn);
   soundRef.current = soundOn;
+  // Reforço do apito (50–200%), salvo no aparelho da TV. A voz
+  // já sai no volume máximo que o navegador permite; acima do
+  // máximo do aparelho nenhum site consegue passar.
+  const [volume, setVolume] = useState(() =>
+    clampCallPanelVolume(localStorage.getItem("call-panel-volume")),
+  );
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
   const audioRef = useRef<AudioContext | null>(null);
+  const announceSeq = useRef(0);
 
-  // Apito + voz: navegador só libera som após toque na tela,
-  // por isso o botão "Ativar som" na TV.
-  const announce = useCallback((call: CallQueueCall) => {
-    if (!soundRef.current) return;
+  // Apito forte sem estourar: dois tons com harmônico passando
+  // por compressor/limitador antes da saída.
+  const beep = useCallback((tones = 2) => {
     try {
       audioRef.current ??= new AudioContext();
       const ctx = audioRef.current;
       void ctx.resume();
-      [0, 0.35].forEach((delay) => {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.frequency.value = 880;
-        gain.gain.setValueAtTime(0.25, ctx.currentTime + delay);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + delay + 0.3);
-        osc.connect(gain).connect(ctx.destination);
-        osc.start(ctx.currentTime + delay);
-        osc.stop(ctx.currentTime + delay + 0.32);
-      });
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -18;
+      compressor.knee.value = 12;
+      compressor.ratio.value = 12;
+      compressor.attack.value = 0.003;
+      compressor.release.value = 0.25;
+      const master = ctx.createGain();
+      master.gain.value = 0.95;
+      compressor.connect(master).connect(ctx.destination);
+      const peak = beepPeakGain(volumeRef.current);
+      for (let i = 0; i < tones; i += 1) {
+        const start = ctx.currentTime + i * 0.38;
+        [880, 1320].forEach((freq, harmonic) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = "sine";
+          osc.frequency.value = freq;
+          const level = harmonic === 0 ? peak : peak * 0.45;
+          gain.gain.setValueAtTime(0.001, start);
+          gain.gain.exponentialRampToValueAtTime(level, start + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.001, start + 0.34);
+          osc.connect(gain).connect(compressor);
+          osc.start(start);
+          osc.stop(start + 0.36);
+        });
+      }
     } catch { /* sem áudio: a tela continua chamando */ }
-    try {
-      const code = call.attendance_code?.trim();
-      const spoken = code ? `Senha ${code.split("").join(" ")}` : call.client_name ?? "";
-      const parts = [spoken, code && call.client_name ? call.client_name : "",
-        call.service_point_name ? `dirija-se a ${call.service_point_name}` : ""].filter(Boolean);
-      const utter = new SpeechSynthesisUtterance(parts.join(". "));
-      utter.lang = "pt-BR"; utter.rate = 0.95;
-      setTimeout(() => { speechSynthesis.cancel(); speechSynthesis.speak(utter); }, 800);
-    } catch { /* voz indisponível neste aparelho */ }
   }, []);
+
+  // Apito + voz repetidos: navegador só libera som após toque
+  // na tela, por isso o botão "Ativar som" na TV.
+  const announce = useCallback((call: CallQueueCall) => {
+    if (!soundRef.current) return;
+    const seq = ++announceSeq.current;
+    const text = announcementText(call);
+    const speakOnce = (repeat: number) => {
+      if (seq !== announceSeq.current || !soundRef.current) return;
+      beep(repeat === 0 ? 2 : 1);
+      if (!text) return;
+      try {
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.lang = "pt-BR";
+        utter.volume = 1; // máximo que o navegador permite
+        utter.rate = 0.92;
+        const voice = speechSynthesis
+          .getVoices()
+          .find((v) => v.lang?.toLowerCase().startsWith("pt"));
+        if (voice) utter.voice = voice;
+        let advanced = false;
+        const next = () => {
+          if (advanced) return;
+          advanced = true;
+          if (repeat + 1 < CALL_PANEL_ANNOUNCE_REPEATS) {
+            setTimeout(() => speakOnce(repeat + 1), 700);
+          }
+        };
+        utter.onend = next;
+        utter.onerror = next;
+        // Alguns aparelhos não disparam onend: não trava a fila.
+        setTimeout(next, 4000 + text.length * 140);
+        setTimeout(() => {
+          if (seq !== announceSeq.current) return;
+          speechSynthesis.cancel();
+          speechSynthesis.speak(utter);
+        }, repeat === 0 ? 850 : 450);
+      } catch { /* voz indisponível neste aparelho */ }
+    };
+    speakOnce(0);
+  }, [beep]);
 
   const loadCompany = useCallback(async () => {
     const query = db.from("companies").select("id,name,slug");
@@ -173,14 +237,38 @@ export default function CallPanel({ companyId: companyIdProp }: Props) {
         <p className="min-w-0 truncate text-[clamp(1rem,3.2vw,2.5rem)] font-semibold tracking-tight">
           {company?.name ?? "Painel de chamadas"}
         </p>
-        <button type="button" onClick={() => {
-            const next = !soundOn; setSoundOn(next);
-            localStorage.setItem("call-panel-sound", next ? "on" : "off");
-            if (next && current) { soundRef.current = true; announce(current); }
-          }} className="flex shrink-0 items-center gap-2 rounded-full bg-zinc-800 px-[2vw] py-[1vh] text-[clamp(0.8rem,2vw,1.5rem)] font-semibold">
-            {soundOn ? <Volume2 className="h-[1.2em] w-[1.2em]" /> : <VolumeX className="h-[1.2em] w-[1.2em]" />}
-            {soundOn ? "Som ligado" : "Ativar som"}
-          </button>
+        <div className="flex shrink-0 items-center gap-[1.5vw]">
+          <button type="button" onClick={() => {
+              const next = !soundOn; setSoundOn(next);
+              localStorage.setItem("call-panel-sound", next ? "on" : "off");
+              if (next && current) { soundRef.current = true; announce(current); }
+            }} className="flex shrink-0 items-center gap-2 rounded-full bg-zinc-800 px-[2vw] py-[1vh] text-[clamp(0.8rem,2vw,1.5rem)] font-semibold">
+              {soundOn ? <Volume2 className="h-[1.2em] w-[1.2em]" /> : <VolumeX className="h-[1.2em] w-[1.2em]" />}
+              {soundOn ? "Som ligado" : "Ativar som"}
+            </button>
+          {soundOn && (
+            <label className="flex items-center gap-2 text-[clamp(0.75rem,1.8vw,1.3rem)] font-semibold text-zinc-300">
+              Volume
+              <input
+                type="range"
+                min={CALL_PANEL_VOLUME_MIN}
+                max={CALL_PANEL_VOLUME_MAX}
+                step={25}
+                value={volume}
+                aria-label="Volume do apito de chamada"
+                onChange={(e) => {
+                  const next = clampCallPanelVolume(e.target.value);
+                  setVolume(next);
+                  volumeRef.current = next;
+                  localStorage.setItem("call-panel-volume", String(next));
+                }}
+                onPointerUp={() => beep(1)}
+                className="w-[clamp(5rem,14vw,12rem)] accent-emerald-400"
+              />
+              <span className="tabular-nums">{volume}%</span>
+            </label>
+          )}
+        </div>
         <p className="shrink-0 text-[clamp(1rem,3.2vw,2.5rem)] tabular-nums text-zinc-400">
           {now.toLocaleTimeString("pt-BR", {
             hour: "2-digit",
