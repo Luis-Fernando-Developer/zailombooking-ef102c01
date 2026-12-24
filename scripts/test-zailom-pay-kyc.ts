@@ -8,6 +8,8 @@ import {
   recipientGateError,
   validateRecipientInput,
   validateWithdrawalAmount,
+  zailomPayConfigFromEnv,
+  registerZailomPayRecipient,
 } from "../supabase/functions/_shared/zailom-pay.ts";
 
 let passed = 0;
@@ -115,5 +117,37 @@ check("saque valida valor e saldo", () => {
   assert.equal(validateWithdrawalAmount(150, 100).ok, false);
   assert.equal(validateWithdrawalAmount("abc", null).ok, false);
 });
+
+
+check("config do Pay limpa aspas/espacos/sufixo e valida formato da chave", () => {
+  const key = "zpk_test_" + "a".repeat(40);
+  const env = (m: Record<string, string>) => (n: string) => m[n];
+  assert.deepEqual(
+    zailomPayConfigFromEnv(env({ ZAILOM_PAY_API_URL: ' "https://api-pay.zailom.com/api/v1/" ', ZAILOM_PAY_API_KEY: ` ${key}\n` })),
+    { apiUrl: "https://api-pay.zailom.com", apiKey: key },
+  );
+  assert.equal(
+    zailomPayConfigFromEnv(env({ ZAILOM_PAY_API_URL: "api-pay.zailom.com", ZAILOM_PAY_API_KEY: key }))?.apiUrl,
+    "https://api-pay.zailom.com",
+  );
+  assert.throws(
+    () => zailomPayConfigFromEnv(env({ ZAILOM_PAY_API_URL: "https://api-pay.zailom.com", ZAILOM_PAY_API_KEY: "chave-errada" })),
+    /zpk_test_/,
+  );
+  assert.equal(zailomPayConfigFromEnv(env({})), null);
+});
+
+
+{
+  const cfg = { apiUrl: "https://api-pay.zailom.com", apiKey: "zpk_test_" + "a".repeat(40) };
+  const recipient = { name: "Maria Silva", document: "12345678909", email: "a@b.com", phone: null, type: "individual" as const, pixKey: "x", pixKeyType: null };
+  const dnsFail = async () => { throw new Error("dns error: failed to lookup address"); };
+  await assert.rejects(
+    registerZailomPayRecipient(cfg, { externalOrganizationId: "c1", recipient }, dnsFail as any),
+    /DNS.*ZAILOM_PAY_API_URL/,
+  );
+  passed++;
+  console.log("ok - falha de rede vira erro especifico, nao generico");
+}
 
 console.log(`\n${passed} testes puros passaram.`);

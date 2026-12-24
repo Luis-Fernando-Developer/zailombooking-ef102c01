@@ -31,9 +31,24 @@ export interface ZailomPayConfig {
 export function zailomPayConfigFromEnv(
   getEnv: (name: string) => string | undefined,
 ): ZailomPayConfig | null {
-  const apiUrl = (getEnv("ZAILOM_PAY_API_URL") ?? "").trim().replace(/\/$/, "");
-  const apiKey = (getEnv("ZAILOM_PAY_API_KEY") ?? "").trim();
+  // Secrets colados à mão costumam vir com aspas, espaços/quebras de linha
+  // ou o sufixo da rota (/api, /api/v1). Sem limpar, o fetch morre antes
+  // de qualquer resposta (header inválido/host errado) e o erro vira um
+  // genérico "não foi possível falar" que esconde a causa real.
+  const clean = (v: string | undefined) =>
+    (v ?? "").trim().replace(/^["']|["']$/g, "").replace(/\s+/g, "");
+  let apiUrl = clean(getEnv("ZAILOM_PAY_API_URL")).replace(/\/+$/, "");
+  const apiKey = clean(getEnv("ZAILOM_PAY_API_KEY"));
   if (!apiUrl || !apiKey) return null;
+  if (!/^https?:\/\//i.test(apiUrl)) apiUrl = `https://${apiUrl}`;
+  apiUrl = apiUrl.replace(/\/(api\/v1|api|v1)$/i, "");
+  if (!/^zpk_(test|live)_[A-Za-z0-9_-]{32,}$/.test(apiKey)) {
+    throw new ZailomPayError(
+      "A chave do Zailom Pay configurada no servidor está fora do formato esperado (precisa ser a chave de produto do Pay, começando com zpk_test_ ou zpk_live_). Confira o segredo ZAILOM_PAY_API_KEY. Nenhuma operação foi confirmada.",
+      503,
+      "zailom_pay_bad_key",
+    );
+  }
   // A chave da API e as chaves PIX dos recebedores trafegam nessa chamada:
   // https é obrigatório. http só em sandbox local (localhost/loopback).
   let parsed: URL;
@@ -169,10 +184,27 @@ async function requestJson(
     response = await fetchImpl(url, { ...init, signal: controller.signal });
   } catch (e) {
     const aborted = (e as Error)?.name === "AbortError";
+    // Causa real só no log do servidor (sem chave nem dados do usuário):
+    // host + nome/mensagem do erro de rede. Na tela, mensagem específica
+    // por tipo de falha, para não esconder config errada atrás de genérico.
+    const cause = `${(e as Error)?.name ?? "Error"}: ${(e as Error)?.message ?? ""}`.slice(0, 200);
+    let host = "";
+    try { host = new URL(url).host; } catch { /* url já validada na config */ }
+    console.error(`[ZAILOM_PAY] fetch falhou host=${host} causa=${cause}`);
+    const lower = cause.toLowerCase();
+    const detail = aborted
+      ? "O Zailom Pay demorou para responder."
+      : /invalid header|header.*invalid|invalid character/.test(lower)
+      ? "A chave do Zailom Pay configurada no servidor tem caractere inválido. Confira o segredo ZAILOM_PAY_API_KEY (sem aspas nem espaços)."
+      : /dns|enotfound|name resolution|nodename|getaddrinfo/.test(lower)
+      ? "O endereço do Zailom Pay configurado no servidor não resolve (DNS). Confira o segredo ZAILOM_PAY_API_URL: precisa ser só a base, ex.: https://api-pay.zailom.com, sem /api no fim."
+      : /certificate|tls|ssl|handshake/.test(lower)
+      ? "A conexão segura (TLS) com o Zailom Pay falhou. Confira o endereço configurado e o certificado do servidor do Pay."
+      : /refused|reset|econn|network|connection|socket|unreachable/.test(lower)
+      ? "A conexão com o servidor do Zailom Pay foi recusada ou caiu no caminho. Confira se o Pay está no ar e se o endereço configurado está certo."
+      : "Não foi possível falar com o Zailom Pay.";
     throw new ZailomPayError(
-      aborted
-        ? "O Zailom Pay demorou para responder. Nenhum pagamento foi confirmado; tente novamente."
-        : "Não foi possível falar com o Zailom Pay. Nenhum pagamento foi confirmado; tente novamente.",
+      `${detail} Nenhuma operação foi confirmada; tente novamente.`,
       503,
       aborted ? "zailom_pay_timeout" : "zailom_pay_unreachable",
     );
