@@ -40,6 +40,7 @@ import {
   BarChart3,
   Wallet,
   Handshake,
+  Receipt,
   Ticket,
   LogOut,
 } from "lucide-react";
@@ -107,6 +108,7 @@ const menuItems: MenuItem[] = [
   { title: "Financeiro", url: "/admin/financeiro", icon: Wallet, permission: "finance.view" },
   { title: "Carteira da empresa", url: "/admin/carteira", icon: Wallet, permission: "finance.view" },
   { title: "Sócios", url: "/admin/socios", icon: Handshake, permission: "finance.view" },
+  { title: "Contas da empresa", url: "/admin/contas", icon: Receipt, permission: "finance.view" },
   { title: "Minha Carteira", url: "/admin/minha-carteira", icon: Wallet, permission: "wallet.own" },
   { title: "Meu investimento", url: "/admin/meu-investimento", icon: Handshake, permission: "partner.own" },
   { title: "Configurações", url: "/admin/configuracoes", icon: Settings, permission: "settings.view" },

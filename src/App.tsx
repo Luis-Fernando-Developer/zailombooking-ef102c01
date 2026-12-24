@@ -41,6 +41,7 @@ import BusinessReports from "./pages/business/Reports";
 import BusinessFinance from "./pages/business/Finance";
 import BusinessCompanyWallet from "./pages/business/CompanyWallet";
 import BusinessPartners from "./pages/business/Partners";
+import BusinessCompanyBills from "./pages/business/CompanyBills";
 import BusinessPartnerWallet from "./pages/business/PartnerWallet";
 import BusinessAutonomousWallet from "./pages/business/AutonomousWallet";
 import BusinessSettings from "./pages/business/Settings";
@@ -129,6 +130,7 @@ const App = () => (
             <Route path="/:slug/admin/relatorios" element={<RequireBusinessAuth><BusinessReports /></RequireBusinessAuth>} />
             <Route path="/:slug/admin/financeiro" element={<RequireBusinessAuth><BusinessFinance /></RequireBusinessAuth>} />
             <Route path="/:slug/admin/carteira" element={<RequireBusinessAuth><BusinessCompanyWallet /></RequireBusinessAuth>} />
+            <Route path="/:slug/admin/contas" element={<RequireBusinessAuth><BusinessCompanyBills /></RequireBusinessAuth>} />
             <Route path="/:slug/admin/socios" element={<RequireBusinessAuth><BusinessPartners /></RequireBusinessAuth>} />
             <Route path="/:slug/admin/meu-investimento" element={<RequireBusinessAuth><BusinessPartnerWallet /></RequireBusinessAuth>} />
             <Route path="/:slug/admin/minha-carteira" element={<RequireBusinessAuth><BusinessAutonomousWallet /></RequireBusinessAuth>} />

@@ -20,6 +20,7 @@ import {
   proLaboreOf, quotaSum, quotaValidationError, splitProfit,
 } from "@/lib/partnerDistribution";
 import { PARTNER_KIND_HELP, PARTNER_KIND_LABEL, type PartnerKind } from "@/lib/peopleRoles";
+import { billsInMonth, billsTotal, missingBillCategories } from "@/lib/companyBills";
 
 // Sócios — rota /:slug/admin/socios
 // Dono não é funcionário fixo: quem trabalha na operação recebe
@@ -81,6 +82,7 @@ interface PartnerForm {
   quota_pct: string;
   works_in_operation: boolean;
   pro_labore_amount: string;
+  pro_labore_pay_day: string;
   employee_id: string;
   active: boolean;
 }
@@ -88,7 +90,7 @@ interface PartnerForm {
 const emptyForm: PartnerForm = {
   id: null, partner_kind: "partner", available_for_service: false,
   name: "", document: "", email: "", pix_key: "", pix_key_type: "cpf",
-  quota_pct: "", works_in_operation: true, pro_labore_amount: "", employee_id: "", active: true,
+  quota_pct: "", works_in_operation: true, pro_labore_amount: "", pro_labore_pay_day: "5", employee_id: "", active: true,
 };
 
 export default function BusinessPartners() {
@@ -109,6 +111,7 @@ export default function BusinessPartners() {
   const [closings, setClosings] = useState<any[]>([]);
   const [items, setItems] = useState<any[]>([]);
   const [events, setEvents] = useState<any[]>([]);
+  const [bills, setBills] = useState<any[]>([]);
   const [form, setForm] = useState<PartnerForm>(emptyForm);
   const [showForm, setShowForm] = useState(false);
   const [competence, setCompetence] = useState(() => new Date().toISOString().slice(0, 7));
@@ -125,12 +128,13 @@ export default function BusinessPartners() {
       if (ce || !c) throw ce || new Error("Empresa não encontrada.");
       setUserId(auth.user?.id ?? null);
       setCompany(c);
-      const [partnersRes, employeesRes, closingsRes, itemsRes, eventsRes] = await Promise.all([
+      const [partnersRes, employeesRes, closingsRes, itemsRes, eventsRes, billsRes] = await Promise.all([
         (supabase as any).from("company_partners").select("*").eq("company_id", c.id).order("created_at"),
         supabase.from("employees").select("id,name,employee_type").eq("company_id", c.id).order("name"),
         (supabase as any).from("partner_profit_closings").select("*").eq("company_id", c.id).order("competence", { ascending: false }),
         (supabase as any).from("partner_closing_items").select("*").eq("company_id", c.id).order("created_at"),
         (supabase as any).from("partner_closing_events").select("*").eq("company_id", c.id).order("created_at", { ascending: false }).limit(50),
+        (supabase as any).from("company_bills").select("category,amount,due_date,status").eq("company_id", c.id),
       ]);
       if (partnersRes.error) throw partnersRes.error;
       setPartners(partnersRes.data || []);
@@ -138,6 +142,7 @@ export default function BusinessPartners() {
       setClosings(closingsRes.data || []);
       setItems(itemsRes.data || []);
       setEvents(eventsRes.data || []);
+      setBills(billsRes.data || []);
     } catch (e: any) {
       toast({ title: "Não foi possível carregar os sócios", description: friendlyError(e, "Tente de novo em instantes."), variant: "destructive" });
     } finally {
@@ -163,8 +168,11 @@ export default function BusinessPartners() {
   // reservas, repasses a realizar e taxas conhecidos. É só ponto de
   // partida — despesas fora do sistema quem sabe é o responsável, e
   // faturamento nunca é dividido como se fosse lucro.
+  const monthBills = billsInMonth(bills, competence);
+  const billsNotReserved = billsTotal(monthBills, ["pending", "paid"]);
+  const missingBills = missingBillCategories(bills, competence);
   const suggestedProfit = Math.round(
-    (wallet.gross - wallet.balances.reserved
+    (wallet.gross - billsNotReserved - wallet.balances.reserved
       - wallet.payoutsToSend.filter((p) => p.status === "pending" || p.status === "failed").reduce((s, p) => s + p.amount, 0)
       - wallet.fees.zailomPeriod) * 100,
   ) / 100;
@@ -195,6 +203,7 @@ export default function BusinessPartners() {
         quota_pct: quota,
         works_in_operation: isInvestor ? false : form.works_in_operation,
         pro_labore_amount: !isInvestor && form.works_in_operation ? Math.max(0, parseMoney(form.pro_labore_amount)) : 0,
+        pro_labore_pay_day: Math.min(28, Math.max(1, Number(form.pro_labore_pay_day) || 5)),
         employee_id: form.employee_id || null,
         active: form.active,
         updated_at: new Date().toISOString(),
@@ -224,6 +233,7 @@ export default function BusinessPartners() {
       quota_pct: String(p.quota_pct ?? "").replace(".", ","),
       works_in_operation: Boolean(p.works_in_operation),
       pro_labore_amount: p.pro_labore_amount ? String(p.pro_labore_amount).replace(".", ",") : "",
+      pro_labore_pay_day: String(p.pro_labore_pay_day || 5),
       employee_id: p.employee_id || "", active: p.active !== false,
     });
     setShowForm(true);
@@ -561,6 +571,12 @@ export default function BusinessPartners() {
                       </p>
                     </div>
                     <div className="space-y-1">
+                      <Label>Dia de pagamento do pró-labore (1 a 28)</Label>
+                      <Input inputMode="numeric" disabled={form.partner_kind === "investor" || !form.works_in_operation} value={form.pro_labore_pay_day}
+                        onChange={(e) => setForm({ ...form, pro_labore_pay_day: e.target.value })} placeholder="Ex.: 5" />
+                      <p className="text-xs text-muted-foreground">Data própria de cada sócio, separada da folha. Aparece nos vencimentos em Contas da empresa.</p>
+                    </div>
+                    <div className="space-y-1">
                       <Label>Vincular a colaborador já cadastrado (opcional)</Label>
                       <Select value={form.employee_id || "none"} onValueChange={(v) => setForm({ ...form, employee_id: v === "none" ? "" : v })}>
                         <SelectTrigger><SelectValue placeholder="Sem vínculo" /></SelectTrigger>
@@ -608,8 +624,11 @@ export default function BusinessPartners() {
                 </div>
                 <p className="text-sm text-muted-foreground">
                   Sugestão inicial a partir da carteira deste mês: <strong>{BRL(suggestedProfit)}</strong>
-                  {" "}(recebimentos menos reservas, repasses a realizar e taxas conhecidos).
-                  Confira as despesas fora do sistema antes de usar — faturamento não é lucro.
+                  {" "}(recebimentos menos contas do mês lançadas em Contas da empresa, reservas da folha,
+                  repasses a realizar e taxas). Faturamento não é lucro.
+                  {missingBills.length > 0 && (
+                    <span className="text-amber-600"> Sem conta lançada neste mês em: {missingBills.join(", ")} — confira antes de fechar, gasto faltando infla o lucro.</span>
+                  )}
                   {" "}
                   <Button size="sm" variant="link" className="h-auto p-0" onClick={() => setInformedProfit(String(Math.max(0, suggestedProfit)).replace(".", ","))}>
                     Usar a sugestão
