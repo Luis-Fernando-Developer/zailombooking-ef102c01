@@ -52,7 +52,7 @@ const statusConfig = {
   pending: { label: "Pendente", color: "bg-yellow-500", variant: "secondary" as const },
   confirmed: { label: "Confirmado", color: "bg-green-500", variant: "default" as const },
   cancelled: { label: "Cancelado", color: "bg-red-500", variant: "destructive" as const },
-  completed: { label: "Concluído", color: "bg-blue-500", variant: "default" as const },
+  completed: { label: "Realizado", color: "bg-blue-500", variant: "default" as const },
   no_show: { label: "Não compareceu", color: "bg-gray-500", variant: "secondary" as const }
 };
 
@@ -348,6 +348,16 @@ export default function BusinessBookings() {
           p_booking_id: bookingId,
         });
         error = confirmError;
+      } else if (status === 'completed') {
+        // Realizado só pela RPC do servidor: ela confere quem pode,
+        // não registra saída por conta própria e não comprova a
+        // comissão — cliente que foi embora sem passar na recepção
+        // continua aguardando comprovação (senha/link/gestor/prazo
+        // com chegada). Update direto na tabela é recusado no banco.
+        const { error: doneError } = await supabase.rpc('booking_mark_completed', {
+          p_booking_id: bookingId,
+        });
+        error = doneError;
       } else {
         const result = await supabase
           .from('bookings')
@@ -385,9 +395,9 @@ export default function BusinessBookings() {
       }
 
       toast({
-        title: status === 'completed' ? "Concluído, aguardando confirmação do cliente" : "Status atualizado",
+        title: status === 'completed' ? "Realizado, aguardando comprovação" : "Status atualizado",
         description: status === 'completed'
-          ? "A comissão só nasce com a saída confirmada pela senha do cliente, confirmação dele por link/área, do gestor ou do prazo automático com presença."
+          ? "Marcar realizado não comprova nada sozinho: a comissão só nasce com a saída confirmada pela senha do cliente, confirmação dele por link/área, do gestor ou do prazo automático com chegada registrada."
           : "O status do agendamento foi atualizado com sucesso.",
       });
       if (company?.id) await fetchBookings(company.id);
@@ -813,7 +823,7 @@ export default function BusinessBookings() {
                   <SelectItem value="pending">Pendente</SelectItem>
                   <SelectItem value="confirmed">Confirmado</SelectItem>
                   <SelectItem value="cancelled">Cancelado</SelectItem>
-                  <SelectItem value="completed">Concluído</SelectItem>
+                  <SelectItem value="completed">Realizado</SelectItem>
                   <SelectItem value="no_show">Não compareceu</SelectItem>
                 </SelectContent>
               </Select>
@@ -1001,7 +1011,7 @@ export default function BusinessBookings() {
         {(canManageAllBookings || isCompanyOwner) && (
           <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20 w-full">
             <CardHeader>
-              <CardTitle>Comprovação de procedimento concluído</CardTitle>
+              <CardTitle>Comprovação de procedimento realizado</CardTitle>
               <CardDescription>
                 A comissão do funcionário fixo só nasce com a confirmação do
                 cliente, do gestor ou automática depois do prazo.
@@ -1102,6 +1112,7 @@ export default function BusinessBookings() {
                         <Badge variant={statusConfig[booking.booking_status as keyof typeof statusConfig].variant}>
                           <div className={`w-2 h-2 rounded-full ${statusConfig[booking.booking_status as keyof typeof statusConfig].color} mr-1`}></div>
                           {statusConfig[booking.booking_status as keyof typeof statusConfig].label}
+                          {booking.booking_status === 'completed' && booking.checked_out_at ? ' · saída registrada' : ''}
                         </Badge>
                         <Badge variant="outline">
                           <div className={`w-2 h-2 rounded-full ${paymentConfig[booking.payment_status as keyof typeof paymentConfig].color} mr-1`}></div>
@@ -1191,7 +1202,7 @@ export default function BusinessBookings() {
                                 )}
                                 <DropdownMenuItem disabled={statusBusyId === booking.id} onClick={() => updateBookingStatus(booking.id, 'completed')}>
                                   <Check className="mr-2 h-4 w-4" />
-                                  Marcar como Concluído
+                                  Marcar como realizado
                                 </DropdownMenuItem>
                                 <DropdownMenuItem disabled={statusBusyId === booking.id} onClick={() => updateBookingStatus(booking.id, 'no_show')}>
                                   <AlertCircle className="mr-2 h-4 w-4" />

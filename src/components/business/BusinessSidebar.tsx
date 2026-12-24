@@ -43,6 +43,7 @@ import {
   Receipt,
   Ticket,
   LogOut,
+  Lock,
 } from "lucide-react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { NavLink, useLocation, useNavigate, useParams } from "react-router-dom";
@@ -53,6 +54,7 @@ import { User as SupabaseUser } from '@supabase/supabase-js';
 import { useSidebarBadges, type BadgeInfo } from "@/hooks/use-sidebar-badges";
 import { usePermissions } from "@/hooks/use-permissions";
 import { cn } from "@/lib/utils";
+import { annotateMenuAccess } from "@/lib/sidebarMenuAccess";
 import { useEffect, useState } from "react";
 
 type PermissionCode = string;
@@ -302,18 +304,21 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
   };
 
   const temporaryOwnership = ownershipStatus === 'temporary' || ownershipStatus === 'awaiting_real_owner';
+  // Menu sem permissão aparece com cadeado (pedido do Luis), em vez
+  // de sumir: a pessoa sabe que existe e pede liberação ao gestor.
+  // Quem decide é o servidor: as permissões vêm da RPC
+  // get_my_company_permissions e cada tela/tabela tem RLS — destravar
+  // o desenho no F12 não libera dado nenhum. Permissão parcial
+  // (ex.: só visualizar agendamentos) libera o menu e as ações
+  // continuam travadas na tela e no banco. Enquanto carrega, nada
+  // de cadeado piscando para quem tem acesso.
+  const permissionsPending = permissionsLoading && effectiveUserRole !== 'owner' && effectiveUserRole !== 'admin';
   const allowedMenuItems = temporaryOwnership
-    ? menuItems.filter((item) => item.url === '/admin/colaboradores').map((item) => ({ ...item, title: 'Cadastrar proprietário' }))
-    : permissionsLoading && effectiveUserRole !== 'owner' && effectiveUserRole !== 'admin'
+    ? menuItems.filter((item) => item.url === '/admin/colaboradores').map((item) => ({ ...item, title: 'Cadastrar proprietário', access: 'allowed' as const }))
+    : permissionsPending
     ? []
-    : menuItems
-        .map((item) => {
-          if (!item.children) return canAccessPermission(item.permission) ? item : null;
-          const allowedChildren = item.children.filter((child) => canAccessPermission(child.permission));
-          if (allowedChildren.length === 0) return null;
-          return { ...item, children: allowedChildren };
-        })
-        .filter((item): item is MenuItem => item !== null);
+    : annotateMenuAccess(menuItems, canAccessPermission);
+  const lockedTitle = "Sem permissão — peça a liberação ao gestor da empresa";
 
   // Embed do Flow com a sidebar fechada/colapsada: nada de trilho de
   // ícones sobreposto ao menu do Flow — fica só o botão "Menus". No
@@ -346,8 +351,21 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
             <SidebarGroupLabel className={collapsed ? "sr-only" : "transition-opacity duration-500"}>Menu Principal</SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu className={collapsed ? "flex flex-col items-center" : ""}>
+                {permissionsPending && !temporaryOwnership && (
+                  <p className="px-3 py-2 text-sm text-muted-foreground">{collapsed ? "…" : "Carregando permissões..."}</p>
+                )}
                 {allowedMenuItems.map((item) => {
                   const parentBadge = badges[item.title];
+                  if (item.access === "locked") {
+                    return (
+                      <SidebarMenuItem key={item.title} className={collapsed ? "flex justify-center w-full" : ""}>
+                        <SidebarMenuButton type="button" disabled aria-disabled="true" title={`${item.title} — ${lockedTitle}`} className={cn("relative flex items-center gap-3 px-3 py-2 rounded-lg border-l-4 border-l-transparent opacity-55 cursor-not-allowed", collapsed ? "justify-center group-data-[collapsible=icon]:!size-10 group-data-[collapsible=icon]:!p-0" : "w-full")}>
+                          <span className="relative"><item.icon className="w-5 h-5 flex-shrink-0" />{collapsed && <Lock className="absolute -bottom-1 -right-1 w-3 h-3" />}</span>
+                          {!collapsed && <><span className="flex-1 text-left">{item.title}</span><Lock className="w-4 h-4 flex-shrink-0" aria-label={lockedTitle} /></>}
+                        </SidebarMenuButton>
+                      </SidebarMenuItem>
+                    );
+                  }
                   if (item.children && item.children.length > 0) {
                     const childActive = item.children.some((c) => isActive(c.url));
                     const childrenBadgeTotal = item.children.reduce((sum, c) => sum + (badges[c.title]?.count ?? 0), parentBadge?.count ?? 0);
@@ -367,6 +385,13 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
                               <div className="ml-6 mt-1 flex flex-col gap-1 border-l border-primary/20 pl-2">
                                 {item.children.map((child) => {
                                   const childBadge = badges[child.title];
+                                  if (child.access === "locked") {
+                                    return (
+                                      <span key={child.title} aria-disabled="true" title={`${child.title} — ${lockedTitle}`} className="flex items-center gap-2 px-3 py-1.5 rounded-md text-sm opacity-55 cursor-not-allowed border-l-4 border-l-transparent">
+                                        <child.icon className="w-4 h-4" /><span className="flex-1">{child.title}</span><Lock className="w-3.5 h-3.5 flex-shrink-0" aria-label={lockedTitle} />
+                                      </span>
+                                    );
+                                  }
                                   return (
                                     <NavLink key={child.title} onClick={closeMobileMenu} to={`${basePath}${child.url}`} className={({ isActive: navActive }) => `flex items-center gap-2 px-3 py-1.5 rounded-md text-sm transition-colors ${getNavCls(navActive || isActive(child.url))}`}>
                                       <child.icon className="w-4 h-4" /><span className="flex-1">{child.title}</span>{renderBadge(childBadge)}
