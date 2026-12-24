@@ -69,6 +69,7 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
   const [permissionsCatalog, setPermissionsCatalog] = useState<Permission[]>([]);
   const [permissionPresets, setPermissionPresets] = useState<PermissionPreset[]>([]);
   const [selectedPermissions, setSelectedPermissions] = useState<string[]>([]);
+  const initialPermissionsRef = useRef<string[]>([]);
   const [selectedPreset, setSelectedPreset] = useState("");
   const { toast } = useToast();
   const [hrChain, setHrChain] = useState<HrChainValue>(EMPTY_HR_CHAIN);
@@ -115,7 +116,7 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
       setPermissionsCatalog(permissions || []); setPermissionPresets(presets || []);
     } catch (error) { console.error('Error fetching permission catalog:', error); toast({ title: "Erro ao carregar permissões", description: "Não foi possível carregar o catálogo de permissões.", variant: "destructive" }); }
   };
-  const fetchEmployeePermissions = async () => { if (!employee) return; try { const { data, error } = await supabase.from('employee_permissions').select('permission_id').eq('employee_id', employee.id); if (error) throw error; setSelectedPermissions((data || []).map(item => item.permission_id)); } catch (error) { console.error('Error fetching employee permissions:', error); toast({ title: "Erro ao carregar permissões", description: "Não foi possível carregar as permissões atuais do colaborador.", variant: "destructive" }); } };
+  const fetchEmployeePermissions = async () => { if (!employee) return; try { const { data, error } = await supabase.from('employee_permissions').select('permission_id').eq('employee_id', employee.id); if (error) throw error; const ids = (data || []).map(item => item.permission_id); initialPermissionsRef.current = ids; setSelectedPermissions(ids); } catch (error) { console.error('Error fetching employee permissions:', error); toast({ title: "Erro ao carregar permissões", description: "Não foi possível carregar as permissões atuais do colaborador.", variant: "destructive" }); } };
   const handlePresetChange = async (presetId: string) => { setSelectedPreset(presetId); if (!presetId) { setSelectedPermissions([]); return; } const { data, error } = await supabase.from('permission_preset_items').select('permission_id').eq('preset_id', presetId); if (error) { console.error('Error fetching preset permissions:', error); toast({ title: "Erro ao carregar preset", description: "Não foi possível carregar as permissões do preset.", variant: "destructive" }); return; } setSelectedPermissions((data || []).map(item => item.permission_id)); };
   const togglePermission = (permissionId: string, checked: boolean) => { setSelectedPermissions(prev => checked ? (prev.includes(permissionId) ? prev : [...prev, permissionId]) : prev.filter(id => id !== permissionId)); setSelectedPreset(""); };
   const groupedPermissions = permissionsCatalog.reduce<Record<string, Permission[]>>((groups, permission) => { if (!groups[permission.module]) groups[permission.module] = []; groups[permission.module].push(permission); return groups; }, {});
@@ -126,6 +127,8 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
     e.preventDefault(); if (!employee) return;
     for (const [field, label] of [["first_name", "Primeiro nome"], ["second_name", "Segundo nome"], ["last_name", "Sobrenome"]] as const) { if (!validateNoSpaces((formData as any)[field])) { toast({ title: `${label} inválido`, description: `${label} não pode conter espaços. Use apenas uma palavra.`, variant: "destructive" }); return; } }
     const fullName = composeFullName(formData); if (!fullName) { toast({ title: "Nome obrigatório", description: "Informe ao menos o primeiro nome.", variant: "destructive" }); return; }
+    const whatsappErrorEarly = whatsappPhoneError(whatsappNotice.phone);
+    if (whatsappErrorEarly) { toast({ title: "WhatsApp para avisos inválido", description: whatsappErrorEarly, variant: "destructive" }); return; }
     setLoading(true);
     // Overrides de salário/hora extra: só valem para fixo; autônomo usa repasse.
     const baseOverride =
@@ -142,8 +145,6 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
           { groupId: hrChain.groupId || null, positionId: hrChain.positionId || null,
             functionId: hrChain.functionId || null, baseSalaryOverride: baseOverride })
       : null;
-    const whatsappError = whatsappPhoneError(whatsappNotice.phone);
-    if (whatsappError) { toast({ title: "WhatsApp para avisos inválido", description: whatsappError, variant: "destructive" }); return; }
     try {
       const { error: employeeError } = await supabase
         .from("employees")
@@ -192,15 +193,46 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
             description: `Novo encaixe ${formatBRL(salaryMove.newGrossWithoutComplement)} + complemento por irredutibilidade ${formatBRL(salaryMove.complement)} = mantém ${formatBRL(salaryMove.finalGross)}.` });
         }
       }
-      const { error: deleteError } = await supabase.from('employee_services').delete().eq('employee_id', employee.id); if (deleteError) throw deleteError;
-      if (formData.services.length > 0) { const serviceInserts = formData.services.map(serviceId => ({ employee_id: employee.id, service_id: serviceId })); const { error: servicesError } = await supabase.from('employee_services').insert(serviceInserts); if (servicesError) throw servicesError; }
-      const { error: permissionsError } = await supabase.rpc('update_employee_permissions', {
-        p_target_employee_id: employee.id,
-        p_permission_ids: selectedPermissions,
-      });
-      if (permissionsError) throw permissionsError;
+      const { error: deleteError } = await supabase.from('employee_services').delete().eq('employee_id', employee.id);
+      if (deleteError) throw new Error(`Dados salvos, mas os serviços vinculados não foram atualizados: ${deleteError.message}`);
+      if (formData.services.length > 0) { const serviceInserts = formData.services.map(serviceId => ({ employee_id: employee.id, service_id: serviceId })); const { error: servicesError } = await supabase.from('employee_services').insert(serviceInserts); if (servicesError) throw new Error(`Dados salvos, mas os serviços vinculados não foram atualizados: ${servicesError.message}`); }
+      // Permissões só são regravadas se mudaram. Antes a RPC era chamada
+      // sempre e recusava editar a si mesmo ("Employees cannot change
+      // their own permissions"), derrubando o salvamento inteiro com erro
+      // genérico mesmo sem tocar em permissão nenhuma.
+      const permissionsChanged =
+        [...selectedPermissions].sort().join(",") !== [...initialPermissionsRef.current].sort().join(",");
+      if (permissionsChanged) {
+        const { error: permissionsError } = await supabase.rpc('update_employee_permissions', {
+          p_target_employee_id: employee.id,
+          p_permission_ids: selectedPermissions,
+        });
+        if (permissionsError) {
+          const msg = permissionsError.message || "";
+          throw new Error(msg.includes("own permissions")
+            ? "Dados salvos, mas as permissões não foram alteradas: ninguém pode alterar as próprias permissões. Peça para outro administrador ajustar."
+            : msg.includes("Permission denied")
+              ? "Dados salvos, mas as permissões não foram alteradas: seu acesso não permite gerenciar permissões."
+              : `Dados salvos, mas as permissões não foram alteradas: ${msg}`);
+        }
+        initialPermissionsRef.current = [...selectedPermissions];
+      }
       toast({ title: "Colaborador atualizado", description: "Os dados do colaborador foram atualizados com sucesso." }); onOpenChange(false); onEmployeeUpdated();
-    } catch (error: any) { console.error('Error updating employee:', error); toast({ title: "Erro", description: "Não foi possível atualizar o colaborador.", variant: "destructive" }); } finally { setLoading(false); }
+    } catch (error: any) {
+      console.error('Error updating employee:', error);
+      const raw = String(error?.message ?? "");
+      const description = raw.startsWith("Dados salvos")
+        ? raw
+        : /duplicate|unique/i.test(raw)
+          ? "Já existe um colaborador com este e-mail ou documento nesta empresa."
+          : /row-level security|permission denied/i.test(raw)
+            ? "Seu acesso não permite editar este colaborador."
+            : raw
+              ? `Não foi possível salvar: ${raw}`
+              : "Não foi possível salvar o colaborador. Tente de novo.";
+      toast({ title: "Erro ao salvar", description, variant: "destructive" });
+      onEmployeeUpdated();
+    } finally { setLoading(false); }
   };
 
   if (!employee) return null;
