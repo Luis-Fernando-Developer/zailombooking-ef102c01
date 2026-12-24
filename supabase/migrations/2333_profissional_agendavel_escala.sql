@@ -1,7 +1,11 @@
 -- 2333: bookable professional = performs service + schedule/availability.
 -- Real live schema names are English only: public.companies,
 -- public.employees, public.company_partners,
--- public.company_schedule_settings. There is no Portuguese-named
+-- public.company_schedule_settings (live: 16 columns, company_id +
+-- max_advance_days used here; it has NO name and NO schedule_id
+-- column -- any extra column on that table in the editor
+-- means the transfer was corrupted: stop and re-transfer).
+-- There is no Portuguese-named
 -- table in this schema; if a translated table name appears in the
 -- SQL editor, the transfer was corrupted: stop and re-transfer.
 --
@@ -19,16 +23,37 @@ DO $$
 DECLARE
   v_missing text;
 BEGIN
-  SELECT string_agg(name, ', ') INTO v_missing
+  SELECT string_agg(obj_ref, ', ') INTO v_missing
   FROM unnest(ARRAY[
     'public.companies',
     'public.employees',
     'public.company_partners',
     'public.company_schedule_settings'
-  ]) AS name
-  WHERE to_regclass(name) IS NULL;
+  ]) AS obj_ref
+  WHERE to_regclass(obj_ref) IS NULL;
   IF v_missing IS NOT NULL THEN
     RAISE EXCEPTION '2333 aborted, real objects missing in live db: %', v_missing;
+  END IF;
+
+  -- Every column this migration touches, checked against live schema.
+  SELECT string_agg(col_ref, ', ') INTO v_missing
+  FROM unnest(ARRAY[
+    'companies.id', 'companies.booking_settings',
+    'employees.id', 'employees.company_id',
+    'employees.performs_client_service',
+    'company_partners.employee_id', 'company_partners.company_id',
+    'company_partners.active', 'company_partners.available_for_service',
+    'company_schedule_settings.company_id',
+    'company_schedule_settings.max_advance_days'
+  ]) AS col_ref
+  WHERE NOT EXISTS (
+    SELECT 1 FROM information_schema.columns c
+    WHERE c.table_schema = 'public'
+      AND c.table_name = split_part(col_ref, '.', 1)
+      AND c.column_name = split_part(col_ref, '.', 2)
+  );
+  IF v_missing IS NOT NULL THEN
+    RAISE EXCEPTION '2333 aborted, real columns missing in live db: %', v_missing;
   END IF;
 END $$;
 
