@@ -50,8 +50,18 @@ const friendlyError = (e: any, fallback: string) => {
   if (/company_partners|partner_closing/i.test(msg) && /does not exist|schema cache|Could not find/i.test(msg)) {
     return "A área de sócios ainda não foi liberada no banco de dados. Aplique a atualização e tente de novo.";
   }
-  if (e?.code === "42501" || /row-level security/i.test(msg)) {
+  // 42501 tambem e grant negado (tabela/funcao sem privilegio para
+  // authenticated), que NAO e falta de permissao do usuario: em
+  // 24/12/2026 isso mascarou objeto divergente no banco vivo como
+  // "sem finance.manage" para o proprio proprietario.
+  if (/permission denied for (table|function|sequence|schema)/i.test(msg)) {
+    return "O banco de dados não liberou o acesso à área de sócios (privilégio ausente no servidor). Não é a sua permissão: avise o suporte para reaplicar a atualização de sócios.";
+  }
+  if (/row-level security/i.test(msg)) {
     return "Você não tem permissão para mexer nos sócios desta empresa (finance.manage).";
+  }
+  if (e?.code === "42501") {
+    return `O banco recusou salvar o sócio (código 42501). Detalhe: ${msg || "sem detalhe"}`;
   }
   return fallback;
 };
