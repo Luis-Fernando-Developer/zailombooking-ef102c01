@@ -10,17 +10,17 @@
 //     nem chama o próximo; só marca o funcionário como em pausa
 //     temporária e impede a chamada automática enquanto ativa.
 //   - "Chamar próximo" e "chamar este cliente" são manuais e
-//     só o profissional do agendamento chama os próprios
-//     clientes (dono/gestor não chama por outro). O próximo só
-//     libera depois que o cliente atual registra a saída na
-//     recepção; rechamar o atual continua permitido.
+//     pessoa autorizada (profissional, recepção, dono/gestor)
+//     pode chamar por qualquer profissional. O próximo de cada
+//     profissional só libera depois que o cliente atual dele
+//     registra a saída na recepção; rechamar o atual pode.
 //
 // Uso (coordenador):
 //   <EmployeeServicePointPicker companyId={company.id}
 //                               employeeId={employee.id} />
 // Sugerido montar na tela inicial/agendamentos do funcionário
 // logado (não no quiosque de ponto, que continua só
-// entrada/intervalo/saída). A fila é sempre a do logado.
+// entrada/intervalo/saída). Autorizado vê a fila da empresa.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -47,6 +47,7 @@ import {
   activeAssignmentForPoint,
   activeTemporaryPause,
   canClaimServicePoint,
+  queueForCompany,
   queueForEmployee,
   todayInSaoPaulo,
   CLOCK_STATE_LABEL,
@@ -61,6 +62,8 @@ interface Props {
   companyId: string;
   companySlug?: string;
   employeeId: string;
+  // Recepção/dono/gestor: enxerga e chama a fila de todos.
+  canManageQueue?: boolean;
 }
 
 interface QueueRow extends QueueBooking {
@@ -71,7 +74,7 @@ interface QueueRow extends QueueBooking {
 
 const db = supabase as any;
 
-export function EmployeeServicePointPicker({ companyId, companySlug, employeeId }: Props) {
+export function EmployeeServicePointPicker({ companyId, companySlug, employeeId, canManageQueue = false }: Props) {
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
   const [clockState, setClockState] = useState<ClockState>("not_arrived");
@@ -124,7 +127,7 @@ export function EmployeeServicePointPicker({ companyId, companySlug, employeeId 
             .not("checked_in_at", "is", null)
             .is("checked_out_at", null)
             .in("booking_status", ["pending", "confirmed"]);
-          q = q.eq("employee_id", employeeId);
+          if (!canManageQueue) q = q.eq("employee_id", employeeId);
           return q;
         })(),
         db
@@ -176,7 +179,7 @@ export function EmployeeServicePointPicker({ companyId, companySlug, employeeId 
     );
     setCalledIds((callsRes.data ?? []).map((row: any) => row.booking_id));
     setLoading(false);
-  }, [companyId, employeeId]);
+  }, [companyId, employeeId, canManageQueue]);
 
   useEffect(() => {
     load();
@@ -210,12 +213,17 @@ export function EmployeeServicePointPicker({ companyId, companySlug, employeeId 
   const myPause = activeTemporaryPause(pauses, employeeId, today);
   const queue = useMemo(
     () =>
-      queueForEmployee(queueRows, {
-        employeeId,
-        workDate: today,
-        calledBookingIds: calledIds,
-      }),
-    [queueRows, employeeId, today, calledIds],
+      canManageQueue
+        ? queueForCompany(queueRows, {
+            workDate: today,
+            calledBookingIds: calledIds,
+          })
+        : queueForEmployee(queueRows, {
+            employeeId,
+            workDate: today,
+            calledBookingIds: calledIds,
+          }),
+    [queueRows, employeeId, today, calledIds, canManageQueue],
   );
   // Já chamado e ainda aguardando (sem saída): continua visível
   // para rechamar, em vez de sumir da fila.
@@ -234,14 +242,27 @@ export function EmployeeServicePointPicker({ companyId, companySlug, employeeId 
     () => new Map(assignments.map((a) => [a.employee_id, a])),
     [assignments],
   );
-  // Cliente atual: já chamado, ainda sem saída registrada na
-  // recepção. Enquanto ele existir, o próximo fica travado
-  // (só rechamar o atual). A saída libera a fila.
-  const currentCalled = calledWaiting[0] ?? null;
+  // Cliente atual de cada profissional: já chamado, ainda sem
+  // saída registrada na recepção. Enquanto ele existir, o
+  // próximo daquele profissional fica travado (só rechamar o
+  // atual); outro profissional livre continua chamável.
+  const currentByEmployee = useMemo(() => {
+    const map = new Map<string, QueueRow>();
+    for (const b of calledWaiting) {
+      if (b.employee_id && !map.has(b.employee_id)) map.set(b.employee_id, b);
+    }
+    return map;
+  }, [calledWaiting]);
   const nextCallable =
-    !currentCalled && assignmentByEmployee.has(employeeId)
-      ? (queue[0] ?? null)
-      : null;
+    queue.find(
+      (b) =>
+        b.employee_id &&
+        assignmentByEmployee.has(b.employee_id) &&
+        !currentByEmployee.has(b.employee_id),
+    ) ?? null;
+  const anyCurrentBlocking = queue.some(
+    (b) => b.employee_id && currentByEmployee.has(b.employee_id),
+  );
   const visiblePoints = points.filter(
     (point) => point.is_active || point.id === myAssignment?.service_point_id,
   );
@@ -292,7 +313,7 @@ export function EmployeeServicePointPicker({ companyId, companySlug, employeeId 
     run("call-next", async () => {
       const { data, error } = await db.rpc("call_panel_call_next", {
         p_company_id: companyId,
-        p_employee_id: employeeId,
+        p_employee_id: nextCallable?.employee_id ?? employeeId,
       });
       if (error) throw error;
       const code = data?.attendance_code;
@@ -494,7 +515,8 @@ export function EmployeeServicePointPicker({ companyId, companySlug, employeeId 
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="font-medium">
-                  Minha fila de hoje ({queue.length} aguardando)
+                  Fila de hoje ({queue.length} aguardando)
+                  {canManageQueue ? " · todos os profissionais" : ""}
                 </p>
                 <div className="flex flex-wrap gap-2">
                 {companySlug && (
@@ -513,10 +535,10 @@ export function EmployeeServicePointPicker({ companyId, companySlug, employeeId 
                   onClick={callNext}
                   disabled={!nextCallable || busy === "call-next"}
                   title={
-                    currentCalled
+                    queue.length > 0 && !nextCallable && anyCurrentBlocking
                       ? "O próximo só libera depois que o cliente atual registrar a saída na recepção."
                       : queue.length > 0 && !nextCallable
-                        ? "Escolha um ponto de atendimento antes de chamar o próximo cliente."
+                        ? "O profissional do próximo cliente ainda não escolheu um ponto de atendimento hoje."
                         : undefined
                   }
                 >
@@ -569,8 +591,18 @@ export function EmployeeServicePointPicker({ companyId, companySlug, employeeId 
                         variant="outline"
                         size="sm"
                         onClick={() => callBooking(booking)}
-                        disabled={!!currentCalled || !assignmentByEmployee.has(employeeId) || busy === `call-${booking.id}`}
-                        title={currentCalled ? "Aguardando a saída do cliente atual na recepção." : undefined}
+                        disabled={
+                          !booking.employee_id ||
+                          currentByEmployee.has(booking.employee_id) ||
+                          !assignmentByEmployee.has(booking.employee_id) ||
+                          busy === `call-${booking.id}`
+                        }
+                        title={
+                          booking.employee_id &&
+                          currentByEmployee.has(booking.employee_id)
+                            ? "Aguardando a saída do cliente atual deste profissional na recepção."
+                            : undefined
+                        }
                       >
                         <Megaphone className="mr-2 h-4 w-4" />
                         Chamar este cliente
@@ -579,16 +611,16 @@ export function EmployeeServicePointPicker({ companyId, companySlug, employeeId 
                   ))}
                 </ul>
               )}
-              {currentCalled && queue.length > 0 && (
+              {anyCurrentBlocking && (
                 <p className="text-sm text-muted-foreground">
-                  O próximo cliente só fica liberado para chamada depois
-                  que o cliente atual registrar a saída na recepção.
+                  O próximo de cada profissional só fica liberado depois
+                  que o cliente atual dele registrar a saída na recepção.
                 </p>
               )}
               {calledWaiting.length > 0 && (
                 <div className="space-y-2 pt-2">
                   <p className="text-sm font-medium">
-                    Cliente atual chamado, aguardando saída ({calledWaiting.length})
+                    Já chamado, aguardando saída ({calledWaiting.length})
                   </p>
                   <ul className="divide-y rounded-lg border">
                     {calledWaiting.map((booking) => (
@@ -615,7 +647,8 @@ export function EmployeeServicePointPicker({ companyId, companySlug, employeeId 
                           size="sm"
                           onClick={() => callBooking(booking)}
                           disabled={
-                            !assignmentByEmployee.has(employeeId) ||
+                            !booking.employee_id ||
+                            !assignmentByEmployee.has(booking.employee_id) ||
                             busy === `call-${booking.id}`
                           }
                         >
