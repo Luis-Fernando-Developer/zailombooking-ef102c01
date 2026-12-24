@@ -43,6 +43,7 @@ import {
 } from "@/lib/completionConfirmation";
 import { EmployeeServicePointPicker } from "@/components/business/EmployeeServicePointPicker";
 import { IntervalConflictAlerts } from "@/components/business/IntervalConflictAlerts";
+import { bookingStatusErrorMessage } from "@/lib/bookingStatusError";
 
 
 const statusConfig = {
@@ -103,6 +104,7 @@ export default function BusinessBookings() {
   const [codeInputs, setCodeInputs] = useState<Record<string, string>>({});
   const [reasonInputs, setReasonInputs] = useState<Record<string, string>>({});
   const [confirmationBusy, setConfirmationBusy] = useState<string | null>(null);
+  const [statusBusyId, setStatusBusyId] = useState<string | null>(null);
   const [autoHours, setAutoHours] = useState<string>("48");
   const [reallocateMode, setReallocateMode] = useState<"swap" | "reschedule" | "cancel">("swap");
   const { toast } = useToast();
@@ -309,6 +311,7 @@ export default function BusinessBookings() {
   };
 
   const updateBookingStatus = async (bookingId: string, status: 'pending' | 'confirmed' | 'cancelled' | 'completed' | 'no_show') => {
+    if (statusBusyId) return;
     const current = bookings.find((booking) => booking.id === bookingId);
     if (!current) return;
 
@@ -330,6 +333,7 @@ export default function BusinessBookings() {
       return;
     }
 
+    setStatusBusyId(bookingId);
     try {
       let error: any = null;
 
@@ -346,9 +350,15 @@ export default function BusinessBookings() {
         const result = await supabase
           .from('bookings')
           .update({ booking_status: status })
-          .eq('id', bookingId);
+          .eq('id', bookingId)
+          .select('id');
 
         error = result.error;
+        // RLS sem permissao nao gera erro: so nao atualiza linha nenhuma.
+        // Sem esta conferencia a tela dizia sucesso sem mudar nada.
+        if (!error && (!result.data || result.data.length === 0)) {
+          error = { code: '42501', message: 'permission denied' };
+        }
       }
 
       if (error) throw error;
@@ -388,10 +398,12 @@ export default function BusinessBookings() {
       if (company?.id) await fetchBookings(company.id);
       
       toast({
-        title: "Erro",
-        description: "Não foi possível atualizar o status do agendamento.",
+        title: "Não foi possível atualizar",
+        description: bookingStatusErrorMessage(error),
         variant: "destructive",
       });
+    } finally {
+      setStatusBusyId(null);
     }
   };
 
@@ -1123,21 +1135,21 @@ export default function BusinessBookings() {
                             {!noShow && canEdit && (
                               <>
                                 {canManuallyConfirm && (
-                                  <DropdownMenuItem onClick={() => updateBookingStatus(booking.id, 'confirmed')}>
+                                  <DropdownMenuItem disabled={statusBusyId === booking.id} onClick={() => updateBookingStatus(booking.id, 'confirmed')}>
                                     <Check className="mr-2 h-4 w-4" />
-                                    Confirmar
+                                    {statusBusyId === booking.id ? 'Confirmando...' : 'Confirmar'}
                                   </DropdownMenuItem>
                                 )}
-                                <DropdownMenuItem onClick={() => updateBookingStatus(booking.id, 'completed')}>
+                                <DropdownMenuItem disabled={statusBusyId === booking.id} onClick={() => updateBookingStatus(booking.id, 'completed')}>
                                   <Check className="mr-2 h-4 w-4" />
                                   Marcar como Concluído
                                 </DropdownMenuItem>
-                                <DropdownMenuItem onClick={() => updateBookingStatus(booking.id, 'no_show')}>
+                                <DropdownMenuItem disabled={statusBusyId === booking.id} onClick={() => updateBookingStatus(booking.id, 'no_show')}>
                                   <AlertCircle className="mr-2 h-4 w-4" />
                                   Não Realizado
                                 </DropdownMenuItem>
                                 {canCancel && (
-                                  <DropdownMenuItem onClick={() => updateBookingStatus(booking.id, 'cancelled')}>
+                                  <DropdownMenuItem disabled={statusBusyId === booking.id} onClick={() => updateBookingStatus(booking.id, 'cancelled')}>
                                     <X className="mr-2 h-4 w-4" />
                                     Cancelar
                                   </DropdownMenuItem>
@@ -1160,7 +1172,7 @@ export default function BusinessBookings() {
                             )}
 
                             {canCancel && !canEdit && (
-                              <DropdownMenuItem onClick={() => updateBookingStatus(booking.id, 'cancelled')}>
+                              <DropdownMenuItem disabled={statusBusyId === booking.id} onClick={() => updateBookingStatus(booking.id, 'cancelled')}>
                                 <X className="mr-2 h-4 w-4" />
                                 Cancelar
                               </DropdownMenuItem>
