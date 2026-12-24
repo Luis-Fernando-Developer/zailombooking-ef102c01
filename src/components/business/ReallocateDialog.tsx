@@ -139,6 +139,9 @@ export function ReallocateDialog({
           .eq("performs_client_service", true)
           .order("name");
         setEligible(await filterBookableProfessionals((emps || []) as Employee[], companyId, booking.service_id));
+      } catch (error) {
+        console.error("Erro ao carregar profissionais para realocacao:", error);
+        setEligible([]);
       } finally {
         setLoadingEligible(false);
       }

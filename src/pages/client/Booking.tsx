@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { comboDurationMinutes } from "@/lib/comboDuration";
 import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
@@ -74,6 +74,9 @@ export default function ClientBooking() {
   const [catalogLoaded, setCatalogLoaded] = useState(false);
   const [expiryRetryTime, setExpiryRetryTime] = useState<string | null>(null);
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const [loadingEmployees, setLoadingEmployees] = useState(false);
+  const [employeesError, setEmployeesError] = useState<string | null>(null);
+  const employeesRequestRef = useRef(0);
   const [selectedService, setSelectedService] = useState<Service | null>(null);
   const [selectedEmployee, setSelectedEmployee] = useState<Employee | null>(null);
   const [selectedDate, setSelectedDate] = useState<Date>();
@@ -186,10 +189,14 @@ export default function ClientBooking() {
   }, [rewardAchievementId, company, user, client, services, toast]);
 
   useEffect(() => {
-    if (selectedService) {
+    // Recarrega ao entrar na etapa do profissional: voltar e recomecar com o
+    // mesmo servico nao muda selectedService, entao depender so dele deixava
+    // a lista vazia (apagada no Voltar) sem nova busca.
+    if (selectedService && company && step === 2) {
       fetchEmployeesForService();
     }
-  }, [selectedService]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedService?.id, company?.id, step]);
 
   useEffect(() => {
     if (selectedEmployee && company && selectedService) {
@@ -531,6 +538,10 @@ export default function ClientBooking() {
 
   const fetchEmployeesForService = async () => {
     if (!selectedService || !company) return;
+    const requestId = ++employeesRequestRef.current;
+    const isCurrent = () => employeesRequestRef.current === requestId;
+    setLoadingEmployees(true);
+    setEmployeesError(null);
 
     try {
 
@@ -538,13 +549,13 @@ export default function ClientBooking() {
         const comboId = selectedService.id.replace('combo:', '');
         const combo = combos.find(c => c.id === comboId);
         if (!combo) {
-          setEmployees([]);
+          if (isCurrent()) setEmployees([]);
           return;
         }
 
         const serviceIds = (combo.items || []).map((it: any) => it.service_id).filter(Boolean);
         if (serviceIds.length === 0) {
-          setEmployees([]);
+          if (isCurrent()) setEmployees([]);
           return;
         }
 
@@ -562,7 +573,7 @@ export default function ClientBooking() {
 
         const eligibleEmployeeIds = Object.keys(counts).filter(empId => counts[empId] === serviceIds.length);
         if (eligibleEmployeeIds.length === 0) {
-          setEmployees([]);
+          if (isCurrent()) setEmployees([]);
           return;
         }
 
@@ -574,7 +585,8 @@ export default function ClientBooking() {
           .eq('is_active', true)
           .eq('performs_client_service', true);
 
-        setEmployees(await filterBookableProfessionals(employeesData || [], company.id, serviceIds[0]));
+        const bookableCombo = await filterBookableProfessionals(employeesData || [], company.id, serviceIds[0]);
+        if (isCurrent()) setEmployees(bookableCombo);
         return;
       }
 
@@ -594,14 +606,15 @@ export default function ClientBooking() {
         .eq('employee_services.service_id', selectedService.id);
 
       if (error) throw error;
-      setEmployees(await filterBookableProfessionals(employeesData || [], company.id, selectedService.id));
+      const bookable = await filterBookableProfessionals(employeesData || [], company.id, selectedService.id);
+      if (isCurrent()) setEmployees(bookable);
     } catch (error) {
       console.error("Erro ao carregar funcionários:", error);
-      toast({
-        title: "Erro",
-        description: "Não foi possível carregar os funcionários.",
-        variant: "destructive"
-      });
+      if (isCurrent()) {
+        setEmployeesError("Não foi possível carregar os profissionais agora. Confira a conexão e tente de novo.");
+      }
+    } finally {
+      if (isCurrent()) setLoadingEmployees(false);
     }
   };
 
@@ -1199,7 +1212,14 @@ export default function ClientBooking() {
             </CardHeader>
             <CardContent>
               <div className="grid gap-4">
-                {employees.length === 0 ? (
+                {loadingEmployees ? (
+                  <p className="text-center text-muted-foreground py-8">Carregando profissionais...</p>
+                ) : employeesError ? (
+                  <div className="text-center py-8">
+                    <p className="text-muted-foreground">{employeesError}</p>
+                    <Button variant="outline" className="mt-4" onClick={() => fetchEmployeesForService()}>Tentar de novo</Button>
+                  </div>
+                ) : employees.length === 0 ? (
                   <p className="text-center text-muted-foreground py-8">
                     Nenhum profissional disponível para este serviço.
                   </p>
@@ -1241,7 +1261,6 @@ export default function ClientBooking() {
               <div className="flex gap-2 mt-6">
                 <Button variant="outline" onClick={() => {
                   setSelectedEmployee(null);
-                  setEmployees([]);
                   setAvailableDates([]);
                   setSelectedDate(undefined);
                   setAvailableTimes([]);

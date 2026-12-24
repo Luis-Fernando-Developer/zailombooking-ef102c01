@@ -145,8 +145,21 @@ export const filterBookableProfessionals = async <T extends { id: string }>(
         ...(ignore_min_advance ? { p_ignore_min_advance: true } : {}),
       });
       if (error) {
-        console.error("Erro ao validar escala do profissional:", error);
-        return null;
+        // Uma nova tentativa: falha passageira de rede nao pode virar
+        // "nenhum profissional disponivel".
+        const retry = await supabase.rpc("list_available_dates", {
+          p_company: company_id,
+          p_employee: candidate.id,
+          p_service: service_id,
+          p_from: from,
+          p_to: to,
+          ...(ignore_min_advance ? { p_ignore_min_advance: true } : {}),
+        });
+        if (retry.error) {
+          console.error("Erro ao validar escala do profissional:", retry.error);
+          throw retry.error;
+        }
+        return (retry.data ?? []).length > 0 ? candidate : null;
       }
       return (data ?? []).length > 0 ? candidate : null;
     }),
