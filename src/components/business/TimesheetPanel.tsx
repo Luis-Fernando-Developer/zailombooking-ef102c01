@@ -26,7 +26,7 @@ import {
   defaultBreakMinutes, interjornadaError, suppressedBreak,
 } from "@/lib/breakRules";
 import {
-  SUMMARY_STATUS_LABEL, formatDateBR, formatMinutes, formatTime, incompleteReason,
+  dayStatusLabel, formatDateBR, formatMinutes, formatTime, incompleteReason,
   isPendingDay, todaySaoPaulo, type SummaryStatus,
 } from "@/lib/timeClock";
 import {
@@ -63,6 +63,8 @@ interface DaySummary {
   break_excess_minutes?: number | null;
   /** Motivo da pendência (2305); ausente sem a migration (deriva das batidas). */
   incomplete_reason?: string | null;
+  /** Corte do "resolver" (2329); ausente sem a migration. */
+  resolver_after_at?: string | null;
   is_complete: boolean;
   is_absent: boolean;
 }
@@ -147,18 +149,19 @@ export function TimesheetPanel({
   const load = useCallback(async () => {
     if (!employeeId || !start || !end || start > end) return;
     setLoading(true);
-    const summaryQuery = (withBreakExcess: boolean, withReason = false) =>
+    const summaryQuery = (withBreakExcess: boolean, withReason = false, withResolver = false) =>
       supabase.from("hr_time_clock_daily_summaries")
         .select("work_date,status,clock_in_at,break_start_at,break_end_at,clock_out_at," +
           "worked_minutes,break_minutes,expected_minutes,late_minutes,early_leave_minutes," +
           "overtime_minutes,overtime_pay_mode,is_complete,is_absent" +
           (withBreakExcess ? ",break_excess_minutes" : "") +
-          (withReason ? ",incomplete_reason" : ""))
+          (withReason ? ",incomplete_reason" : "") +
+          (withResolver ? ",resolver_after_at" : ""))
         .eq("company_id", companyId).eq("employee_id", employeeId)
         .gte("work_date", start).lte("work_date", end)
         .order("work_date", { ascending: true });
     let [summaryRes, bankRes, journeyRes, employeeRes, settingsRes, entryRes] = await Promise.all([
-      summaryQuery(true, true),
+      summaryQuery(true, true, true),
       supabase.from("hr_time_bank_entries")
         .select(BANK_COLUMNS)
         .eq("company_id", companyId).eq("employee_id", employeeId)
@@ -175,9 +178,13 @@ export function TimesheetPanel({
         .gte("entry_date", start).lte("entry_date", end),
     ]);
     if (summaryRes.error) {
-      // Sem incomplete_reason (2305 parcial/antiga): motivo derivado
-      // das batidas na tela; sem break_excess_minutes, folha antiga.
-      summaryRes = await summaryQuery(true) as typeof summaryRes;
+      // Sem resolver_after_at (2329 não aplicada): corte pelo fim do
+      // work_date. Sem incomplete_reason (2305 parcial/antiga): motivo
+      // derivado das batidas na tela; sem break_excess_minutes, antiga.
+      summaryRes = await summaryQuery(true, true) as typeof summaryRes;
+      if (summaryRes.error) {
+        summaryRes = await summaryQuery(true) as typeof summaryRes;
+      }
       if (summaryRes.error) {
         summaryRes = await summaryQuery(false) as typeof summaryRes;
       }
@@ -609,7 +616,7 @@ export function TimesheetPanel({
                     <TableCell>
                       {incompleteReason(d)
                         ? `Pendente — ${incompleteReason(d)}`
-                        : SUMMARY_STATUS_LABEL[d.status] ?? d.status}
+                        : dayStatusLabel(d)}
                     </TableCell>
                     <TableCell>
                       {(() => {
@@ -702,7 +709,7 @@ export function TimesheetPanel({
                   <td>
                     {incompleteReason(d)
                       ? `Pendente — ${incompleteReason(d)} (sem desconto/débito até resolver)`
-                      : SUMMARY_STATUS_LABEL[d.status] ?? d.status}
+                      : dayStatusLabel(d)}
                     {breakExcessLabel(d) ? ` · ${breakExcessLabel(d)}` : ""}
                     {(() => {
                       const a = alertsByDate.get(d.work_date);

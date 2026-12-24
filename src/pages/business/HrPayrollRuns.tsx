@@ -198,6 +198,8 @@ interface Summary {
   break_excess_minutes?: number | null;
   /** Motivo da pendência (2305); ausente sem a migration. */
   incomplete_reason?: string | null;
+  /** Corte do "resolver" (2329); ausente sem a migration. */
+  resolver_after_at?: string | null;
   /** Adicional noturno (2310); ausente sem a migration. */
   night_minutes?: number | null;
   night_payable_minutes?: number | null;
@@ -621,17 +623,18 @@ export default function HrPayrollRuns() {
       const nightAvgStart = toISODate(new Date(year, month - 12, 1));
       const summaryFrom = [apurationSummaryFrom, nightAvgStart].sort()[0];
       // Ponto e ausências do período de apuração (fontes existentes).
-      const summaryQuery = (withBreakExcess: boolean, withReason = false, withNight = false) =>
+      const summaryQuery = (withBreakExcess: boolean, withReason = false, withNight = false, withResolver = false) =>
         supabase.from("hr_time_clock_daily_summaries")
           .select("employee_id,work_date,status,is_absent,overtime_minutes,overtime_pay_mode,late_minutes,early_leave_minutes,expected_minutes,break_minutes,clock_in_at,break_start_at,break_end_at,clock_out_at" +
             (withBreakExcess ? ",break_excess_minutes" : "") +
             (withReason ? ",incomplete_reason" : "") +
-            (withNight ? ",night_minutes,night_payable_minutes" : ""))
+            (withNight ? ",night_minutes,night_payable_minutes" : "") +
+            (withResolver ? ",resolver_after_at" : ""))
           .eq("company_id", company.id)
           .gte("work_date", summaryFrom)
           .lte("work_date", run.apuration_end ?? `${year}-${String(month).padStart(2, "0")}-28`);
       let [summaryRes, absenceRes] = await Promise.all([
-        summaryQuery(true, true, true),
+        summaryQuery(true, true, true, true),
         supabase.from("employee_absences")
           .select("employee_id,start_date,end_date,absence_type")
           .eq("company_id", company.id)
@@ -642,7 +645,10 @@ export default function HrPayrollRuns() {
         // Sem incomplete_reason: motivo derivado das batidas. Sem a
         // 2305 (break_excess_minutes): resumo antigo, excedente
         // desconhecido e o desconto de atraso segue inteiro no late.
-        summaryRes = await summaryQuery(true, true) as typeof summaryRes;
+        summaryRes = await summaryQuery(true, true, true) as typeof summaryRes;
+        if (summaryRes.error) {
+          summaryRes = await summaryQuery(true, true) as typeof summaryRes;
+        }
         if (summaryRes.error) {
           summaryRes = await summaryQuery(false) as typeof summaryRes;
         }
@@ -1693,13 +1699,15 @@ export default function HrPayrollRuns() {
         `${run.competence_year}-${String(run.competence_month).padStart(2, "0")}-01`;
       const to = run.apuration_end ??
         `${run.competence_year}-${String(run.competence_month).padStart(2, "0")}-28`;
-      const query = (withReason: boolean) => supabase
+      const query = (withReason: boolean, withResolver = false) => supabase
         .from("hr_time_clock_daily_summaries")
         .select("employee_id,work_date,status,clock_in_at,break_start_at,break_end_at,clock_out_at" +
-          (withReason ? ",incomplete_reason" : ""))
+          (withReason ? ",incomplete_reason" : "") +
+          (withResolver ? ",resolver_after_at" : ""))
         .eq("company_id", company.id)
         .gte("work_date", from).lte("work_date", to);
-      let res = await query(true);
+      let res = await query(true, true);
+      if (res.error) res = await query(true) as typeof res;
       if (res.error) res = await query(false) as typeof res;
       const rows = ((res.data || []) as unknown as Summary[])
         .filter((s) => isPendingDay(s));

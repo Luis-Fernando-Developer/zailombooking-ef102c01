@@ -192,7 +192,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
         // Funcionário logado (para a carteira do autônomo e para permissão).
         const { data: emp } = await supabase
           .from("employees")
-          .select("id,name,employee_type,role,user_id")
+          .select("id,name,employee_type,role,user_id,is_active")
           .eq("company_id", c.id)
           .eq("user_id", auth.user.id)
           .maybeSingle();
@@ -201,7 +201,10 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
         const ownerByEmail =
           String(c.owner_email || "").trim().toLowerCase() ===
           String(auth.user.email || "").trim().toLowerCase();
-        const isOwner = ownerByEmail || emp?.role === "owner";
+        // Owner legado: role='owner' só vale com vínculo ativo, igual ao
+        // banco (user_has_company_permission, 2328) — senão o front
+        // mostra formulário que a RLS nega ao salvar.
+        const isOwner = ownerByEmail || (emp?.role === "owner" && emp?.is_active !== false);
         if (!cancelled) setIsOwner(isOwner);
 
         if (mode === "autonomous") {

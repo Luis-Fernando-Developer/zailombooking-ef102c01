@@ -60,7 +60,7 @@ import { usePermissions } from "@/hooks/use-permissions";
 import {
   PIN_CODE_STATE_LABEL,
   PUNCH_LABEL,
-  SUMMARY_STATUS_LABEL,
+  dayStatusLabel,
   formatDateBR,
   formatMinutes,
   formatTime,
@@ -104,6 +104,8 @@ interface Summary {
   overtime_pay_mode: "money" | "bank" | null;
   /** Motivo da pendência (2305); ausente sem a migration. */
   incomplete_reason?: string | null;
+  /** Corte do "resolver" (2329); ausente sem a migration. */
+  resolver_after_at?: string | null;
   is_complete: boolean;
   is_absent: boolean;
 }
@@ -171,6 +173,10 @@ export default function HrTimeClock() {
   const [userRole, setUserRole] = useState("employee");
   const [loading, setLoading] = useState(true);
   const [migrationMissing, setMigrationMissing] = useState(false);
+  // Intervalo programado da empresa (min): corte do "resolver" das
+  // 2 batidas = saída pro intervalo + intervalo + 1h (Luis, 24/12).
+  const [breakDurationMinutes, setBreakDurationMinutes] = useState<number | null>(null);
+  const dayCtx = { breakDurationMinutes };
 
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [summaries, setSummaries] = useState<Summary[]>([]);
@@ -297,7 +303,7 @@ export default function HrTimeClock() {
 
   const loadTimeClock = useCallback(async () => {
     if (!company) return;
-    const [summariesRes, punchesRes, adjustmentsRes, devicesRes, closuresRes, pinsRes] =
+    const [summariesRes, punchesRes, adjustmentsRes, devicesRes, closuresRes, pinsRes, journeyRes] =
       await Promise.all([
         supabase
           .from("hr_time_clock_daily_summaries")
@@ -332,6 +338,11 @@ export default function HrTimeClock() {
           .order("created_at", { ascending: false })
           .limit(20),
         supabase.rpc("hr_time_clock_pin_status", { p_company_id: company.id }),
+        supabase
+          .from("company_work_journey_settings")
+          .select("break_duration_minutes,default_break_start,default_break_end")
+          .eq("company_id", company.id)
+          .maybeSingle(),
       ]);
 
     if (summariesRes.error || devicesRes.error) {
@@ -339,6 +350,21 @@ export default function HrTimeClock() {
       return;
     }
     setMigrationMissing(false);
+    const journey = (journeyRes.data || null) as {
+      break_duration_minutes?: number | null;
+      default_break_start?: string | null;
+      default_break_end?: string | null;
+    } | null;
+    if (journey?.break_duration_minutes != null) {
+      setBreakDurationMinutes(Number(journey.break_duration_minutes));
+    } else if (journey?.default_break_start && journey?.default_break_end) {
+      const toMin = (v: string) => {
+        const [h, m] = v.split(":").map(Number);
+        return (h || 0) * 60 + (m || 0);
+      };
+      const span = toMin(journey.default_break_end) - toMin(journey.default_break_start);
+      setBreakDurationMinutes(span > 0 ? span : span + 1440);
+    }
     setSummaries((summariesRes.data ?? []) as Summary[]);
     setPunches((punchesRes.data ?? []) as EffectivePunch[]);
     setAdjustments((adjustmentsRes.data ?? []) as Adjustment[]);
@@ -417,7 +443,7 @@ export default function HrTimeClock() {
   const totals = useMemo(() => {
     // Dia pendente (batida esquecida) fora de atraso/extra: nada
     // desconta, debita ou paga até a tratativa resolver.
-    const resolved = filteredSummaries.filter((s) => !isPendingDay(s));
+    const resolved = filteredSummaries.filter((s) => !isPendingDay(s, dayCtx));
     const sum = (fn: (s: Summary) => number) =>
       resolved.reduce((acc, s) => acc + fn(s), 0);
     return {
@@ -426,9 +452,9 @@ export default function HrTimeClock() {
       overtimeBank: sum((s) => (s.overtime_pay_mode === "bank" ? s.overtime_minutes : 0)),
       late: sum((s) => s.late_minutes),
       absences: filteredSummaries.filter((s) => s.is_absent).length,
-      incomplete: filteredSummaries.filter((s) => isPendingDay(s)).length,
+      incomplete: filteredSummaries.filter((s) => isPendingDay(s, dayCtx)).length,
     };
-  }, [filteredSummaries]);
+  }, [filteredSummaries, breakDurationMinutes]);
 
   const periodIsClosed = useMemo(() => {
     const covering = closures.filter(
@@ -935,14 +961,14 @@ export default function HrTimeClock() {
                             <TableCell>
                               <Badge
                                 variant={
-                                  summary && isPendingDay(summary) ? "destructive" : "outline"
+                                  summary && isPendingDay(summary, dayCtx) ? "destructive" : "outline"
                                 }
                               >
-                                {summary ? SUMMARY_STATUS_LABEL[summary.status] : "Sem registro"}
+                                {summary ? dayStatusLabel(summary, dayCtx) : "Sem registro"}
                               </Badge>
-                              {summary && incompleteReason(summary) && (
+                              {summary && incompleteReason(summary, dayCtx) && (
                                 <span className="mt-1 block text-xs text-destructive">
-                                  Pendente: {incompleteReason(summary)}
+                                  Pendente: {incompleteReason(summary, dayCtx)}
                                   {canManage && (
                                     <Button
                                       variant="link"
@@ -963,12 +989,12 @@ export default function HrTimeClock() {
                             <TableCell>{formatTime(summary?.clock_out_at)}</TableCell>
                             <TableCell>{formatMinutes(summary?.worked_minutes)}</TableCell>
                             <TableCell>
-                              {summary && isPendingDay(summary)
+                              {summary && isPendingDay(summary, dayCtx)
                                 ? "—"
                                 : formatMinutes(summary?.late_minutes ?? 0)}
                             </TableCell>
                             <TableCell>
-                              {summary && !isPendingDay(summary) && summary.overtime_minutes > 0
+                              {summary && !isPendingDay(summary, dayCtx) && summary.overtime_minutes > 0
                                 ? `${formatMinutes(summary.overtime_minutes)} (${summary.overtime_pay_mode === "bank" ? "banco" : "dinheiro"})`
                                 : "—"}
                             </TableCell>
@@ -1003,8 +1029,9 @@ export default function HrTimeClock() {
               <CardHeader className="px-4 sm:px-6">
                 <CardTitle>Resumo diário</CardTitle>
                 <CardDescription>
-                  Alimenta jornada, hora extra e banco de horas da base de RH. Dia incompleto não
-                  gera horas até ser resolvido.
+                  Alimenta jornada, hora extra e banco de horas da base de RH. Dia em curso
+                  (trabalhando/em intervalo) e dia incompleto não geram horas até completar ou
+                  ser resolvido.
                 </CardDescription>
               </CardHeader>
               <CardContent className="px-4 sm:px-6">
@@ -1031,13 +1058,13 @@ export default function HrTimeClock() {
                         </TableCell>
                         <TableCell>
                           <Badge
-                            variant={isPendingDay(summary) ? "destructive" : "outline"}
+                            variant={isPendingDay(summary, dayCtx) ? "destructive" : "outline"}
                           >
-                            {SUMMARY_STATUS_LABEL[summary.status]}
+                            {dayStatusLabel(summary, dayCtx)}
                           </Badge>
-                          {incompleteReason(summary) && (
+                          {incompleteReason(summary, dayCtx) && (
                             <span className="mt-1 block text-xs text-destructive">
-                              Pendente: {incompleteReason(summary)} — sem desconto,
+                              Pendente: {incompleteReason(summary, dayCtx)} — sem desconto,
                               débito ou hora extra até resolver.
                               {canManage && (
                                 <Button
@@ -1057,7 +1084,7 @@ export default function HrTimeClock() {
                         <TableCell>{formatMinutes(summary.worked_minutes)}</TableCell>
                         <TableCell>{formatMinutes(summary.expected_minutes)}</TableCell>
                         <TableCell>
-                          {!isPendingDay(summary) && summary.overtime_minutes > 0
+                          {!isPendingDay(summary, dayCtx) && summary.overtime_minutes > 0
                             ? `${formatMinutes(summary.overtime_minutes)} (${summary.overtime_pay_mode === "bank" ? "banco" : "dinheiro"})`
                             : "—"}
                         </TableCell>

@@ -40,13 +40,17 @@ const monthLabel = (competence: string) => {
 };
 const friendlyError = (e: any, fallback: string) => {
   const msg = String(e?.message || "");
+  // Erro original sempre no console: a tradução abaixo já mascarou a
+  // causa real uma vez (24/12/2026, aplicação divergente da 2327 —
+  // qualquer mensagem com "permission" virava "sem finance.manage").
+  console.error("[Sócios] erro original:", e?.code, msg, e);
   if (/partner_profit_closings|idx_partner_closings_active/i.test(msg) && /duplicate|unique/i.test(msg)) {
     return "Já existe um fechamento ativo para este mês. Cancele o atual antes de fazer outro.";
   }
   if (/company_partners|partner_closing/i.test(msg) && /does not exist|schema cache|Could not find/i.test(msg)) {
     return "A área de sócios ainda não foi liberada no banco de dados. Aplique a atualização e tente de novo.";
   }
-  if (/permission|row-level security/i.test(msg)) {
+  if (e?.code === "42501" || /row-level security/i.test(msg)) {
     return "Você não tem permissão para mexer nos sócios desta empresa (finance.manage).";
   }
   return fallback;
