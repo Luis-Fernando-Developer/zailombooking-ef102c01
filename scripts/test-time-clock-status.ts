@@ -12,6 +12,7 @@
 // batida faltando é pendência real (resolver).
 import {
   dayClockState,
+  forgotBreakReturnCorrection,
   dayStatusLabel,
   incompleteReason,
   isDayInProgress,
@@ -221,6 +222,16 @@ const duplicated = day({
   incomplete_reason: "Batida duplicada no dia — confira os registros",
 });
 check("duplicada gravada: pendente mesmo com 4 tipos", isPendingDay(duplicated, { now: at("17:00") }));
+
+// Esqueceu a volta mas trabalhou: retorno corrigido no fim do
+// intervalo dele (1h: saiu 12:00, volta 13:00; folha desconta só
+// 60min, resto trabalhado). Intervalo dele de 2h: volta 14:00.
+check("correção volta esquecida intervalo 1h",
+  forgotBreakReturnCorrection(at("12:00"), 60).breakEndAt === new Date(at("13:00")).toISOString());
+check("correção volta esquecida intervalo dele 2h",
+  forgotBreakReturnCorrection(at("12:00"), 120).breakMinutes === 120);
+check("correção sem intervalo programado cai em 60",
+  forgotBreakReturnCorrection(at("12:00"), null).breakMinutes === 60);
 
 if (failures > 0) {
   console.error(`${failures} teste(s) falharam`);

@@ -17,10 +17,11 @@
 --     (resolver) quando passar o intervalo programado da empresa
 --     + 1h sem retorno (refino do Luis, 24/12/2026): intervalo de
 --     1h, saiu 11:00 -> resolver 13:00; intervalo de 2h -> resolver
---     3h depois da saída pro intervalo. Intervalo programado =
---     company_work_journey_settings.break_duration_minutes (ou o
---     span legado default_break_start/end, ou o intervalo da
---     escala, ou 60).
+--     3h depois da saída pro intervalo. Intervalo programado é o
+--     DELE: escala individual do dia (schedule_entries break_parts
+--     somadas, ou break_start/end da escala aprovada); fallback =
+--     intervalo da empresa (company_work_journey_settings.
+--     break_duration_minutes ou span legado); sem nenhum, 60.
 --   - 3 batidas (voltou do intervalo, sem saída) viram 'incomplete'
 --     só depois do fim da jornada programada na escala + tolerância
 --     de hora extra da empresa. Sem jornada programada (folga/sem
@@ -99,7 +100,8 @@ DECLARE
   v_in TIMESTAMPTZ; v_bs TIMESTAMPTZ; v_be TIMESTAMPTZ; v_out TIMESTAMPTZ;
   v_expected_minutes INTEGER;
   v_expected_break_minutes INTEGER := 0;  -- [2292]
-  v_journey_break_minutes INTEGER;        -- [2329] intervalo programado da empresa
+  v_journey_break_minutes INTEGER;        -- [2329] intervalo programado da empresa (fallback)
+  v_individual_break_minutes INTEGER;     -- [2329] intervalo da escala individual dele
   v_worked INTEGER; v_break INTEGER;
   v_late INTEGER := 0; v_early INTEGER := 0; v_overtime INTEGER := 0;
   v_break_excess INTEGER := 0;    -- [2305] retorno de intervalo além do devido
@@ -208,6 +210,40 @@ BEGIN
       - v_expected_break_minutes);
   END IF;
 
+  -- [2329] Intervalo dele: escala individual do dia (mesma escolha
+  -- de entrada do hr_time_clock_expected: aprovada primeiro). Com
+  -- break_parts, soma as partes (entre elas há trabalho); sem
+  -- partes, span break_start/end da escala.
+  SELECT CASE
+           WHEN jsonb_typeof(se.break_parts) = 'array'
+                AND jsonb_array_length(se.break_parts) > 0 THEN (
+             SELECT SUM(
+               (EXTRACT(HOUR FROM (part->>'end')::time)::int * 60
+                + EXTRACT(MINUTE FROM (part->>'end')::time)::int
+                + CASE WHEN (part->>'end')::time <= (part->>'start')::time
+                       THEN 1440 ELSE 0 END)
+               - (EXTRACT(HOUR FROM (part->>'start')::time)::int * 60
+                  + EXTRACT(MINUTE FROM (part->>'start')::time)::int)
+             )::int
+             FROM jsonb_array_elements(se.break_parts) AS part
+             WHERE part->>'start' IS NOT NULL AND part->>'end' IS NOT NULL
+           )
+           WHEN se.break_start IS NOT NULL AND se.break_end IS NOT NULL THEN
+             (EXTRACT(HOUR FROM se.break_end)::int * 60
+              + EXTRACT(MINUTE FROM se.break_end)::int
+              + CASE WHEN se.break_end <= se.break_start THEN 1440 ELSE 0 END)
+             - (EXTRACT(HOUR FROM se.break_start)::int * 60
+                + EXTRACT(MINUTE FROM se.break_start)::int)
+         END
+    INTO v_individual_break_minutes
+  FROM public.schedule_entries se
+  JOIN public.schedules sc ON sc.id = se.schedule_id
+  WHERE se.employee_id = p_employee_id AND se.entry_date = p_work_date
+    AND se.entry_type::text = 'T'
+  ORDER BY (sc.status IN ('approved', 'partially_approved')) DESC,
+           sc.created_at DESC
+  LIMIT 1;
+
   -- [2305] Tratativa: motivo da pendência (mesma regra pura de
   -- src/lib/timeClock.ts incompleteReason). Qualquer motivo = dia
   -- pendente: minutos zerados abaixo, sem débito/desconto/extra.
@@ -256,8 +292,8 @@ BEGIN
   --   - 2 batidas (saiu pro intervalo, sem a 3ª): saída pro
   --     intervalo + intervalo programado da empresa + 1h (Luis,
   --     24/12: intervalo 1h saiu 11:00 -> resolver 13:00; intervalo
-  --     2h -> 3h depois da saída). Programado = jornada da empresa,
-  --     senão intervalo da escala, senão 60;
+  --     2h -> 3h depois da saída). Programado = intervalo DELE na
+  --     escala individual, fallback intervalo da empresa, senão 60;
   --   - 3 batidas (voltou, sem saída): fim da jornada programada
   --     (escala, via hr_time_clock_expected, com virada de
   --     meia-noite) + tolerância de hora extra da empresa; sem
@@ -293,8 +329,9 @@ BEGIN
   ELSIF v_bs IS NOT NULL AND v_be IS NULL AND v_out IS NULL THEN
     -- [2329] 2 batidas: intervalo programado + 1h sem retorno.
     v_resolver_after := v_bs
-      + ((COALESCE(NULLIF(v_journey_break_minutes, 0),
-                   NULLIF(v_expected_break_minutes, 0), 60) + 60)
+      + ((COALESCE(NULLIF(v_individual_break_minutes, 0),
+                   NULLIF(v_expected_break_minutes, 0),
+                   NULLIF(v_journey_break_minutes, 0), 60) + 60)
          || ' minutes')::interval;
   ELSE
     v_resolver_after := COALESCE(
@@ -446,6 +483,29 @@ BEGIN
         v_employee_ids[i], v_work_dates[i]
       );
     END LOOP;
+  END IF;
+END $$;
+
+-- Resolver exige motivo/observação do responsável: ajuste de ponto
+-- sem observação de verdade não grava (front pede o mesmo mínimo).
+-- NOT VALID: linhas antigas curtas não travam a migration; toda
+-- linha nova é conferida. Auditoria já existente: adjustments guarda
+-- reason + created_by (responsável) + original/corrigido + quando, e
+-- o resumo recalcula na hora — corrigir "esqueceu a volta mas
+-- trabalhou" adicionando o retorno no fim do intervalo programado
+-- dele faz a folha descontar SÓ o intervalo; o resto do período
+-- conta como trabalhado (worked = saída - entrada - intervalo),
+-- nunca a jornada inteira como intervalo gigante.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'hr_time_clock_adjustments_reason_min'
+      AND conrelid = 'public.hr_time_clock_adjustments'::regclass
+  ) THEN
+    ALTER TABLE public.hr_time_clock_adjustments
+      ADD CONSTRAINT hr_time_clock_adjustments_reason_min
+      CHECK (length(trim(reason)) >= 10) NOT VALID;
   END IF;
 END $$;
 

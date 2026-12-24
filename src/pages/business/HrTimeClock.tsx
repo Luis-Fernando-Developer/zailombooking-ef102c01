@@ -67,6 +67,7 @@ import {
   incompleteReason,
   initials,
   isPendingDay,
+  forgotBreakReturnCorrection,
   missingPunchType,
   todaySaoPaulo,
   type PinCodeState,
@@ -130,6 +131,7 @@ interface Adjustment {
   original_punched_at: string | null;
   corrected_punched_at: string | null;
   reason: string;
+  created_by: string | null;
   created_at: string;
 }
 interface Device {
@@ -182,6 +184,7 @@ export default function HrTimeClock() {
   const [summaries, setSummaries] = useState<Summary[]>([]);
   const [punches, setPunches] = useState<EffectivePunch[]>([]);
   const [adjustments, setAdjustments] = useState<Adjustment[]>([]);
+  const [adjustmentAuthors, setAdjustmentAuthors] = useState<Record<string, string>>({});
   const [devices, setDevices] = useState<Device[]>([]);
   const [closures, setClosures] = useState<Closure[]>([]);
   const [pinStatus, setPinStatus] = useState<
@@ -233,6 +236,7 @@ export default function HrTimeClock() {
     time: string; date: string;
   } | null>(null);
   const [adjustReason, setAdjustReason] = useState("");
+  const [adjustBreakStartAt, setAdjustBreakStartAt] = useState<string | null>(null);
   const [adjustSubmitting, setAdjustSubmitting] = useState(false);
   // Trava os demais botões de ação do painel enquanto um envio está em
   // andamento, para clique repetido não duplicar aparelho, token, código
@@ -367,7 +371,24 @@ export default function HrTimeClock() {
     }
     setSummaries((summariesRes.data ?? []) as Summary[]);
     setPunches((punchesRes.data ?? []) as EffectivePunch[]);
-    setAdjustments((adjustmentsRes.data ?? []) as Adjustment[]);
+    const adjustmentRows = (adjustmentsRes.data ?? []) as Adjustment[];
+    setAdjustments(adjustmentRows);
+    // Responsável de cada ajuste (auditoria): nome de quem registrou.
+    const authorIds = Array.from(
+      new Set(adjustmentRows.map((a) => a.created_by).filter(Boolean)),
+    ) as string[];
+    if (authorIds.length > 0) {
+      const { data: authors } = await supabase
+        .from("employees")
+        .select("id,name,user_id")
+        .eq("company_id", company.id)
+        .in("user_id", authorIds);
+      const map: Record<string, string> = {};
+      for (const a of (authors ?? []) as Array<{ name: string; user_id: string }>) {
+        map[a.user_id] = a.name;
+      }
+      setAdjustmentAuthors(map);
+    }
     setDevices((devicesRes.data ?? []) as Device[]);
     setClosures((closuresRes.data ?? []) as Closure[]);
     const pins: Record<
@@ -689,6 +710,7 @@ export default function HrTimeClock() {
     setAdjustPunchDate(summary.work_date);
     setAdjustPunchType(missing ?? "clock_out");
     setAdjustType(missing ? "add_punch" : "correct_time");
+    setAdjustBreakStartAt(summary.break_start_at);
     setAdjustReason("");
     setAdjustOpen(true);
   };
@@ -1191,6 +1213,13 @@ export default function HrTimeClock() {
                             ` para ${formatTime(adjustment.corrected_punched_at)}`}
                           {" — "}
                           {adjustment.reason}
+                          {" · responsável: "}
+                          {(adjustment.created_by &&
+                            adjustmentAuthors[adjustment.created_by]) ||
+                            "gestor"}
+                          {" em "}
+                          {formatDateBR(adjustment.created_at.slice(0, 10))}{" "}
+                          {formatTime(adjustment.created_at)}
                         </p>
                       ))}
                   </div>
@@ -1623,13 +1652,54 @@ export default function HrTimeClock() {
                 </Button>
               </p>
             )}
+            {adjustType === "add_punch" && adjustPunchType === "break_end" && (
+              <div className="rounded-lg border border-amber-500/50 p-3 text-sm text-amber-600">
+                Esqueceu a volta do intervalo, mas trabalhou? Registre o
+                retorno no fim do intervalo programado dele (escala
+                individual; sem escala, o da empresa). A folha desconta
+                só o intervalo — o resto do período conta como
+                trabalhado, nunca a jornada inteira como intervalo.
+                {adjustBreakStartAt && !adjustSuggestion && (
+                  <Button
+                    variant="link"
+                    className="h-auto p-0 pl-2 text-sm"
+                    onClick={() => {
+                      const fix = forgotBreakReturnCorrection(
+                        adjustBreakStartAt,
+                        breakDurationMinutes,
+                      );
+                      const end = new Date(fix.breakEndAt);
+                      setAdjustTime(
+                        end.toLocaleTimeString("pt-BR", {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                          hour12: false,
+                          timeZone: "America/Sao_Paulo",
+                        }),
+                      );
+                      setAdjustPunchDate(
+                        end.toLocaleDateString("en-CA", {
+                          timeZone: "America/Sao_Paulo",
+                        }),
+                      );
+                    }}
+                  >
+                    Usar fim do intervalo programado
+                  </Button>
+                )}
+              </div>
+            )}
             <div className="max-w-full space-y-1">
-              <Label>Motivo</Label>
+              <Label>Motivo / observação do responsável (obrigatório)</Label>
               <Textarea
                 value={adjustReason}
                 onChange={(e) => setAdjustReason(e.target.value)}
-                placeholder="Ex.: esqueceu de registrar a saída"
+                placeholder="Ex.: esqueceu de registrar a volta do intervalo, mas trabalhou o período — confirmado com o responsável do setor"
               />
+              <p className="text-xs text-muted-foreground">
+                Mínimo de 10 caracteres. Fica na auditoria com o seu nome,
+                data e horário — resolver sem observação não grava.
+              </p>
             </div>
           </div>
           <DialogFooter>
@@ -1642,7 +1712,7 @@ export default function HrTimeClock() {
             </Button>
             <Button
               onClick={() => void submitAdjustment()}
-              disabled={adjustSubmitting || !adjustEmployeeId || adjustReason.trim().length < 3}
+              disabled={adjustSubmitting || !adjustEmployeeId || adjustReason.trim().length < 10}
             >
               {adjustSubmitting ? "Registrando..." : "Registrar ajuste"}
             </Button>

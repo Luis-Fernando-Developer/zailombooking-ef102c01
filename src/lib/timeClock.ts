@@ -568,3 +568,24 @@ export function initials(name: string): string {
     .map((part) => part[0]?.toUpperCase() ?? "")
     .join("");
 }
+
+/**
+ * Correção "esqueceu a volta do intervalo, mas trabalhou" (Luis,
+ * 24/12/2026): o retorno que o RH adiciona cai no fim do intervalo
+ * programado DELE (escala individual; fallback empresa) a partir da
+ * saída pro intervalo. Assim a folha desconta só o intervalo e o
+ * resto do período conta como trabalhado — nunca a jornada inteira
+ * como intervalo gigante. O ajuste exige motivo/observação do
+ * responsável e fica na auditoria (hr_time_clock_adjustments).
+ */
+export function forgotBreakReturnCorrection(
+  breakStartAt: string,
+  programmedBreakMinutes: number | null | undefined,
+): { breakEndAt: string; breakMinutes: number } {
+  const minutes =
+    programmedBreakMinutes != null && programmedBreakMinutes > 0
+      ? programmedBreakMinutes
+      : 60;
+  const end = new Date(Date.parse(breakStartAt) + minutes * 60 * 1000);
+  return { breakEndAt: end.toISOString(), breakMinutes: minutes };
+}
