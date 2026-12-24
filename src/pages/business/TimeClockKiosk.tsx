@@ -36,12 +36,24 @@ import {
   kioskErrorMessage,
   kioskPunch,
   kioskRouteMatchesCompany,
+  kioskSearch,
   kioskSetPin,
+  kioskVerifyPin,
+  type KioskChallenge,
   normalizeDeviceToken,
   type KioskBootstrap,
   type KioskEmployee,
   type KioskPunchResult,
 } from "@/lib/timeClock";
+import {
+  LIVENESS_LABEL,
+  descriptorFromImageFile,
+  detectFace,
+  isValidChallengeSteps,
+  livenessStepDone,
+  type FaceObservation,
+  type LivenessStep,
+} from "@/lib/faceIdentity";
 
 type Screen =
   | { kind: "activation" }
@@ -53,9 +65,15 @@ type Screen =
   | { kind: "idle" }
   | { kind: "pin"; employee: KioskEmployee }
   | { kind: "setpin"; employee: KioskEmployee }
-  | { kind: "camera"; employee: KioskEmployee; pin: string }
+  | { kind: "camera"; employee: KioskEmployee; pin: string; challenge: KioskChallenge }
   | { kind: "submitting"; employee: KioskEmployee }
   | { kind: "success"; result: KioskPunchResult };
+
+function challengeSteps(challenge: KioskChallenge): LivenessStep[] {
+  return isValidChallengeSteps(challenge.steps)
+    ? (challenge.steps as LivenessStep[])
+    : ["center", "blink", "approach"];
+}
 
 export default function TimeClockKiosk() {
   const { slug } = useParams<{ slug: string }>();
@@ -85,6 +103,11 @@ export default function TimeClockKiosk() {
   const [serverOffsetMs, setServerOffsetMs] = useState(0);
   const [now, setNow] = useState(() => new Date());
   const [search, setSearch] = useState("");
+  const [results, setResults] = useState<KioskEmployee[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [stepIndex, setStepIndex] = useState(0);
+  const [faceHint, setFaceHint] = useState<string | null>(null);
+  const [cameraFallback, setCameraFallback] = useState(false);
   const [pin, setPin] = useState("");
   const [credentialCode, setCredentialCode] = useState("");
   const [newPin, setNewPin] = useState("");
@@ -97,6 +120,9 @@ export default function TimeClockKiosk() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const baselineRef = useRef<FaceObservation | null>(null);
+  const stepsDoneRef = useRef<string[]>([]);
+  const capturingRef = useRef(false);
 
   const stopCamera = useCallback(() => {
     streamRef.current?.getTracks().forEach((track) => track.stop());
@@ -308,9 +334,69 @@ export default function TimeClockKiosk() {
     setScreen({ kind: "pin", employee });
   };
 
-  const startCamera = async (employee: KioskEmployee, enteredPin: string) => {
+  const runSearch = async () => {
+    if (!token || searching) return;
+    const query = search.trim();
+    if (query.replace(/\D/g, "").length !== 11 && query.replace(/[^\p{L}]/gu, "").length < 3) {
+      setError("Digite pelo menos 3 letras do seu nome ou o CPF completo.");
+      return;
+    }
+    setSearching(true);
     setError(null);
-    setScreen({ kind: "camera", employee, pin: enteredPin });
+    try {
+      const result = await kioskSearch(token, query);
+      if (!result.ok) {
+        if (isDeviceTokenError(result)) {
+          setScreen({ kind: "blocked", canChangeToken: true, message: kioskErrorMessage(result) });
+          return;
+        }
+        setError(kioskErrorMessage(result));
+        setResults(null);
+        return;
+      }
+      setResults(result.employees);
+    } catch {
+      setError("Sem conexão com o servidor. Verifique a internet e tente de novo.");
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const startCamera = async (employee: KioskEmployee, enteredPin: string) => {
+    if (!token) return;
+    setError(null);
+    // PIN conferido no servidor ANTES da câmera: é ele que sorteia o
+    // desafio de movimentos. PIN errado nem abre a selfie.
+    let challenge: KioskChallenge;
+    try {
+      const result = await kioskVerifyPin(token, employee.id, enteredPin);
+      if (!result.ok) {
+        setPin("");
+        if (isDeviceTokenError(result)) {
+          setScreen({
+            kind: "blocked",
+            canChangeToken: true,
+            message: `O ponto NÃO foi registrado. ${kioskErrorMessage(result)}`,
+          });
+          return;
+        }
+        setError(kioskErrorMessage(result));
+        setScreen({ kind: "pin", employee });
+        return;
+      }
+      challenge = result;
+    } catch {
+      setError("Sem conexão com o servidor. O ponto NÃO foi registrado — tente de novo.");
+      setScreen({ kind: "pin", employee });
+      return;
+    }
+    baselineRef.current = null;
+    stepsDoneRef.current = [];
+    capturingRef.current = false;
+    setStepIndex(0);
+    setFaceHint(null);
+    setCameraFallback(false);
+    setScreen({ kind: "camera", employee, pin: enteredPin, challenge });
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 640 } },
@@ -324,17 +410,23 @@ export default function TimeClockKiosk() {
     } catch {
       // Sem câmera ao vivo (permissão/navegador): usa a câmera do aparelho
       // pelo seletor de foto. A selfie continua obrigatória.
+      setCameraFallback(true);
       setError(
-        'Não consegui abrir a câmera ao vivo. Toque em "Tirar selfie" para usar a câmera do aparelho.',
+        "Não consegui abrir a câmera ao vivo. Toque em \"Tirar selfie\" para usar a câmera do aparelho — o registro vai para revisão do gestor.",
       );
     }
   };
 
-  const submitPunch = async (employee: KioskEmployee, enteredPin: string, selfieBase64: string) => {
+  const submitPunch = async (
+    employee: KioskEmployee,
+    enteredPin: string,
+    selfieBase64: string,
+    proof: { challengeId: string; descriptor: number[] | null; stepsDone: string[]; fallback: string | null },
+  ) => {
     if (!token) return;
     setScreen({ kind: "submitting", employee });
     try {
-      const result = await kioskPunch(token, employee.id, enteredPin, selfieBase64);
+      const result = await kioskPunch(token, employee.id, enteredPin, selfieBase64, proof);
       if (!result.ok) {
         setPin("");
         if (isDeviceTokenError(result)) {
@@ -352,6 +444,8 @@ export default function TimeClockKiosk() {
       }
       setError(null);
       setPin("");
+      setSearch("");
+      setResults(null);
       setScreen({ kind: "success", result });
     } catch {
       setError(
@@ -432,47 +526,124 @@ export default function TimeClockKiosk() {
     }
   };
 
-  const captureFromVideo = (employee: KioskEmployee, enteredPin: string) => {
-    const video = videoRef.current;
-    if (!video || video.videoWidth === 0) {
-      fileInputRef.current?.click();
-      return;
-    }
+  const captureSelfie = (video: HTMLVideoElement): string | null => {
+    if (video.videoWidth === 0) return null;
     const size = 480;
     const canvas = document.createElement("canvas");
     canvas.width = size;
     canvas.height = size;
     const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    if (!ctx) return null;
     const side = Math.min(video.videoWidth, video.videoHeight);
-    ctx.drawImage(
-      video,
-      (video.videoWidth - side) / 2,
-      (video.videoHeight - side) / 2,
-      side,
-      side,
-      0,
-      0,
-      size,
-      size,
-    );
-    const selfie = canvas.toDataURL("image/jpeg", 0.7);
-    stopCamera();
-    void submitPunch(employee, enteredPin, selfie);
+    ctx.drawImage(video, (video.videoWidth - side) / 2, (video.videoHeight - side) / 2, side, side, 0, 0, size, size);
+    return canvas.toDataURL("image/jpeg", 0.7);
   };
 
-  const captureFromFile = (employee: KioskEmployee, enteredPin: string, file: File) => {
+  // Prova de vida: observa o rosto no oval e avança os passos
+  // sorteados pelo servidor. Ao concluir, captura a selfie final e o
+  // descritor dela (comparado no servidor com a foto de admissão).
+  useEffect(() => {
+    if (screen.kind !== "camera") return;
+    const steps = isValidChallengeSteps(screen.challenge.steps)
+      ? (screen.challenge.steps as LivenessStep[])
+      : (["center", "blink", "approach"] as LivenessStep[]);
+    let cancelled = false;
+    let busy = false;
+    const startedAt = Date.now();
+    const timer = setInterval(async () => {
+      if (cancelled || busy || capturingRef.current) return;
+      if (Date.now() - startedAt > 45_000) setCameraFallback(true);
+      const video = videoRef.current;
+      if (!video || video.videoWidth === 0) return;
+      busy = true;
+      try {
+        const detected = await detectFace(video, false);
+        if (cancelled) return;
+        if (!detected) {
+          setFaceHint("Não estou vendo seu rosto. Chegue mais perto e olhe para a câmera.");
+          return;
+        }
+        const step = steps[stepsDoneRef.current.length];
+        if (!step) return;
+        if (step === "center" && livenessStepDone(step, detected.observation, null)) {
+          baselineRef.current = detected.observation;
+        }
+        if (livenessStepDone(step, detected.observation, baselineRef.current)) {
+          stepsDoneRef.current = [...stepsDoneRef.current, step];
+          setStepIndex(stepsDoneRef.current.length);
+          setFaceHint(null);
+          if (stepsDoneRef.current.length >= steps.length) {
+            capturingRef.current = true;
+            const selfie = captureSelfie(video);
+            const finalFace = await detectFace(video, true).catch(() => null);
+            stopCamera();
+            if (selfie) {
+              void submitPunch(screen.employee, screen.pin, selfie, {
+                challengeId: screen.challenge.challenge_id,
+                descriptor: finalFace?.descriptor?.length === 128 ? finalFace.descriptor : null,
+                stepsDone: stepsDoneRef.current,
+                fallback: null,
+              });
+            }
+          }
+        } else {
+          setFaceHint(null);
+        }
+      } catch {
+        // Modelo não carregou (rede/CDN): não trava a pessoa; o botão
+        // de revisão do gestor aparece e o registro fica pendente.
+        if (!cancelled) setCameraFallback(true);
+      } finally {
+        busy = false;
+      }
+    }, 350);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen.kind]);
+
+  const captureFallback = async (employee: KioskEmployee, enteredPin: string, challenge: KioskChallenge) => {
+    const video = videoRef.current;
+    if (!video || video.videoWidth === 0) {
+      fileInputRef.current?.click();
+      return;
+    }
+    const selfie = captureSelfie(video);
+    const finalFace = await detectFace(video, true).catch(() => null);
+    stopCamera();
+    if (selfie) {
+      void submitPunch(employee, enteredPin, selfie, {
+        challengeId: challenge.challenge_id,
+        descriptor: finalFace?.descriptor?.length === 128 ? finalFace.descriptor : null,
+        stepsDone: stepsDoneRef.current,
+        fallback: "liveness_incomplete",
+      });
+    }
+  };
+
+  const captureFromFile = async (
+    employee: KioskEmployee,
+    enteredPin: string,
+    challenge: KioskChallenge,
+    file: File,
+  ) => {
+    const descriptor = await descriptorFromImageFile(file).catch(() => null);
     const reader = new FileReader();
     reader.onload = () => {
       stopCamera();
-      void submitPunch(employee, enteredPin, String(reader.result ?? ""));
+      void submitPunch(employee, enteredPin, String(reader.result ?? ""), {
+        challengeId: challenge.challenge_id,
+        descriptor,
+        stepsDone: [],
+        fallback: "file_capture",
+      });
     };
     reader.readAsDataURL(file);
   };
 
-  const employees = (data?.employees ?? []).filter((employee) =>
-    employee.name.toLowerCase().includes(search.trim().toLowerCase()),
-  );
+  const employees = results ?? [];
 
   return (
     <div className="min-h-screen bg-background text-foreground">
@@ -594,23 +765,35 @@ export default function TimeClockKiosk() {
 
           {screen.kind === "idle" && data && (
             <div className="space-y-5">
-              <div className="relative mx-auto w-full max-w-md">
-                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Buscar seu nome"
-                  className="pl-9"
-                  autoComplete="off"
-                />
-              </div>
-              {employees.length === 0 ? (
-                <p className="text-center text-muted-foreground">
-                  Nenhum colaborador encontrado. Se você é novo, peça ao gestor um código para
-                  definir seu PIN de ponto.
+              <div className="mx-auto w-full max-w-md space-y-3 text-center">
+                <p className="text-lg font-medium">Quem vai registrar o ponto?</p>
+                <p className="text-sm text-muted-foreground">
+                  Busque pelo seu nome ou CPF. Só aparece quem você buscar — confira sua foto
+                  antes de continuar.
                 </p>
-              ) : (
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === "Enter") void runSearch(); }}
+                      placeholder="Seu nome ou CPF completo"
+                      className="pl-9"
+                      autoComplete="off"
+                    />
+                  </div>
+                  <Button size="lg" disabled={searching} onClick={() => void runSearch()}>
+                    {searching ? <Loader2 className="h-5 w-5 animate-spin" /> : "Buscar"}
+                  </Button>
+                </div>
+              </div>
+              {results !== null && employees.length === 0 ? (
+                <p className="text-center text-muted-foreground">
+                  Ninguém encontrado com essa busca. Confira o nome/CPF ou fale com o gestor.
+                </p>
+              ) : employees.length > 0 ? (
+                <div className="mx-auto grid w-full max-w-2xl grid-cols-2 gap-3 sm:grid-cols-3">
                   {employees.map((employee) => (
                     <button
                       key={employee.id}
@@ -618,13 +801,14 @@ export default function TimeClockKiosk() {
                       onClick={() => selectEmployee(employee)}
                       className="flex flex-col items-center gap-2 rounded-xl border bg-card p-4 text-center transition-colors hover:border-primary/60"
                     >
-                      <Avatar className="h-16 w-16">
+                      <Avatar className="h-20 w-20">
                         {employee.avatar_url && <AvatarImage src={employee.avatar_url} alt="" />}
                         <AvatarFallback className="text-lg">
                           {initials(employee.name)}
                         </AvatarFallback>
                       </Avatar>
                       <span className="w-full truncate font-medium">{employee.name}</span>
+                      <span className="text-xs text-muted-foreground">É você? Toque para continuar</span>
                       {!employee.has_pin ? (
                         <Badge variant="outline" className="gap-1">
                           <KeyRound className="h-3 w-3" /> Definir PIN
@@ -634,16 +818,15 @@ export default function TimeClockKiosk() {
                           {NEXT_ACTION_LABEL[employee.next_action]}
                         </Badge>
                       )}
-                      {employee.last_punch && (
+                      {!employee.has_identity && (
                         <span className="text-xs text-muted-foreground">
-                          Último: {PUNCH_LABEL[employee.last_punch.punch_type]} às{" "}
-                          {formatTime(employee.last_punch.punched_at)}
+                          Foto de admissão pendente — registro vai para revisão
                         </span>
                       )}
                     </button>
                   ))}
                 </div>
-              )}
+              ) : null}
             </div>
           )}
 
@@ -846,17 +1029,39 @@ export default function TimeClockKiosk() {
               <div>
                 <p className="text-xl font-semibold">{screen.employee.name}</p>
                 <p className="text-muted-foreground">
-                  {NEXT_ACTION_LABEL[screen.employee.next_action]} — olhe para a câmera
+                  {NEXT_ACTION_LABEL[screen.employee.next_action]} — confirme que é você
                 </p>
               </div>
-              <div className="overflow-hidden rounded-2xl border bg-muted">
+              <div className="space-y-1" aria-live="polite">
+                <p className="text-lg font-medium">
+                  {stepIndex < challengeSteps(screen.challenge).length
+                    ? LIVENESS_LABEL[challengeSteps(screen.challenge)[stepIndex]]
+                    : "Pronto! Registrando…"}
+                </p>
+                <p className="text-sm text-muted-foreground">
+                  Passo {Math.min(stepIndex + 1, challengeSteps(screen.challenge).length)} de{" "}
+                  {challengeSteps(screen.challenge).length}
+                  {faceHint ? ` · ${faceHint}` : ""}
+                </p>
+              </div>
+              <div className="relative overflow-hidden rounded-2xl border bg-muted">
                 <video
                   ref={videoRef}
                   playsInline
                   muted
-                  className="aspect-square w-full -scale-x-100 object-cover"
+                  className="aspect-[3/4] w-full -scale-x-100 object-cover"
+                />
+                <div
+                  aria-hidden
+                  className={`pointer-events-none absolute left-1/2 top-1/2 h-[72%] w-[62%] -translate-x-1/2 -translate-y-1/2 rounded-[50%] border-4 ${
+                    stepIndex > 0 ? "border-primary" : "border-white/80"
+                  } shadow-[0_0_0_9999px_rgba(0,0,0,0.35)]`}
                 />
               </div>
+              <p className="text-xs text-muted-foreground">
+                A conferência do rosto acontece neste aparelho e é comparada com sua foto de
+                admissão. Foto impressa ou de outra pessoa não registra.
+              </p>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -865,7 +1070,7 @@ export default function TimeClockKiosk() {
                 className="hidden"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
-                  if (file) captureFromFile(screen.employee, screen.pin, file);
+                  if (file) void captureFromFile(screen.employee, screen.pin, screen.challenge, file);
                   e.target.value = "";
                 }}
               />
@@ -881,13 +1086,16 @@ export default function TimeClockKiosk() {
                 >
                   Cancelar
                 </Button>
-                <Button
-                  className="flex-1"
-                  size="lg"
-                  onClick={() => captureFromVideo(screen.employee, screen.pin)}
-                >
-                  <Camera className="mr-2 h-5 w-5" /> Tirar selfie e registrar
-                </Button>
+                {cameraFallback && (
+                  <Button
+                    className="flex-1"
+                    size="lg"
+                    variant="outline"
+                    onClick={() => void captureFallback(screen.employee, screen.pin, screen.challenge)}
+                  >
+                    <Camera className="mr-2 h-5 w-5" /> Tirar selfie para revisão
+                  </Button>
+                )}
               </div>
             </div>
           )}
@@ -910,6 +1118,12 @@ export default function TimeClockKiosk() {
               <p className="text-sm text-muted-foreground">
                 Próximo registro: {NEXT_ACTION_LABEL[screen.result.next_action]}
               </p>
+              {screen.result.identity_status === "pending_review" && (
+                <p className="max-w-sm text-sm text-muted-foreground">
+                  Identidade pendente de revisão do gestor (foto de admissão ou leitura do rosto).
+                  O registro foi feito e será conferido.
+                </p>
+              )}
             </div>
           )}
         </main>

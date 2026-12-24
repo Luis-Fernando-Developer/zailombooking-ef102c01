@@ -121,6 +121,7 @@ interface EffectivePunch {
   work_date: string;
   selfie_path: string | null;
   source: "kiosk" | "manual";
+  identity_status?: "verified" | "pending_review" | "legacy" | null;
 }
 interface Adjustment {
   id: string;
@@ -307,7 +308,7 @@ export default function HrTimeClock() {
 
   const loadTimeClock = useCallback(async () => {
     if (!company) return;
-    const [summariesRes, punchesRes, adjustmentsRes, devicesRes, closuresRes, pinsRes, journeyRes] =
+    const [summariesRes, punchesRes, adjustmentsRes, devicesRes, closuresRes, pinsRes, journeyRes, identityRes] =
       await Promise.all([
         supabase
           .from("hr_time_clock_daily_summaries")
@@ -347,6 +348,12 @@ export default function HrTimeClock() {
           .select("break_duration_minutes,default_break_start,default_break_end")
           .eq("company_id", company.id)
           .maybeSingle(),
+        supabase
+          .from("hr_time_clock_punches")
+          .select("id,identity_status")
+          .eq("company_id", company.id)
+          .gte("work_date", periodStart)
+          .lte("work_date", periodEnd),
       ]);
 
     if (summariesRes.error || devicesRes.error) {
@@ -370,7 +377,16 @@ export default function HrTimeClock() {
       setBreakDurationMinutes(span > 0 ? span : span + 1440);
     }
     setSummaries((summariesRes.data ?? []) as Summary[]);
-    setPunches((punchesRes.data ?? []) as EffectivePunch[]);
+    const identityById = new Map(
+      ((identityRes.data ?? []) as { id: string; identity_status: EffectivePunch["identity_status"] }[])
+        .map((row) => [row.id, row.identity_status]),
+    );
+    setPunches(
+      ((punchesRes.data ?? []) as EffectivePunch[]).map((punch) => ({
+        ...punch,
+        identity_status: identityById.get(punch.id) ?? punch.identity_status ?? "legacy",
+      })),
+    );
     const adjustmentRows = (adjustmentsRes.data ?? []) as Adjustment[];
     setAdjustments(adjustmentRows);
     // Responsável de cada ajuste (auditoria): nome de quem registrou.
@@ -442,6 +458,20 @@ export default function HrTimeClock() {
       }
     })();
   }, [punches, canManage, selfieUrls]);
+
+  const reviewIdentity = async (punchId: string) => {
+    const { data, error } = await supabase.rpc("hr_time_clock_review_identity", {
+      p_punch_id: punchId,
+    });
+    if (error || !data?.ok) {
+      toast({ title: "Não foi possível confirmar", description: error?.message ?? "Tente de novo.", variant: "destructive" });
+      return;
+    }
+    setPunches((current) =>
+      current.map((punch) => (punch.id === punchId ? { ...punch, identity_status: "verified" } : punch)),
+    );
+    toast({ title: "Identidade confirmada", description: "Registro conferido com a foto de admissão." });
+  };
 
   const employeeName = useCallback(
     (id: string) => employees.find((e) => e.id === id)?.name ?? "Colaborador",
@@ -1141,6 +1171,7 @@ export default function HrTimeClock() {
                       <TableHead>Tipo</TableHead>
                       <TableHead>Horário efetivo</TableHead>
                       <TableHead>Origem</TableHead>
+                      <TableHead>Identidade</TableHead>
                       <TableHead>Ajuste</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -1175,6 +1206,20 @@ export default function HrTimeClock() {
                         </TableCell>
                         <TableCell>{punch.source === "kiosk" ? "Quiosque" : "Manual"}</TableCell>
                         <TableCell>
+                          {punch.identity_status === "verified" ? (
+                            <Badge variant="outline">Rosto conferido</Badge>
+                          ) : punch.identity_status === "pending_review" ? (
+                            <span className="flex flex-col items-start gap-1">
+                              <Badge variant="secondary">Revisar identidade</Badge>
+                              <Button size="sm" variant="outline" onClick={() => void reviewIdentity(punch.id)}>
+                                É a pessoa — confirmar
+                              </Button>
+                            </span>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">Anterior à foto</span>
+                          )}
+                        </TableCell>
+                        <TableCell>
                           {punch.is_voided ? (
                             <Badge variant="destructive">Anulado</Badge>
                           ) : punch.last_adjustment_reason ? (
@@ -1189,7 +1234,7 @@ export default function HrTimeClock() {
                     ))}
                     {filteredPunches.length === 0 && (
                       <TableRow>
-                        <TableCell colSpan={7} className="text-center text-muted-foreground">
+                        <TableCell colSpan={8} className="text-center text-muted-foreground">
                           Nenhum registro no período.
                         </TableCell>
                       </TableRow>

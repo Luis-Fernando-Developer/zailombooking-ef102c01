@@ -11,6 +11,7 @@ import { useToast } from "@/hooks/use-toast";
 import { composeFullName, sanitizeNoSpaces, splitFullName, validateNoSpaces } from "@/lib/employeeName";
 import { BriefcaseBusiness, Contact, Handshake, InfoIcon, Package2Icon, Plug, ShieldCheck, User2 } from "lucide-react";
 import { EmployeeTerminationSection } from "@/components/business/EmployeeTerminationSection";
+import { EmployeeAdmissionPhoto } from "@/components/business/EmployeeAdmissionPhoto";
 import { formatBRL, IRREDUCIBILITY_ADDITIONAL_NAME } from "@/lib/hrSalary";
 import {
   applyIrreducibilityComplement, loadSalaryData, salaryMovePreview,
@@ -314,6 +315,13 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
                 />
               </div>
             </div>
+            {employee && formData.employee_type === "fixo" && (
+              <EmployeeAdmissionPhoto
+                employeeId={employee.id}
+                employeeName={employee.name}
+                companyId={companyId}
+              />
+            )}
             <div className="flex space-x-2 items-center">
               <Contact className="w-6 h-6 text-muted-foreground" />
               <p className="text-lg font-semibold uppercase">Contato</p>

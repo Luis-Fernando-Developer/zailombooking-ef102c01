@@ -310,8 +310,11 @@ export function missingPunchType(day: DayPunches): PunchType | null {
 export interface KioskEmployee {
   id: string;
   name: string;
+  /** Foto de admissão assinada por 2 min (só no resultado da busca). */
   avatar_url: string | null;
   has_pin: boolean;
+  /** Foto de admissão + descritor cadastrados (2340). */
+  has_identity?: boolean;
   next_action: NextAction;
   last_punch: { punch_type: PunchType; punched_at: string } | null;
 }
@@ -401,6 +404,7 @@ export function kioskRouteMatchesCompany(
 export interface KioskPunchResult {
   ok: true;
   server_time: string;
+  identity_status?: "verified" | "pending_review";
   punch_type: PunchType;
   punched_at: string;
   employee_name: string;
@@ -466,6 +470,14 @@ export function kioskErrorMessage(error: KioskError): string {
       return "Sua jornada de hoje já está concluída.";
     case "period_closed":
       return "O período de ponto está fechado. Fale com o gestor.";
+    case "search_too_short":
+      return "Digite pelo menos 3 letras do seu nome ou o CPF completo.";
+    case "search_locked":
+      return "Muitas buscas neste aparelho. Aguarde alguns minutos ou fale com o gestor.";
+    case "challenge_expired":
+      return "A confirmação demorou demais e expirou. O ponto NÃO foi registrado — comece de novo.";
+    case "face_mismatch":
+      return "O rosto não confere com a foto de admissão deste cadastro. O ponto NÃO foi registrado. Se você é a pessoa do cadastro, fale com o gestor para atualizar sua foto.";
     default:
       return "Não foi possível registrar. Verifique a internet e tente de novo.";
   }
@@ -499,11 +511,48 @@ export function kioskBootstrap(deviceToken: string) {
   return kioskRequest<KioskBootstrap>({ action: "bootstrap", device_token: deviceToken });
 }
 
+export interface KioskSearchResult {
+  ok: true;
+  server_time: string;
+  employees: KioskEmployee[];
+}
+
+/** Busca por nome/CPF: o servidor devolve só quem bate (máx. 6). */
+export function kioskSearch(deviceToken: string, query: string) {
+  return kioskRequest<KioskSearchResult>({ action: "search", device_token: deviceToken, query });
+}
+
+export interface KioskChallenge {
+  ok: true;
+  server_time: string;
+  challenge_id: string;
+  steps: string[];
+  expires_at: string;
+}
+
+/** Confere o PIN e recebe o desafio de movimentos sorteado. */
+export function kioskVerifyPin(deviceToken: string, employeeId: string, pin: string) {
+  return kioskRequest<KioskChallenge>({
+    action: "verify_pin",
+    device_token: deviceToken,
+    employee_id: employeeId,
+    pin,
+  });
+}
+
+export interface KioskIdentityProof {
+  challengeId: string;
+  descriptor: number[] | null;
+  stepsDone: string[];
+  fallback: string | null;
+}
+
 export function kioskPunch(
   deviceToken: string,
   employeeId: string,
   pin: string,
   selfieBase64: string,
+  proof?: KioskIdentityProof,
 ) {
   return kioskRequest<KioskPunchResult>({
     action: "punch",
@@ -511,6 +560,9 @@ export function kioskPunch(
     employee_id: employeeId,
     pin,
     selfie_base64: selfieBase64,
+    challenge_id: proof?.challengeId ?? "",
+    descriptor: proof?.descriptor ?? null,
+    liveness: { steps_done: proof?.stepsDone ?? [], fallback: proof?.fallback ?? null },
   });
 }
 
