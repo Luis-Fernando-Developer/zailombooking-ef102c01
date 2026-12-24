@@ -198,7 +198,14 @@ export default function HrTimeClock() {
   const [refreshing, setRefreshing] = useState(false);
 
   const [deviceName, setDeviceName] = useState("");
-  const [newToken, setNewToken] = useState<string | null>(null);
+  // Token recém-gerado, rotulado com aparelho/empresa para não colar
+  // no tablet errado; rotated avisa que o anterior morreu.
+  const [newToken, setNewToken] = useState<{
+    token: string;
+    deviceName: string;
+    companyName: string;
+    rotated: boolean;
+  } | null>(null);
   const [newPinCode, setNewPinCode] = useState<{
     employeeName: string;
     code: string;
@@ -451,6 +458,25 @@ export default function HrTimeClock() {
     void loadTimeClock();
   };
 
+  // Copiar só anuncia sucesso depois que a área de transferência
+  // confirma; se o navegador bloquear, avisa para copiar na mão.
+  const copyText = async (text: string, busyKey: string, successTitle: string) => {
+    if (busyAction) return;
+    setBusyAction(busyKey);
+    try {
+      await navigator.clipboard.writeText(text);
+      toast({ title: successTitle });
+    } catch {
+      toast({
+        title: "Não foi possível copiar automaticamente",
+        description: "Selecione o texto na tela e copie manualmente.",
+        variant: "destructive",
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const createDevice = async () => {
     if (!company || !deviceName.trim() || busyAction) return;
     setBusyAction("create-device");
@@ -467,7 +493,12 @@ export default function HrTimeClock() {
         });
         return;
       }
-      setNewToken((data as { device_token: string }).device_token);
+      setNewToken({
+        token: (data as { device_token: string }).device_token,
+        deviceName: deviceName.trim(),
+        companyName: company.name,
+        rotated: false,
+      });
       setDeviceName("");
       void loadTimeClock();
     } finally {
@@ -476,7 +507,13 @@ export default function HrTimeClock() {
   };
 
   const rotateDevice = async (device: Device) => {
-    if (busyAction) return;
+    if (busyAction || !company) return;
+    const confirmed = window.confirm(
+      `Gerar um novo token para o aparelho “${device.name}” (${company.name})?\n\n` +
+        "O token atual para de funcionar imediatamente: o aparelho ficará bloqueado " +
+        "até alguém colar o token novo nele, em “Trocar token do aparelho”.",
+    );
+    if (!confirmed) return;
     setBusyAction(`rotate-${device.id}`);
     try {
       const { data, error } = await supabase.rpc("hr_time_clock_rotate_device", {
@@ -490,7 +527,12 @@ export default function HrTimeClock() {
         });
         return;
       }
-      setNewToken((data as { device_token: string }).device_token);
+      setNewToken({
+        token: (data as { device_token: string }).device_token,
+        deviceName: device.name,
+        companyName: company.name,
+        rotated: true,
+      });
       void loadTimeClock();
     } finally {
       setBusyAction(null);
@@ -1160,24 +1202,30 @@ export default function HrTimeClock() {
                 {newToken && (
                   <div className="rounded-md border border-primary/40 bg-primary/5 p-4">
                     <p className="text-sm font-medium">
-                      Token do aparelho — copie agora, ele não será mostrado de novo:
+                      Token do aparelho “{newToken.deviceName}” · {newToken.companyName} — copie
+                      agora, ele não será mostrado de novo:
                     </p>
+                    {newToken.rotated && (
+                      <p className="mt-1 text-sm text-destructive">
+                        O token anterior deste aparelho já não funciona. Cole este token novo no
+                        aparelho, em “Trocar token do aparelho”, para liberar o registro de ponto.
+                      </p>
+                    )}
                     <div className="mt-2 flex flex-wrap items-center gap-2">
                       <code className="break-all rounded bg-muted px-2 py-1 text-sm">
-                        {newToken}
+                        {newToken.token}
                       </code>
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={() => {
-                          void navigator.clipboard.writeText(newToken);
-                          toast({ title: "Token copiado" });
-                        }}
+                        disabled={busyAction !== null}
+                        onClick={() => void copyText(newToken.token, "copy-token", "Token copiado")}
                       >
-                        <Copy className="mr-1 h-4 w-4" /> Copiar
+                        <Copy className="mr-1 h-4 w-4" />{" "}
+                        {busyAction === "copy-token" ? "Copiando..." : "Copiar"}
                       </Button>
                       <Button size="sm" variant="ghost" onClick={() => setNewToken(null)}>
-                        Já copiei
+                        Fechar
                       </Button>
                     </div>
                   </div>
@@ -1259,12 +1307,11 @@ export default function HrTimeClock() {
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={() => {
-                          void navigator.clipboard.writeText(newPinCode.code);
-                          toast({ title: "Código copiado" });
-                        }}
+                        disabled={busyAction !== null}
+                        onClick={() => void copyText(newPinCode.code, "copy-pin-code", "Código copiado")}
                       >
-                        <Copy className="mr-1 h-4 w-4" /> Copiar
+                        <Copy className="mr-1 h-4 w-4" />{" "}
+                        {busyAction === "copy-pin-code" ? "Copiando..." : "Copiar"}
                       </Button>
                       <Button size="sm" variant="ghost" onClick={() => setNewPinCode(null)}>
                         Já entreguei

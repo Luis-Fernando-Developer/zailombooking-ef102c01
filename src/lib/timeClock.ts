@@ -136,9 +136,82 @@ export interface KioskBootstrap {
   ok: true;
   server_time: string;
   work_date: string;
-  company: { id: string; name: string; slug: string };
+  company: {
+    id: string;
+    name: string;
+    slug: string;
+    /**
+     * Endereço público (booking_subdomain). Ausente (undefined) só
+     * quando a Edge Function antiga ainda não foi reimplantada; null
+     * significa empresa sem subdomínio. A rota do quiosque pode usar
+     * o slug interno OU este subdomínio — os dois são da mesma
+     * empresa (ex.: slug "teste-sbdomain-..." com subdomínio
+     * "teste-subdomain1"), então a conferência aceita qualquer um.
+     */
+    booking_subdomain?: string | null;
+  };
   device: { id: string; name: string };
   employees: KioskEmployee[];
+}
+
+/** Formato do token do aparelho: "zlm_ponto_" + 48 hex = 58 caracteres. */
+export const DEVICE_TOKEN_LENGTH = 58;
+const DEVICE_TOKEN_PATTERN = /zlm_ponto_[0-9a-f]{48}/;
+
+/**
+ * Normaliza o token colado/digitado no aparelho: minúsculas, sem
+ * espaços/quebras de linha e extraindo o padrão de dentro de texto
+ * colado junto (ex.: a frase inteira do painel). Devolve null quando
+ * não há um token completo no formato — a tela avisa o formato em
+ * vez de enviar lixo para o servidor.
+ */
+export function normalizeDeviceToken(input: unknown): string | null {
+  if (typeof input !== "string") return null;
+  const cleaned = input.toLowerCase().replace(/\s+/g, "");
+  const match = cleaned.match(DEVICE_TOKEN_PATTERN);
+  return match ? match[0] : null;
+}
+
+export function isValidDeviceToken(input: unknown): boolean {
+  return normalizeDeviceToken(input) !== null;
+}
+
+/** Chave antiga, global (um token para todas as empresas): só leitura/migração. */
+export const LEGACY_DEVICE_TOKEN_STORAGE_KEY = "zailom-time-clock-device-token";
+
+/** Token guardado por empresa (slug/subdomínio da rota do quiosque). */
+export function deviceTokenStorageKey(routeSlug: string | null | undefined): string {
+  const normalized = (routeSlug ?? "").trim().toLowerCase();
+  return normalized
+    ? `${LEGACY_DEVICE_TOKEN_STORAGE_KEY}:${normalized}`
+    : LEGACY_DEVICE_TOKEN_STORAGE_KEY;
+}
+
+/** Erros em que o token guardado não serve mais e precisa ser trocado. */
+export function isDeviceTokenError(error: KioskError): boolean {
+  return (
+    error.error === "invalid_device" ||
+    error.error === "device_inactive" ||
+    error.error === "company_mismatch"
+  );
+}
+
+/**
+ * O token pertence à empresa do endereço aberto? A rota usa o slug
+ * interno ou o booking_subdomain; aceita os dois. Com a Edge
+ * Function antiga (sem booking_subdomain na resposta) não bloqueia:
+ * não dá para distinguir subdomínio de token de outra empresa, e
+ * bloquear quebraria o quiosque até a função ser reimplantada.
+ */
+export function kioskRouteMatchesCompany(
+  routeSlug: string | null | undefined,
+  company: KioskBootstrap["company"],
+): boolean {
+  const route = (routeSlug ?? "").trim().toLowerCase();
+  if (!route) return true;
+  if (route === company.slug.trim().toLowerCase()) return true;
+  if (company.booking_subdomain === undefined) return true;
+  return route === (company.booking_subdomain ?? "").trim().toLowerCase();
 }
 
 export interface KioskPunchResult {
@@ -177,9 +250,11 @@ export interface KioskError {
 export function kioskErrorMessage(error: KioskError): string {
   switch (error.error) {
     case "invalid_device":
-      return "Token do aparelho inválido. Peça ao gestor para gerar um novo token.";
+      return "O token guardado neste aparelho não é mais válido — ele pode ter sido substituído no painel. Peça ao gestor o token atual e toque em “Trocar token do aparelho” para colar o novo.";
     case "device_inactive":
-      return "Este aparelho está desativado. Fale com o gestor.";
+      return "Este aparelho está desativado no painel. Fale com o gestor para reativá-lo ou gerar um token de outro aparelho e tocar em “Trocar token do aparelho”.";
+    case "company_mismatch":
+      return "Este token é de outra empresa, não da empresa deste endereço. Peça ao gestor o token certo e toque em “Trocar token do aparelho”.";
     case "employee_not_found":
       return "Colaborador não encontrado neste aparelho.";
     case "no_pin":
@@ -213,6 +288,13 @@ export function kioskErrorMessage(error: KioskError): string {
 }
 
 async function kioskRequest<T>(payload: Record<string, unknown>): Promise<T | KioskError> {
+  // Token sempre normalizado (minúsculas, sem espaços) em qualquer ação.
+  if (typeof payload.device_token === "string") {
+    payload = {
+      ...payload,
+      device_token: normalizeDeviceToken(payload.device_token) ?? payload.device_token.trim().toLowerCase(),
+    };
+  }
   const url = import.meta.env.VITE_SUPABASE_URL as string;
   const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string;
   const response = await fetch(`${url}/functions/v1/time-clock-kiosk`, {

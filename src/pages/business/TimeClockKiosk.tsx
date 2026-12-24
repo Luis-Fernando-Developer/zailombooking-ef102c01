@@ -24,25 +24,32 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
+  DEVICE_TOKEN_LENGTH,
+  LEGACY_DEVICE_TOKEN_STORAGE_KEY,
   NEXT_ACTION_LABEL,
   PUNCH_LABEL,
+  deviceTokenStorageKey,
   formatTime,
   initials,
+  isDeviceTokenError,
   kioskBootstrap,
   kioskErrorMessage,
   kioskPunch,
+  kioskRouteMatchesCompany,
   kioskSetPin,
+  normalizeDeviceToken,
   type KioskBootstrap,
   type KioskEmployee,
   type KioskPunchResult,
 } from "@/lib/timeClock";
 
-const TOKEN_STORAGE_KEY = "zailom-time-clock-device-token";
-
 type Screen =
   | { kind: "activation" }
   | { kind: "loading" }
-  | { kind: "blocked"; message: string }
+  // canChangeToken: o token guardado não serve mais (inválido,
+  // desativado ou de outra empresa) — a tela oferece trocar o token,
+  // não só tentar de novo com o mesmo. Sem internet, só tentar de novo.
+  | { kind: "blocked"; message: string; canChangeToken: boolean }
   | { kind: "idle" }
   | { kind: "pin"; employee: KioskEmployee }
   | { kind: "setpin"; employee: KioskEmployee }
@@ -52,10 +59,27 @@ type Screen =
 
 export default function TimeClockKiosk() {
   const { slug } = useParams<{ slug: string }>();
-  const [token, setToken] = useState<string | null>(() => localStorage.getItem(TOKEN_STORAGE_KEY));
+  // Token por empresa (slug/subdomínio da rota); a chave global antiga
+  // é lida como migração e removida no primeiro bootstrap que confere.
+  const storageKey = deviceTokenStorageKey(slug);
+  const [storedRaw] = useState<string | null>(
+    () => localStorage.getItem(storageKey) ?? localStorage.getItem(LEGACY_DEVICE_TOKEN_STORAGE_KEY),
+  );
+  const [token, setToken] = useState<string | null>(() => normalizeDeviceToken(storedRaw));
   const [tokenInput, setTokenInput] = useState("");
-  const [screen, setScreen] = useState<Screen>(
-    token ? { kind: "loading" } : { kind: "activation" },
+  const [activating, setActivating] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [screen, setScreen] = useState<Screen>(() =>
+    token
+      ? { kind: "loading" }
+      : storedRaw
+        ? {
+            kind: "blocked",
+            canChangeToken: true,
+            message:
+              "O token guardado neste aparelho está incompleto ou em formato inválido. Peça ao gestor o token atual e toque em “Trocar token do aparelho” para colar o novo.",
+          }
+        : { kind: "activation" },
   );
   const [data, setData] = useState<KioskBootstrap | null>(null);
   const [serverOffsetMs, setServerOffsetMs] = useState(0);
@@ -79,28 +103,84 @@ export default function TimeClockKiosk() {
     streamRef.current = null;
   }, []);
 
-  const loadBootstrap = useCallback(async (deviceToken: string) => {
-    try {
-      const result = await kioskBootstrap(deviceToken);
-      if (!result.ok) {
-        setScreen({ kind: "blocked", message: kioskErrorMessage(result) });
-        return;
+  const loadBootstrap = useCallback(
+    async (deviceToken: string) => {
+      try {
+        const result = await kioskBootstrap(deviceToken);
+        if (!result.ok) {
+          setScreen({
+            kind: "blocked",
+            canChangeToken: isDeviceTokenError(result),
+            message: kioskErrorMessage(result),
+          });
+          return;
+        }
+        if (!kioskRouteMatchesCompany(slug, result.company)) {
+          setData(null);
+          setScreen({
+            kind: "blocked",
+            canChangeToken: true,
+            message: kioskErrorMessage({ ok: false, error: "company_mismatch" }),
+          });
+          return;
+        }
+        // Conferiu: guarda normalizado na chave desta empresa e
+        // aposenta a chave global antiga.
+        const normalized = normalizeDeviceToken(deviceToken);
+        if (normalized) {
+          localStorage.setItem(storageKey, normalized);
+          if (storageKey !== LEGACY_DEVICE_TOKEN_STORAGE_KEY) {
+            localStorage.removeItem(LEGACY_DEVICE_TOKEN_STORAGE_KEY);
+          }
+          if (normalized !== token) setToken(normalized);
+        }
+        setData(result);
+        setServerOffsetMs(new Date(result.server_time).getTime() - Date.now());
+        setScreen((current) =>
+          current.kind === "loading" || current.kind === "blocked" || current.kind === "idle"
+            ? { kind: "idle" }
+            : current,
+        );
+      } catch {
+        setScreen({
+          kind: "blocked",
+          canChangeToken: false,
+          message:
+            "Sem conexão com o servidor. O registro de ponto está bloqueado até a internet voltar.",
+        });
       }
-      setData(result);
-      setServerOffsetMs(new Date(result.server_time).getTime() - Date.now());
-      setScreen((current) =>
-        current.kind === "loading" || current.kind === "blocked" || current.kind === "idle"
-          ? { kind: "idle" }
-          : current,
-      );
-    } catch {
-      setScreen({
-        kind: "blocked",
-        message:
-          "Sem conexão com o servidor. O registro de ponto está bloqueado até a internet voltar.",
-      });
+    },
+    [slug, storageKey, token],
+  );
+
+  // Apaga o token guardado (desta empresa e o global antigo) e volta
+  // para a ativação, para colar o token atual gerado no painel.
+  const changeToken = useCallback(() => {
+    stopCamera();
+    localStorage.removeItem(storageKey);
+    localStorage.removeItem(LEGACY_DEVICE_TOKEN_STORAGE_KEY);
+    setToken(null);
+    setData(null);
+    setTokenInput("");
+    setSearch("");
+    setPin("");
+    setCredentialCode("");
+    setNewPin("");
+    setConfirmPin("");
+    setPinStage("new");
+    setError("Cole o token atual do aparelho, gerado em RH → Ponto → Aparelhos.");
+    setScreen({ kind: "activation" });
+  }, [storageKey, stopCamera]);
+
+  const retryBootstrap = useCallback(async () => {
+    if (!token || retrying) return;
+    setRetrying(true);
+    try {
+      await loadBootstrap(token);
+    } finally {
+      setRetrying(false);
     }
-  }, []);
+  }, [token, retrying, loadBootstrap]);
 
   useEffect(() => {
     if (token) void loadBootstrap(token);
@@ -160,8 +240,18 @@ export default function TimeClockKiosk() {
   });
 
   const activate = async () => {
-    const value = tokenInput.trim();
-    if (!value) return;
+    if (activating) return;
+    const value = normalizeDeviceToken(tokenInput);
+    if (!value) {
+      const pastedLength = tokenInput.replace(/\s+/g, "").length;
+      setError(
+        pastedLength === 0
+          ? "Cole o token do aparelho para ativar o quiosque."
+          : `Token incompleto ou em formato inválido: ele começa com “zlm_ponto_”, tem ${DEVICE_TOKEN_LENGTH} caracteres e só usa letras minúsculas e números depois do prefixo (você colou ${pastedLength} caracteres). Copie o token inteiro do painel e cole de novo.`,
+      );
+      return;
+    }
+    setActivating(true);
     setError(null);
     setScreen({ kind: "loading" });
     try {
@@ -171,7 +261,16 @@ export default function TimeClockKiosk() {
         setScreen({ kind: "activation" });
         return;
       }
-      localStorage.setItem(TOKEN_STORAGE_KEY, value);
+      if (!kioskRouteMatchesCompany(slug, result.company)) {
+        setError(kioskErrorMessage({ ok: false, error: "company_mismatch" }));
+        setScreen({ kind: "activation" });
+        return;
+      }
+      localStorage.setItem(storageKey, value);
+      if (storageKey !== LEGACY_DEVICE_TOKEN_STORAGE_KEY) {
+        localStorage.removeItem(LEGACY_DEVICE_TOKEN_STORAGE_KEY);
+      }
+      setTokenInput("");
       setToken(value);
       setData(result);
       setServerOffsetMs(new Date(result.server_time).getTime() - Date.now());
@@ -179,6 +278,8 @@ export default function TimeClockKiosk() {
     } catch {
       setError("Sem conexão com o servidor. Verifique a internet e tente de novo.");
       setScreen({ kind: "activation" });
+    } finally {
+      setActivating(false);
     }
   };
 
@@ -235,8 +336,17 @@ export default function TimeClockKiosk() {
     try {
       const result = await kioskPunch(token, employee.id, enteredPin, selfieBase64);
       if (!result.ok) {
-        setError(kioskErrorMessage(result));
         setPin("");
+        if (isDeviceTokenError(result)) {
+          setError(null);
+          setScreen({
+            kind: "blocked",
+            canChangeToken: true,
+            message: `O ponto NÃO foi registrado. ${kioskErrorMessage(result)}`,
+          });
+          return;
+        }
+        setError(kioskErrorMessage(result));
         setScreen({ kind: "pin", employee });
         return;
       }
@@ -276,10 +386,20 @@ export default function TimeClockKiosk() {
     try {
       const result = await kioskSetPin(token, employee.id, credentialCode, newPin);
       if (!result.ok) {
-        setError(kioskErrorMessage(result));
         setNewPin("");
         setConfirmPin("");
         setPinStage("new");
+        if (isDeviceTokenError(result)) {
+          setCredentialCode("");
+          setError(null);
+          setScreen({
+            kind: "blocked",
+            canChangeToken: true,
+            message: `O PIN NÃO foi definido. ${kioskErrorMessage(result)}`,
+          });
+          return;
+        }
+        setError(kioskErrorMessage(result));
         return;
       }
       const definedPin = newPin;
@@ -375,11 +495,14 @@ export default function TimeClockKiosk() {
           </div>
         </header>
 
-        {error && screen.kind !== "pin" && screen.kind !== "setpin" && (
-          <div className="mt-4 rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm">
-            {error}
-          </div>
-        )}
+        {error &&
+          screen.kind !== "pin" &&
+          screen.kind !== "setpin" &&
+          screen.kind !== "activation" && (
+            <div className="mt-4 rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm">
+              {error}
+            </div>
+          )}
 
         <main className="flex flex-1 flex-col justify-center py-8">
           {screen.kind === "activation" && (
@@ -400,11 +523,30 @@ export default function TimeClockKiosk() {
                     onChange={(e) => setTokenInput(e.target.value)}
                     placeholder="zlm_ponto_..."
                     autoComplete="off"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    disabled={activating}
                   />
+                  <p className="text-xs text-muted-foreground">
+                    O token começa com “zlm_ponto_” e tem {DEVICE_TOKEN_LENGTH} caracteres.
+                    Cole ele inteiro, sem espaços.
+                  </p>
                 </div>
                 {error && <p className="text-sm text-destructive">{error}</p>}
-                <Button className="w-full" size="lg" onClick={() => void activate()}>
-                  Ativar quiosque
+                <Button
+                  className="w-full"
+                  size="lg"
+                  disabled={activating}
+                  onClick={() => void activate()}
+                >
+                  {activating ? (
+                    <>
+                      <Loader2 className="mr-2 h-5 w-5 animate-spin" /> Ativando…
+                    </>
+                  ) : (
+                    "Ativar quiosque"
+                  )}
                 </Button>
               </CardContent>
             </Card>
@@ -425,13 +567,26 @@ export default function TimeClockKiosk() {
                 </CardTitle>
                 <CardDescription>{screen.message}</CardDescription>
               </CardHeader>
-              <CardContent>
+              <CardContent className="space-y-2">
+                {screen.canChangeToken && (
+                  <Button className="w-full" size="lg" onClick={changeToken}>
+                    <KeyRound className="mr-2 h-5 w-5" /> Trocar token do aparelho
+                  </Button>
+                )}
                 <Button
                   className="w-full"
                   size="lg"
-                  onClick={() => token && void loadBootstrap(token)}
+                  variant={screen.canChangeToken ? "outline" : "default"}
+                  disabled={!token || retrying}
+                  onClick={() => void retryBootstrap()}
                 >
-                  Tentar de novo
+                  {retrying ? (
+                    <>
+                      <Loader2 className="mr-2 h-5 w-5 animate-spin" /> Tentando…
+                    </>
+                  ) : (
+                    "Tentar de novo"
+                  )}
                 </Button>
               </CardContent>
             </Card>

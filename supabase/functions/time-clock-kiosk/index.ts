@@ -34,6 +34,19 @@ const corsHeaders = {
 
 const MAX_SELFIE_BYTES = 2 * 1024 * 1024;
 
+// Mesmo formato/normalização do front (src/lib/timeClock.ts): token é
+// "zlm_ponto_" + 48 hex (58 caracteres). Colagem com maiúsculas,
+// espaços/quebras ou texto ao redor é normalizada antes do hash —
+// o hash guardado é sempre do token limpo, minúsculo.
+const DEVICE_TOKEN_PATTERN = /zlm_ponto_[0-9a-f]{48}/;
+
+function normalizeDeviceToken(input: unknown): string | null {
+  if (typeof input !== "string") return null;
+  const cleaned = input.toLowerCase().replace(/\s+/g, "");
+  const match = cleaned.match(DEVICE_TOKEN_PATTERN);
+  return match ? match[0] : null;
+}
+
 function json(body: Record<string, unknown>, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -71,7 +84,7 @@ Deno.serve(async (req) => {
       return json({ ok: false, error: "invalid_body" }, 400);
     }
     const action = String(body.action ?? "");
-    const deviceToken = String(body.device_token ?? "");
+    const deviceToken = normalizeDeviceToken(body.device_token);
     if (!deviceToken) return json({ ok: false, error: "invalid_device" }, 401);
 
     const tokenHash = await sha256Hex(deviceToken);
@@ -86,7 +99,7 @@ Deno.serve(async (req) => {
 
     const { data: company, error: companyError } = await supabase
       .from("companies")
-      .select("id, name, slug")
+      .select("id, name, slug, booking_subdomain")
       .eq("id", device.company_id)
       .single();
     if (companyError) throw companyError;
@@ -151,7 +164,15 @@ Deno.serve(async (req) => {
         ok: true,
         server_time: new Date().toISOString(),
         work_date: workDate,
-        company: { id: company.id, name: company.name, slug: company.slug },
+        // slug interno E booking_subdomain: a rota do quiosque pode
+        // usar qualquer um dos dois; o front confere o endereço
+        // aberto contra os dois para barrar token de outra empresa.
+        company: {
+          id: company.id,
+          name: company.name,
+          slug: company.slug,
+          booking_subdomain: company.booking_subdomain ?? null,
+        },
         device: { id: device.id, name: device.name },
         employees: list,
       });
