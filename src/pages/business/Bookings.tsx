@@ -818,7 +818,7 @@ export default function BusinessBookings() {
 
         {employee?.id && (
           <div className="w-full">
-            <EmployeeServicePointPicker companyId={company.id} employeeId={employee.id} canManageQueue={isCompanyOwner || hasPermission('bookings.manage_all')} />
+            <EmployeeServicePointPicker companyId={company.id} companySlug={company.slug} employeeId={employee.id} canManageQueue={isCompanyOwner || hasPermission('bookings.manage_all')} />
           </div>
         )}
 

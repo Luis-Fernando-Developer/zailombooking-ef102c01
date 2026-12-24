@@ -22,6 +22,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Armchair,
+  ExternalLink,
   Loader2,
   Megaphone,
   PauseCircle,
@@ -56,6 +57,7 @@ import {
 
 interface Props {
   companyId: string;
+  companySlug?: string;
   employeeId: string;
   // Dono/gestor: enxerga e chama a fila de todos os profissionais.
   // Sem isso a fila era só do logado e cliente de outro sumia.
@@ -70,7 +72,7 @@ interface QueueRow extends QueueBooking {
 
 const db = supabase as any;
 
-export function EmployeeServicePointPicker({ companyId, employeeId, canManageQueue = false }: Props) {
+export function EmployeeServicePointPicker({ companyId, companySlug, employeeId, canManageQueue = false }: Props) {
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
   const [clockState, setClockState] = useState<ClockState>("not_arrived");
@@ -495,6 +497,19 @@ export function EmployeeServicePointPicker({ companyId, employeeId, canManageQue
                 <p className="font-medium">
                   Fila de hoje ({queue.length} aguardando){canManageQueue ? " · todos os profissionais" : ""}
                 </p>
+                <div className="flex flex-wrap gap-2">
+                {companySlug && (
+                  <Button variant="outline" asChild>
+                    <a
+                      href={`/${companySlug}/admin/painel-chamadas`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <ExternalLink className="mr-2 h-4 w-4" />
+                      Abrir painel de chamadas
+                    </a>
+                  </Button>
+                )}
                 <Button
                   onClick={callNext}
                   disabled={!nextCallable || busy === "call-next"}
@@ -511,6 +526,7 @@ export function EmployeeServicePointPicker({ companyId, employeeId, canManageQue
                   )}
                   Chamar próximo
                 </Button>
+                </div>
               </div>
               {queue.length === 0 ? (
                 <p className="text-sm text-muted-foreground">

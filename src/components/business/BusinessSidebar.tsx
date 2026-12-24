@@ -62,6 +62,7 @@ type MenuItem = { title: string; url: string; icon: typeof LayoutDashboard; perm
 const menuItems: MenuItem[] = [
   { title: "Dashboard", url: "/admin/dashboard", icon: LayoutDashboard, permission: "dashboard.view" },
   { title: "Agendamentos", url: "/admin/agendamentos", icon: Calendar, permission: "bookings.view" },
+  { title: "Painel de chamadas", url: "/admin/painel-chamadas", icon: Megaphone, permission: "bookings.view" },
   { title: "Clientes", url: "/admin/clientes", icon: Users, permission: "clients.view" },
   { title: "Realocação", url: "/admin/realocacao", icon: ArrowRightLeft, permission: "reallocation.view" },
   { title: "Horários", url: "/admin/horarios", icon: Clock, permission: "schedules.view_establishment" },
