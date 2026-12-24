@@ -314,12 +314,16 @@ export function InstancesList({ companyId }: { companyId: string }) {
     applyConnectBody(r.body);
   };
 
-  const openQr = async (row: InstanceRow) => {
+  const openQr = (row: InstanceRow) => {
     const displayName = row.friendly_name ?? row.instance_name;
     setQrOpen({ id: row.id, name: displayName });
-    setQrData(null); setQrConnected(false);
+    setQrData(null); setQrConnected(false); setPairingPhone("");
     setConnectMethod("qr"); setPairingCode(null); setPairingError(null);
-    await fetchQr(row.id);
+    // NÃO chamar connect ao abrir (nem sem número): o código de pareamento só
+    // nasce se o número for no primeiro connect de um socket novo — igual ao
+    // Flow, que abre na escolha do método. Connect de QR ao abrir colocava a
+    // instância em modo QR e o connect com número depois voltava sem código
+    // ("WhatsApp não devolveu código"). O QR é gerado ao tocar em QR Code.
   };
 
   const requestPairingCode = async () => {
@@ -686,7 +690,7 @@ export function InstancesList({ companyId }: { companyId: string }) {
                   ) : (
                     <>
                       <p className="text-sm text-muted-foreground text-center">
-                        QR não disponível agora. Gere um novo ou conecte pelo número com código.
+                        Toque em Gerar QR Code para conectar pela câmera, ou use o número com código.
                       </p>
                       <Button variant="outline" onClick={() => qrOpen && fetchQr(qrOpen.id)} disabled={qrLoading}>
                         <RefreshCw className="h-4 w-4 mr-2" />Gerar QR Code

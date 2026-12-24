@@ -131,11 +131,15 @@ function extractPairing(body: any, requested: boolean): {
     body?.pairing_code ?? body?.pairingCode ??
     body?.qrcode?.pairing_code ?? body?.qrcode?.pairingCode ??
     body?.instance?.pairing_code ?? body?.instance?.pairingCode ??
-    body?.instance?.qrcode?.pairingCode ?? null;
+    body?.instance?.qrcode?.pairingCode ??
+    body?.data?.pairing_code ?? body?.data?.pairingCode ??
+    body?.data?.qrcode?.pairing_code ?? body?.data?.qrcode?.pairingCode ?? null;
   const rawError =
     body?.pairing_code_error ?? body?.pairingCodeError ??
     body?.qrcode?.pairing_code_error ?? body?.qrcode?.pairingCodeError ??
-    body?.instance?.pairing_code_error ?? body?.instance?.pairingCodeError ?? null;
+    body?.instance?.pairing_code_error ?? body?.instance?.pairingCodeError ??
+    body?.data?.pairing_code_error ?? body?.data?.pairingCodeError ??
+    body?.data?.qrcode?.pairing_code_error ?? body?.data?.qrcode?.pairingCodeError ?? null;
   const upstreamError: PairingCodeError | null =
     rawError && typeof rawError === "object" && typeof rawError.code === "string"
       ? { code: rawError.code, message: String(rawError.message ?? rawError.code) }
@@ -174,6 +178,8 @@ function extractQrImage(body: any): string | null {
     body?.qr_code, body?.qrCode, body?.base64,
     body?.qrcode?.qr_code, body?.qrcode?.qrCode, body?.qrcode?.base64,
     body?.instance?.base64, body?.instance?.qrcode?.base64,
+    body?.data?.qr_code, body?.data?.qrCode, body?.data?.base64,
+    body?.data?.qrcode?.qr_code, body?.data?.qrcode?.qrCode, body?.data?.qrcode?.base64,
   ];
   for (const c of candidates) {
     if (typeof c !== "string") continue;
@@ -714,11 +720,59 @@ serve(async (req) => {
       if (pairing.invalid) return json(PAIRING_NUMBER_ERROR, 400);
       const r = await loadInstance(body.instance_id);
       if ("error" in r) return r.error;
-      const res = await waFetch(r.apiKey, `/v1/instances/${r.inst.wa_instance_id}/connect`, {
+      const waId = encodeURIComponent(r.inst.wa_instance_id);
+      const connect = () => waFetch(r.apiKey, `/v1/instances/${waId}/connect`, {
         method: "POST",
         body: JSON.stringify(pairing.number ? { number: pairing.number } : {}),
       });
+      let res = await connect();
       if (!res.ok) return json({ error: "wa_service_error", provider_response: res.body }, res.status);
+
+      // Código de pareamento só nasce num socket novo, com o número já no
+      // primeiro connect (é assim que o Flow conecta: escolhe o método antes
+      // de qualquer connect, e na criação o número vai junto). Instância
+      // existente que já entrou em modo QR (connect sem número, ex.: abrir o
+      // modal) responde ao connect com número só com QR, sem pairing_code —
+      // foi o erro "WhatsApp não devolveu código" na instância espelhada do
+      // Flow, enquanto a instância nova do Flow conectou. Recuperação sem
+      // apagar a instância: confirmar que NÃO está conectada, reiniciar o
+      // socket e repetir o connect já com o número; se ainda não vier,
+      // logout (limpa a sessão morta) e connect com número de novo.
+      if (pairing.number && !extractPairing(res.body, true).pairing_code) {
+        const statusRes = await waFetch(r.apiKey, `/v1/instances/${waId}/refresh-status`, { method: "POST" });
+        const sb = statusRes.body as Record<string, any> | null;
+        const rawState = String(
+          sb?.instance?.state ?? sb?.instance?.connectionStatus ?? sb?.instance?.status ??
+          sb?.state ?? sb?.connectionStatus ?? sb?.status ?? "",
+        ).trim().toLowerCase();
+        const online = ["open", "connected", "online", "authenticated", "ready"].includes(rawState);
+        if (online) {
+          return json({
+            error: "instance_already_connected",
+            message: "Esta conexão já está conectada ao WhatsApp. Desconecte antes de gerar um novo código.",
+          }, 409);
+        }
+        // Só mexe no socket com o estado confirmado como não-conectado;
+        // falha ao consultar o estado não vira restart/logout às cegas.
+        if (statusRes.ok && rawState) {
+          for (const step of ["restart", "logout"] as const) {
+            const stepRes = await waFetch(r.apiKey, `/v1/instances/${waId}/${step}`, { method: "POST" });
+            console.warn(`[get-qrcode] pairing sem código; ${step} -> ${stepRes.status}`);
+            if (!stepRes.ok && stepRes.status !== 404) continue;
+            await new Promise((resolve) => setTimeout(resolve, 1200));
+            const retry = await connect();
+            if (retry.ok) {
+              res = retry;
+              if (extractPairing(res.body, true).pairing_code) break;
+            } else {
+              console.warn(`[get-qrcode] connect após ${step} -> ${retry.status}`);
+            }
+          }
+        } else {
+          console.warn(`[get-qrcode] pairing sem código e estado não confirmado (${statusRes.status}/${rawState || "vazio"}); sem restart`);
+        }
+      }
+
       const pairingResult = extractPairing(res.body, Boolean(pairing.number));
       const qrImage = extractQrImage(res.body);
       return json({
