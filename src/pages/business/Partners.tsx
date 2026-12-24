@@ -57,6 +57,9 @@ const friendlyError = (e: any, fallback: string) => {
   if (/permission denied for (table|function|sequence|schema)/i.test(msg)) {
     return "O banco de dados não liberou o acesso à área de sócios (privilégio ausente no servidor). Não é a sua permissão: avise o suporte para reaplicar a atualização de sócios.";
   }
+  if (/zailom pay recipient link is server-managed/i.test(msg)) {
+    return "O vínculo do sócio com a carteira é feito pelo sistema, não neste formulário. Recarregue a página e tente salvar de novo; se persistir, avise o suporte para reaplicar a atualização 2331.";
+  }
   if (/row-level security/i.test(msg)) {
     return "Você não tem permissão para mexer nos sócios desta empresa (finance.manage).";
   }
