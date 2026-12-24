@@ -18,7 +18,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
-import { Armchair, Loader2, Megaphone, MonitorOff } from "lucide-react";
+import { Armchair, Loader2, Megaphone, MonitorOff, Volume2, VolumeX } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
 import {
   callDisplayLabel,
@@ -44,6 +44,42 @@ export default function CallPanel({ companyId: companyIdProp }: Props) {
   const [now, setNow] = useState(() => new Date());
   const [flash, setFlash] = useState(false);
   const lastCallId = useRef<string | null>(null);
+  const [soundOn, setSoundOn] = useState(
+    () => localStorage.getItem("call-panel-sound") === "on",
+  );
+  const soundRef = useRef(soundOn);
+  soundRef.current = soundOn;
+  const audioRef = useRef<AudioContext | null>(null);
+
+  // Apito + voz: navegador só libera som após toque na tela,
+  // por isso o botão "Ativar som" na TV.
+  const announce = useCallback((call: CallQueueCall) => {
+    if (!soundRef.current) return;
+    try {
+      audioRef.current ??= new AudioContext();
+      const ctx = audioRef.current;
+      void ctx.resume();
+      [0, 0.35].forEach((delay) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.frequency.value = 880;
+        gain.gain.setValueAtTime(0.25, ctx.currentTime + delay);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + delay + 0.3);
+        osc.connect(gain).connect(ctx.destination);
+        osc.start(ctx.currentTime + delay);
+        osc.stop(ctx.currentTime + delay + 0.32);
+      });
+    } catch { /* sem áudio: a tela continua chamando */ }
+    try {
+      const code = call.attendance_code?.trim();
+      const spoken = code ? `Senha ${code.split("").join(" ")}` : call.client_name ?? "";
+      const parts = [spoken, code && call.client_name ? call.client_name : "",
+        call.service_point_name ? `dirija-se a ${call.service_point_name}` : ""].filter(Boolean);
+      const utter = new SpeechSynthesisUtterance(parts.join(". "));
+      utter.lang = "pt-BR"; utter.rate = 0.95;
+      setTimeout(() => { speechSynthesis.cancel(); speechSynthesis.speak(utter); }, 800);
+    } catch { /* voz indisponível neste aparelho */ }
+  }, []);
 
   const loadCompany = useCallback(async () => {
     const query = db.from("companies").select("id,name,slug");
@@ -106,9 +142,10 @@ export default function CallPanel({ companyId: companyIdProp }: Props) {
     if (currentId && lastCallId.current && currentId !== lastCallId.current) {
       setFlash(true);
       setTimeout(() => setFlash(false), 4000);
+      if (rows[0]) announce(rows[0]);
     }
     lastCallId.current = currentId;
-  }, []);
+  }, [announce]);
 
   useEffect(() => {
     let cancelled = false;
@@ -131,12 +168,20 @@ export default function CallPanel({ companyId: companyIdProp }: Props) {
   const history = calls.slice(1, 7);
 
   return (
-    <main className="flex min-h-screen flex-col bg-zinc-950 text-zinc-50">
-      <header className="flex items-center justify-between gap-4 px-8 py-5">
-        <p className="text-2xl font-semibold tracking-tight">
+    <main className="flex min-h-[100dvh] flex-col overflow-hidden bg-zinc-950 text-zinc-50">
+      <header className="flex items-center justify-between gap-[2vw] px-[4vw] py-[2vh]">
+        <p className="min-w-0 truncate text-[clamp(1rem,3.2vw,2.5rem)] font-semibold tracking-tight">
           {company?.name ?? "Painel de chamadas"}
         </p>
-        <p className="text-2xl tabular-nums text-zinc-400">
+        <button type="button" onClick={() => {
+            const next = !soundOn; setSoundOn(next);
+            localStorage.setItem("call-panel-sound", next ? "on" : "off");
+            if (next && current) { soundRef.current = true; announce(current); }
+          }} className="flex shrink-0 items-center gap-2 rounded-full bg-zinc-800 px-[2vw] py-[1vh] text-[clamp(0.8rem,2vw,1.5rem)] font-semibold">
+            {soundOn ? <Volume2 className="h-[1.2em] w-[1.2em]" /> : <VolumeX className="h-[1.2em] w-[1.2em]" />}
+            {soundOn ? "Som ligado" : "Ativar som"}
+          </button>
+        <p className="shrink-0 text-[clamp(1rem,3.2vw,2.5rem)] tabular-nums text-zinc-400">
           {now.toLocaleTimeString("pt-BR", {
             hour: "2-digit",
             minute: "2-digit",
@@ -146,17 +191,17 @@ export default function CallPanel({ companyId: companyIdProp }: Props) {
 
       {error ? (
         <section className="flex flex-1 items-center justify-center px-8">
-          <p className="max-w-2xl text-center text-3xl text-zinc-300">
+          <p className="max-w-[90vw] text-center text-[clamp(1.1rem,4vw,3rem)] text-zinc-300">
             {error}
           </p>
         </section>
       ) : panelEnabled === false ? (
         <section className="flex flex-1 flex-col items-center justify-center gap-4 px-8 text-center">
           <MonitorOff className="h-16 w-16 text-zinc-500" />
-          <p className="max-w-3xl text-4xl font-semibold">
+          <p className="max-w-[90vw] text-[clamp(1.4rem,5vw,4rem)] font-semibold">
             Painel de chamadas desligado
           </p>
-          <p className="max-w-2xl text-2xl text-zinc-400">
+          <p className="max-w-[90vw] text-[clamp(1rem,3.2vw,2.5rem)] text-zinc-400">
             Ligue o painel nas configurações de pontos de atendimento para as
             chamadas aparecerem nesta tela.
           </p>
@@ -168,56 +213,56 @@ export default function CallPanel({ companyId: companyIdProp }: Props) {
       ) : (
         <>
           <section
-            className={`flex flex-1 flex-col items-center justify-center gap-6 px-8 text-center transition-colors duration-500 ${
+            className={`flex flex-1 flex-col items-center justify-center gap-[2.5vh] px-[4vw] text-center transition-colors duration-500 ${
               flash ? "bg-emerald-950" : ""
             }`}
           >
             {current ? (
               <>
-                <p className="flex items-center gap-3 text-3xl font-medium uppercase tracking-widest text-emerald-400">
-                  <Megaphone className="h-9 w-9" />
+                <p className="flex items-center gap-[1vw] text-[clamp(1rem,4.5vw,3.5rem)] font-medium uppercase tracking-widest text-emerald-400">
+                  <Megaphone className="h-[1.1em] w-[1.1em]" />
                   Chamando agora
                 </p>
-                <p className="text-[11rem] font-black leading-none tracking-tight">
+                <p className="max-w-full break-all text-[clamp(3.5rem,19vw,22rem)] font-black leading-none tracking-tight">
                   {callDisplayLabel(current)}
                 </p>
                 {current.attendance_code && current.client_name && (
-                  <p className="text-6xl font-semibold">{current.client_name}</p>
+                  <p className="max-w-full break-words text-[clamp(1.6rem,7.5vw,7rem)] font-semibold leading-tight">{current.client_name}</p>
                 )}
-                <p className="flex items-center gap-3 rounded-full bg-zinc-800 px-8 py-3 text-5xl font-bold">
-                  <Armchair className="h-11 w-11" />
+                <p className="flex items-center max-w-full gap-[1vw] rounded-full bg-zinc-800 px-[4vw] py-[1.5vh] text-[clamp(1.3rem,6vw,5.5rem)] font-bold">
+                  <Armchair className="h-[1em] w-[1em] shrink-0" />
                   {current.service_point_name}
                 </p>
               </>
             ) : (
-              <p className="max-w-3xl text-5xl font-semibold text-zinc-400">
+              <p className="max-w-[90vw] text-[clamp(1.6rem,6vw,5rem)] font-semibold text-zinc-400">
                 Aguardando a próxima chamada
               </p>
             )}
           </section>
 
           {history.length > 0 && (
-            <section className="border-t border-zinc-800 px-8 py-6">
-              <p className="mb-4 text-xl font-medium uppercase tracking-widest text-zinc-500">
+            <section className="border-t border-zinc-800 px-[4vw] py-[2.5vh]">
+              <p className="mb-[1.5vh] text-[clamp(0.8rem,2vw,1.6rem)] font-medium uppercase tracking-widest text-zinc-500">
                 Últimas chamadas
               </p>
               <ul className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                 {history.map((call) => (
                   <li
                     key={call.id}
-                    className="flex items-center justify-between gap-4 rounded-2xl bg-zinc-900 px-6 py-4"
+                    className="flex items-center justify-between gap-4 min-w-0 rounded-2xl bg-zinc-900 px-[2vw] py-[1.5vh]"
                   >
                     <div>
-                      <p className="text-4xl font-extrabold">
+                      <p className="break-all text-[clamp(1.2rem,3.6vw,3.5rem)] font-extrabold">
                         {callDisplayLabel(call)}
                       </p>
                       {call.attendance_code && call.client_name && (
-                        <p className="text-xl text-zinc-400">
+                        <p className="break-words text-[clamp(0.85rem,2vw,1.6rem)] text-zinc-400">
                           {call.client_name}
                         </p>
                       )}
                     </div>
-                    <p className="text-right text-2xl font-semibold text-zinc-300">
+                    <p className="shrink-0 text-right text-[clamp(0.95rem,2.6vw,2.4rem)] font-semibold text-zinc-300">
                       {call.service_point_name}
                     </p>
                   </li>

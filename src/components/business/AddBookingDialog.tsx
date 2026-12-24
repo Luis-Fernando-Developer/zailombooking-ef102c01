@@ -9,6 +9,7 @@ import { Calendar } from "@/components/ui/calendar";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Loader2, Plus, ArrowLeft, CalendarIcon, Clock, User, Check } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
+import { printAttendanceTicket } from "@/lib/attendanceTicket";
 import { comboDurationMinutes } from "@/lib/comboDuration";
 import { useToast } from "@/hooks/use-toast";
 import { getAvailability, filterBookableProfessionals } from "@/lib/api/availability";
@@ -48,14 +49,16 @@ interface TimeSlot {
 interface AddBookingDialogProps {
   companyId: string;
   companySlug: string;
+  companyName?: string;
   onBookingAdded: () => void;
 }
 
 type Step = 'service' | 'employee' | 'date' | 'time' | 'client';
 
-export function AddBookingDialog({ companyId, companySlug, onBookingAdded }: AddBookingDialogProps) {
+export function AddBookingDialog({ companyId, companySlug, companyName, onBookingAdded }: AddBookingDialogProps) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [printTicket, setPrintTicket] = useState(true);
   const [step, setStep] = useState<Step>('service');
   const { toast } = useToast();
 
@@ -444,6 +447,33 @@ export function AddBookingDialog({ companyId, companySlug, onBookingAdded }: Add
           : "O agendamento foi criado e o cliente receberá um email com os dados de acesso.",
       });
 
+      // Walk-in na recepção: senha no papel pra acompanhar o painel.
+      if (printTicket) {
+        try {
+          let bookingId = result?.booking_id ?? result?.booking?.id ?? result?.id ?? null;
+          if (!bookingId) {
+            const { data: found } = await supabase.from('bookings').select('id')
+              .eq('company_id', companyId).eq('employee_id', selectedEmployeeId)
+              .eq('booking_date', format(selectedDate!, 'yyyy-MM-dd'))
+              .eq('booking_time', selectedTime)
+              .order('created_at', { ascending: false }).limit(1);
+            bookingId = found?.[0]?.id ?? null;
+          }
+          if (bookingId) {
+            const { data: issued } = await supabase.rpc('booking_attendance_code_issue', {
+              p_booking_id: bookingId, p_regenerate: true,
+            });
+            const code = issued?.[0]?.code;
+            if (code) printAttendanceTicket({
+              companyName: companyName ?? companySlug, clientName: clientForm.name, code,
+              serviceName: serviceDetails.name,
+              employeeName: employees.find(e => e.id === selectedEmployeeId)?.name,
+              dateLabel: format(selectedDate!, 'dd/MM/yyyy'), timeLabel: selectedTime,
+            });
+          }
+        } catch { /* agendamento criado; imprimir depois em Agendamentos */ }
+      }
+
       setOpen(false);
       onBookingAdded();
     } catch (error: any) {
@@ -812,6 +842,12 @@ export function AddBookingDialog({ companyId, companySlug, onBookingAdded }: Add
                     </p>
                   </div>
                 )}
+
+                <label className="flex min-h-[44px] items-center gap-2 text-sm">
+                  <input type="checkbox" className="h-5 w-5" checked={printTicket}
+                    onChange={(e) => setPrintTicket(e.target.checked)} />
+                  Imprimir senha de atendimento ao concluir (papel da recepção)
+                </label>
 
                 <Button 
                   className="w-full mt-4" 

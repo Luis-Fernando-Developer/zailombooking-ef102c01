@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { BusinessLayout } from "@/components/business/BusinessLayout";
 import { AddBookingDialog } from "@/components/business/AddBookingDialog";
+import { printAttendanceTicket } from "@/lib/attendanceTicket";
 import { 
   Calendar, 
   Clock, 
@@ -20,7 +21,8 @@ import {
   AlertCircle,
   MoreVertical,
   CalendarClock,
-  UserCog
+  UserCog,
+  Printer
 } from "lucide-react";
 import {
   DropdownMenu,
@@ -452,6 +454,37 @@ export default function BusinessBookings() {
     await refreshAfterAttendance();
   };
 
+
+  // Senha no papel (térmica): cliente sem internet / walk-in.
+  // Se a senha atual não está nesta tela, imprimir gera uma nova
+  // (a anterior para de valer) — avisado antes, nunca surpresa.
+  const printAttendance = async (
+    bookingId: string,
+    meta: { clientName: string; serviceName?: string | null; employeeName?: string | null; dateLabel?: string | null; timeLabel?: string | null },
+    hasCode: boolean,
+  ) => {
+    if (confirmationBusy) return;
+    let code = issuedCodes[bookingId];
+    if (!code) {
+      if (hasCode && !window.confirm(
+        "Este agendamento já tem uma senha enviada ao cliente, mas ela não aparece nesta tela. Imprimir gera uma NOVA senha e a anterior para de valer. Continuar?",
+      )) return;
+      setConfirmationBusy(bookingId);
+      const { data, error } = await supabase.rpc('booking_attendance_code_issue', {
+        p_booking_id: bookingId, p_regenerate: hasCode,
+      });
+      setConfirmationBusy(null);
+      if (error || !data?.[0]?.code) {
+        toast({ title: "Não foi possível gerar a senha para imprimir", description: error?.message, variant: "destructive" });
+        return;
+      }
+      code = data[0].code;
+      setIssuedCodes(prev => ({ ...prev, [bookingId]: code }));
+    }
+    printAttendanceTicket({ companyName: company?.name ?? "Atendimento", code, ...meta });
+    await refreshAfterAttendance();
+  };
+
   // Retornos de senha das RPCs (wrong_code etc.) não são erro de
   // transporte: mostram a orientação e mantêm a tela como está.
   const codeResultFailed = (result: unknown): boolean => {
@@ -734,6 +767,7 @@ export default function BusinessBookings() {
             <AddBookingDialog
               companyId={company.id}
               companySlug={company.slug}
+              companyName={company.name}
               onBookingAdded={() => fetchBookings(company.id)}
             />
           )}
@@ -932,6 +966,17 @@ export default function BusinessBookings() {
                         <Button size="sm" variant="outline" className="min-h-[44px]" disabled={busy}
                           onClick={() => issueAttendanceCode(row.booking_id)}>
                           Gerar senha para o cliente
+                        </Button>
+                      )}
+                      {open && !row.checked_out_at && (
+                        <Button size="sm" variant="outline" className="min-h-[44px]" disabled={busy}
+                          onClick={() => printAttendance(row.booking_id, {
+                            clientName: row.client_name || 'Cliente', serviceName: row.service_name,
+                            employeeName: row.employee_name,
+                            dateLabel: row.booking_date ? formatDate(row.booking_date) : null,
+                            timeLabel: row.booking_time ? formatTime(row.booking_time) : null,
+                          }, !!row.has_attendance_code)}>
+                          <Printer className="mr-1 h-4 w-4" /> Imprimir senha
                         </Button>
                       )}
                     </div>
@@ -1255,6 +1300,17 @@ export default function BusinessBookings() {
                                 disabled={confirmationBusy === booking.id}
                                 onClick={() => issueAttendanceCode(booking.id)}>
                                 Gerar senha para o cliente
+                              </Button>
+                            )}
+                            {!booking.checked_out_at && (
+                              <Button size="sm" variant="outline" className="min-h-[44px]"
+                                disabled={confirmationBusy === booking.id}
+                                onClick={() => printAttendance(booking.id, {
+                                  clientName: booking.client?.name || 'Cliente',
+                                  serviceName: booking.service?.name, employeeName: booking.employee?.name,
+                                  dateLabel: formatDate(booking.booking_date), timeLabel: formatTime(booking.booking_time),
+                                }, !!attendanceCodes[booking.id])}>
+                                <Printer className="mr-1 h-4 w-4" /> Imprimir senha
                               </Button>
                             )}
                           </div>
