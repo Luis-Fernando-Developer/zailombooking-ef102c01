@@ -103,6 +103,88 @@ async function waFetch(apiKey: string, path: string, init: RequestInit = {}): Pr
 
 function prefixOf(k: string) { return k ? k.substring(0, 12) : null; }
 
+// ─── Pareamento por número (código de 8 caracteres) ────────────────────────
+// O Hub (wa-service) aceita `number` no create/connect e devolve
+// `pairing_code` validado + `pairing_code_error` específico. Aqui só
+// repassamos o número (só dígitos, com DDI) e revalidamos o código: o campo
+// `code` cru é o payload do QR ("2@..."), nunca código de pareamento nem
+// imagem, e nunca é repassado como um dos dois.
+function normalizePairingNumber(raw: unknown): { number: string | null; invalid: boolean } {
+  if (raw === undefined || raw === null || raw === "") return { number: null, invalid: false };
+  const digits = String(raw).replace(/\D/g, "");
+  if (digits.length < 10 || digits.length > 15) return { number: null, invalid: true };
+  return { number: digits, invalid: false };
+}
+
+const PAIRING_NUMBER_ERROR = {
+  error: "invalid_pairing_number",
+  message: "Informe o número do WhatsApp com DDI e DDD (ex.: 5511999999999) para gerar o código de conexão.",
+};
+
+type PairingCodeError = { code: string; message: string };
+
+function extractPairing(body: any, requested: boolean): {
+  pairing_code: string | null;
+  pairing_code_error: PairingCodeError | null;
+} {
+  const candidate =
+    body?.pairing_code ?? body?.pairingCode ??
+    body?.qrcode?.pairing_code ?? body?.qrcode?.pairingCode ??
+    body?.instance?.pairing_code ?? body?.instance?.pairingCode ??
+    body?.instance?.qrcode?.pairingCode ?? null;
+  const rawError =
+    body?.pairing_code_error ?? body?.pairingCodeError ??
+    body?.qrcode?.pairing_code_error ?? body?.qrcode?.pairingCodeError ??
+    body?.instance?.pairing_code_error ?? body?.instance?.pairingCodeError ?? null;
+  const upstreamError: PairingCodeError | null =
+    rawError && typeof rawError === "object" && typeof rawError.code === "string"
+      ? { code: rawError.code, message: String(rawError.message ?? rawError.code) }
+      : null;
+
+  if (typeof candidate === "string" && candidate.trim() !== "") {
+    const normalized = candidate.replace(/[\s-]/g, "").toUpperCase();
+    if (/^[A-Z0-9]{8}$/.test(normalized)) {
+      return { pairing_code: normalized, pairing_code_error: null };
+    }
+    return {
+      pairing_code: null,
+      pairing_code_error: upstreamError ?? {
+        code: "pairing_code_invalid_format",
+        message: "O código de conexão retornado veio em formato inválido. Tente gerar de novo ou conecte pelo QR Code.",
+      },
+    };
+  }
+  if (upstreamError) return { pairing_code: null, pairing_code_error: upstreamError };
+  if (requested) {
+    return {
+      pairing_code: null,
+      pairing_code_error: {
+        code: "pairing_code_not_returned",
+        message: "Não foi possível gerar o código para esse número. Confira o número (com DDI e DDD), tente de novo ou conecte pelo QR Code.",
+      },
+    };
+  }
+  return { pairing_code: null, pairing_code_error: null };
+}
+
+// Só imagem de QR de verdade (data URI ou base64 longo). Payload cru do QR
+// (campo `code`, "2@...") não é imagem e nunca sai daqui como qrcode.
+function extractQrImage(body: any): string | null {
+  const candidates = [
+    body?.qr_code, body?.qrCode, body?.base64,
+    body?.qrcode?.qr_code, body?.qrcode?.qrCode, body?.qrcode?.base64,
+    body?.instance?.base64, body?.instance?.qrcode?.base64,
+  ];
+  for (const c of candidates) {
+    if (typeof c !== "string") continue;
+    const v = c.trim();
+    if (v.startsWith("data:image/")) return v;
+    if (v.length >= 100 && /^[A-Za-z0-9+/=\s]+$/.test(v)) return v;
+  }
+  return null;
+}
+
+
 // __PURE_MIRROR_START__
 // Espelho Booking <-> Flow (funções puras, testadas em scripts/test-whatsapp-mirror.mjs).
 // Duas fontes, só com o Flow provisionado:
@@ -497,6 +579,9 @@ serve(async (req) => {
       const friendlyName = String(body.friendly_name ?? "").trim();
       if (!friendlyName) return json({ error: "Missing friendly_name" }, 400);
 
+      const pairing = normalizePairingNumber(body.number);
+      if (pairing.invalid) return json(PAIRING_NUMBER_ERROR, 400);
+
       const guard = await guardConnectionLimit();
       if (guard.blocked) return json(guard.payload, 402);
 
@@ -527,6 +612,7 @@ serve(async (req) => {
         body: JSON.stringify({
           name: `booking-${company_id.slice(0, 8)}-${reserved.display_index}-${friendlyName.slice(0, 20)}`
             .toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/-+/g, "-").slice(0, 60),
+          ...(pairing.number ? { number: pairing.number } : {}),
           webhook_url: WA_WEBHOOK_URL,
           webhook_events: ["MESSAGES_UPSERT", "CONNECTION_UPDATE", "QRCODE_UPDATED"],
         }),
@@ -548,11 +634,14 @@ serve(async (req) => {
         .single();
       if (updErr) throw updErr;
 
+      const pairingResult = extractPairing(waRes.body, Boolean(pairing.number));
       return json({
         success: true,
         instance: updated,
         instance_id: updated.id,
-        qrcode: rb?.qr_code ?? null,
+        qrcode: extractQrImage(waRes.body),
+        pairing_code: pairingResult.pairing_code,
+        pairing_code_error: pairingResult.pairing_code_error,
       });
     }
 
@@ -619,13 +708,26 @@ serve(async (req) => {
       return json({ success: true, remote });
     }
 
-    // ---------- GET QRCODE (aka connect) ---------------------------------
-    if (action === "get-qrcode") {
+    // ---------- GET QRCODE / CONNECT (QR ou código por número) ------------
+    if (action === "get-qrcode" || action === "connect") {
+      const pairing = normalizePairingNumber(body.number);
+      if (pairing.invalid) return json(PAIRING_NUMBER_ERROR, 400);
       const r = await loadInstance(body.instance_id);
       if ("error" in r) return r.error;
-      const res = await waFetch(r.apiKey, `/v1/instances/${r.inst.wa_instance_id}/connect`, { method: "POST" });
+      const res = await waFetch(r.apiKey, `/v1/instances/${r.inst.wa_instance_id}/connect`, {
+        method: "POST",
+        body: JSON.stringify(pairing.number ? { number: pairing.number } : {}),
+      });
       if (!res.ok) return json({ error: "wa_service_error", provider_response: res.body }, res.status);
-      return json({ success: true, qrcode: res.body });
+      const pairingResult = extractPairing(res.body, Boolean(pairing.number));
+      const qrImage = extractQrImage(res.body);
+      return json({
+        success: true,
+        qrcode: qrImage ? { qr_code: qrImage } : null,
+        qr_code: qrImage,
+        pairing_code: pairingResult.pairing_code,
+        pairing_code_error: pairingResult.pairing_code_error,
+      });
     }
 
     // ---------- REFRESH STATUS -------------------------------------------

@@ -31,11 +31,19 @@ interface CompanyChannelRow {
 interface QrPayload {
   qr_code?: string;
   base64?: string;
-  qrcode?: QrPayload;
-  code?: string;
+  qrcode?: QrPayload | string | null;
   data?: QrPayload;
   image?: string;
+  pairing_code?: string | null;
+  pairing_code_error?: PairingCodeError | null;
 }
+
+interface PairingCodeError {
+  code?: string;
+  message?: string;
+}
+
+type ConnectMethod = "qr" | "code";
 
 interface ActionResult {
   ok: boolean;
@@ -100,24 +108,63 @@ const statusBadge = (s: string) => {
 const fmtLimit = (max: number | null, current: number) =>
   max === null ? `${current} / ilimitado` : `${current} / ${max}`;
 
+// Só imagem de QR de verdade. O campo `code` cru é o payload do QR
+// ("2@..."): nunca é imagem nem código de pareamento, então nem é lido aqui.
 function toQrImageSrc(value: unknown): string | null {
   if (typeof value === "string") {
     const trimmed = value.trim();
     if (!trimmed) return null;
-    return trimmed.startsWith("data:image/") ? trimmed : `data:image/png;base64,${trimmed}`;
+    if (trimmed.startsWith("data:image/")) return trimmed;
+    if (trimmed.length >= 100 && /^[A-Za-z0-9+/=\s]+$/.test(trimmed)) {
+      return `data:image/png;base64,${trimmed}`;
+    }
+    return null;
   }
 
   if (!value || typeof value !== "object") return null;
 
   const payload = value as QrPayload;
   return (
-    toQrImageSrc(payload.code) ??
     toQrImageSrc(payload.qr_code) ??
     toQrImageSrc(payload.base64) ??
     toQrImageSrc(payload.image) ??
     toQrImageSrc(payload.qrcode) ??
     toQrImageSrc(payload.data)
   );
+}
+
+// Código de pareamento do WhatsApp: exatamente 8 caracteres alfanuméricos,
+// exibido como XXXX-XXXX. Qualquer outra coisa é descartada.
+function formatPairingCode(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const normalized = value.replace(/[\s-]/g, "").toUpperCase();
+  if (!/^[A-Z0-9]{8}$/.test(normalized)) return null;
+  return `${normalized.slice(0, 4)}-${normalized.slice(4)}`;
+}
+
+function pairingErrorMessage(error: PairingCodeError | null | undefined): string | null {
+  if (!error) return null;
+  switch (error.code) {
+    case "pairing_code_not_returned":
+      return "O WhatsApp não devolveu um código para esse número. Confira o número (com DDI e DDD) e tente gerar de novo, ou conecte pelo QR Code.";
+    case "pairing_code_invalid_format":
+      return "O código retornado veio em formato inválido e foi descartado. Tente gerar de novo ou conecte pelo QR Code.";
+    case "pairing_code_upstream_error":
+      return "Não foi possível gerar o código para esse número agora. Confira se o número tem WhatsApp, tente de novo ou conecte pelo QR Code.";
+    case "invalid_pairing_number":
+      return "Informe o número do WhatsApp com DDI e DDD (ex.: 5511999999999).";
+    default:
+      return error.message ?? "Não foi possível gerar o código de conexão. Tente de novo ou conecte pelo QR Code.";
+  }
+}
+
+function pairingDigits(value: string): string {
+  return value.replace(/\D/g, "");
+}
+
+function isValidPairingNumber(value: string): boolean {
+  const digits = pairingDigits(value);
+  return digits.length >= 10 && digits.length <= 15;
 }
 
 export function InstancesList({ companyId }: { companyId: string }) {
@@ -132,6 +179,11 @@ export function InstancesList({ companyId }: { companyId: string }) {
   const [qrData, setQrData] = useState<QrPayload | null>(null);
   const [qrLoading, setQrLoading] = useState(false);
   const [qrConnected, setQrConnected] = useState(false);
+  const [connectMethod, setConnectMethod] = useState<ConnectMethod>("qr");
+  const [pairingPhone, setPairingPhone] = useState("");
+  const [pairingCode, setPairingCode] = useState<string | null>(null);
+  const [pairingError, setPairingError] = useState<string | null>(null);
+  const [pairingLoading, setPairingLoading] = useState(false);
   const [testOpen, setTestOpen] = useState<InstanceRow | null>(null);
   const [testTo, setTestTo] = useState("");
   const [configOpen, setConfigOpen] = useState<InstanceRow | null>(null);
@@ -141,6 +193,8 @@ export function InstancesList({ companyId }: { companyId: string }) {
   const [newProvider, setNewProvider] = useState<WhatsappProviderId>("evolution");
   const [newFriendly, setNewFriendly] = useState("");
   const [newPref, setNewPref] = useState<Pref>("auto");
+  const [newMethod, setNewMethod] = useState<ConnectMethod>("qr");
+  const [newPhone, setNewPhone] = useState("");
 
 
   const call = async (body: Record<string, unknown>): Promise<ActionResult> => {
@@ -246,14 +300,52 @@ export function InstancesList({ companyId }: { companyId: string }) {
     load();
   };
 
+  const applyConnectBody = (body: Record<string, unknown>) => {
+    setQrData((body.qrcode as QrPayload | undefined) ?? (body as QrPayload));
+    setPairingCode(formatPairingCode(body.pairing_code));
+    setPairingError(pairingErrorMessage(body.pairing_code_error as PairingCodeError | null | undefined));
+  };
+
+  const fetchQr = async (id: string) => {
+    setQrLoading(true);
+    const r = await call({ action: "get-qrcode", instance_id: id });
+    setQrLoading(false);
+    if (!r.ok) return toast.error(String(r.body.message ?? r.body.error ?? "Falha ao obter QR"));
+    applyConnectBody(r.body);
+  };
+
   const openQr = async (row: InstanceRow) => {
     const displayName = row.friendly_name ?? row.instance_name;
     setQrOpen({ id: row.id, name: displayName });
-    setQrData(null); setQrLoading(true); setQrConnected(false);
-    const r = await call({ action: "get-qrcode", instance_id: row.id });
-    setQrLoading(false);
-    if (!r.ok) return toast.error(String(r.body.error ?? "Falha ao obter QR"));
-    setQrData((r.body.qrcode as QrPayload | undefined) ?? (r.body as QrPayload));
+    setQrData(null); setQrConnected(false);
+    setConnectMethod("qr"); setPairingCode(null); setPairingError(null);
+    await fetchQr(row.id);
+  };
+
+  const requestPairingCode = async () => {
+    if (!qrOpen || pairingLoading) return;
+    if (!isValidPairingNumber(pairingPhone)) {
+      setPairingError("Informe o número do WhatsApp com DDI e DDD (ex.: 5511999999999).");
+      return;
+    }
+    setPairingLoading(true); setPairingError(null); setPairingCode(null);
+    const r = await call({
+      action: "get-qrcode",
+      instance_id: qrOpen.id,
+      number: pairingDigits(pairingPhone),
+    });
+    setPairingLoading(false);
+    if (!r.ok) {
+      setPairingError(pairingErrorMessage({
+        code: typeof r.body.error === "string" ? r.body.error : undefined,
+        message: typeof r.body.message === "string" ? r.body.message : undefined,
+      }) ?? "Falha ao gerar o código de conexão.");
+      return;
+    }
+    applyConnectBody(r.body);
+    if (!formatPairingCode(r.body.pairing_code) && !r.body.pairing_code_error) {
+      setPairingError(pairingErrorMessage({ code: "pairing_code_not_returned" }));
+    }
   };
 
   // Poll status while QR modal is open — detects connection and auto-closes.
@@ -280,12 +372,16 @@ export function InstancesList({ companyId }: { companyId: string }) {
 
   const submitCreate = async () => {
     if (!newFriendly.trim()) return toast.error("Informe o nome desta conexão");
+    if (newMethod === "code" && !isValidPairingNumber(newPhone)) {
+      return toast.error("Informe o número do WhatsApp com DDI e DDD (ex.: 5511999999999) para conectar com código.");
+    }
     setBusy(true);
     const r = await call({
       action: "create-instance",
       provider: newProvider,
       friendly_name: newFriendly.trim(),
       channel_preference: newPref,
+      ...(newMethod === "code" ? { number: pairingDigits(newPhone) } : {}),
     });
     setBusy(false);
     if (!r.ok) return toast.error(String(r.body.message ?? r.body.error ?? "Falha"));
@@ -294,8 +390,26 @@ export function InstancesList({ companyId }: { companyId: string }) {
       await call({ action: "set-instance-channel-preference", instance_id: createdId, preference: newPref });
     }
     toast.success("Conexão criada!");
-    setNewOpen(false); setNewFriendly(""); setNewPref("auto");
+    const createdName = newFriendly.trim();
+    const method = newMethod;
+    const phone = newPhone;
+    setNewOpen(false); setNewFriendly(""); setNewPref("auto"); setNewMethod("qr"); setNewPhone("");
     load();
+    // Abre direto a tela de conectar no método escolhido (QR ou código).
+    if (createdId) {
+      setQrOpen({ id: createdId, name: createdName });
+      setQrConnected(false);
+      setConnectMethod(method);
+      setPairingPhone(method === "code" ? phone : "");
+      applyConnectBody(r.body);
+      if (method === "qr" && !toQrImageSrc(r.body.qrcode ?? r.body)) {
+        setQrData(null);
+        await fetchQr(createdId);
+      }
+      if (method === "code" && !formatPairingCode(r.body.pairing_code) && !r.body.pairing_code_error) {
+        setPairingError(pairingErrorMessage({ code: "pairing_code_not_returned" }));
+      }
+    }
   };
 
 
@@ -374,7 +488,7 @@ export function InstancesList({ companyId }: { companyId: string }) {
                 <Plus className="h-4 w-4 mr-2" />Nova conexão
               </Button>
             </DialogTrigger>
-            <DialogContent>
+            <DialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-lg max-h-[90dvh] overflow-y-auto">
               <DialogHeader>
                 <DialogTitle>Adicionar conexão</DialogTitle>
                 <DialogDescription>Escolha o tipo de API e crie uma nova conexão.</DialogDescription>
@@ -406,6 +520,32 @@ export function InstancesList({ companyId }: { companyId: string }) {
                 </div>
               </div>
 
+
+              <div className="space-y-2">
+                <Label>Como conectar</Label>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button type="button" variant={newMethod === "qr" ? "default" : "outline"}
+                    className="h-auto min-h-11 whitespace-normal py-2" onClick={() => setNewMethod("qr")}>
+                    <QrCode className="h-4 w-4 mr-2 shrink-0" />QR Code
+                  </Button>
+                  <Button type="button" variant={newMethod === "code" ? "default" : "outline"}
+                    className="h-auto min-h-11 whitespace-normal py-2" onClick={() => setNewMethod("code")}>
+                    <Smartphone className="h-4 w-4 mr-2 shrink-0" />Número com código
+                  </Button>
+                </div>
+                {newMethod === "code" ? (
+                  <div className="space-y-2 pt-1">
+                    <Label>Número do WhatsApp (com DDI e DDD)</Label>
+                    <Input type="tel" inputMode="tel" autoComplete="tel" value={newPhone}
+                      onChange={(e) => setNewPhone(e.target.value)} placeholder="ex: 5511999999999" />
+                    <p className="text-[11px] text-muted-foreground">
+                      Vamos gerar um código para digitar no celular, sem precisar escanear QR Code.
+                    </p>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">Você escaneia o QR Code com outro aparelho.</p>
+                )}
+              </div>
 
               <div className="space-y-2">
                 <Label>Rota de comunicação</Label>
@@ -467,7 +607,7 @@ export function InstancesList({ companyId }: { companyId: string }) {
                       </SelectContent>
                     </Select>
                     <div className="flex gap-1">
-                      <Button size="icon" variant="ghost" title="QR Code" onClick={() => openQr(r)}>
+                      <Button size="icon" variant="ghost" title="Conectar (QR Code ou código)" aria-label="Conectar (QR Code ou código)" onClick={() => openQr(r)}>
                         <QrCode className="h-4 w-4" />
                       </Button>
                       <Button size="icon" variant="ghost" title="Sincronizar" onClick={() => refresh(r.id)} disabled={busy}>
@@ -497,38 +637,105 @@ export function InstancesList({ companyId }: { companyId: string }) {
         </div>
       </CardContent>
 
-      {/* QR Dialog */}
+      {/* Connect dialog: QR Code ou número com código */}
       <Dialog open={!!qrOpen} onOpenChange={(o) => !o && setQrOpen(null)}>
-        <DialogContent>
+        <DialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-md max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>QR Code — {qrOpen?.name}</DialogTitle>
-            <DialogDescription>Abra o WhatsApp &gt; Aparelhos conectados &gt; Conectar aparelho.</DialogDescription>
+            <DialogTitle>Conectar — {qrOpen?.name}</DialogTitle>
+            <DialogDescription>Escolha como conectar esta conexão ao WhatsApp.</DialogDescription>
           </DialogHeader>
-          <div className="flex flex-col items-center justify-center gap-3 py-4">
-            {qrConnected ? (
-              <>
-                <div className="flex h-24 w-24 items-center justify-center rounded-full bg-green-500/10">
-                  <CheckCircle2 className="h-16 w-16 text-green-500" />
+
+          {qrConnected ? (
+            <div className="flex flex-col items-center justify-center gap-3 py-4">
+              <div className="flex h-24 w-24 items-center justify-center rounded-full bg-green-500/10">
+                <CheckCircle2 className="h-16 w-16 text-green-500" />
+              </div>
+              <p className="text-sm font-medium text-green-600">Conectado com sucesso!</p>
+              <p className="text-xs text-muted-foreground">Fechando…</p>
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 gap-2">
+                <Button type="button" variant={connectMethod === "qr" ? "default" : "outline"}
+                  className="h-auto min-h-11 whitespace-normal py-2"
+                  onClick={() => { setConnectMethod("qr"); if (!qrBase64 && qrOpen) fetchQr(qrOpen.id); }}>
+                  <QrCode className="h-4 w-4 mr-2 shrink-0" />QR Code
+                </Button>
+                <Button type="button" variant={connectMethod === "code" ? "default" : "outline"}
+                  className="h-auto min-h-11 whitespace-normal py-2"
+                  onClick={() => setConnectMethod("code")}>
+                  <Smartphone className="h-4 w-4 mr-2 shrink-0" />Número com código
+                </Button>
+              </div>
+
+              {connectMethod === "qr" ? (
+                <div className="flex flex-col items-center justify-center gap-3 py-2">
+                  <p className="text-center text-sm text-muted-foreground">
+                    Abra o WhatsApp &gt; Dispositivos conectados &gt; Conectar dispositivo e aponte para o QR Code.
+                  </p>
+                  {qrLoading ? (
+                    <Loader2 className="h-8 w-8 animate-spin" />
+                  ) : qrBase64 ? (
+                    <>
+                      <img src={qrBase64} alt="QR Code" className="h-64 w-64 max-w-full" />
+                      <p className="text-xs text-muted-foreground flex items-center gap-2">
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        Aguardando leitura…
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-sm text-muted-foreground text-center">
+                        QR não disponível agora. Gere um novo ou conecte pelo número com código.
+                      </p>
+                      <Button variant="outline" onClick={() => qrOpen && fetchQr(qrOpen.id)} disabled={qrLoading}>
+                        <RefreshCw className="h-4 w-4 mr-2" />Gerar QR Code
+                      </Button>
+                    </>
+                  )}
                 </div>
-                <p className="text-sm font-medium text-green-600">Conectado com sucesso!</p>
-                <p className="text-xs text-muted-foreground">Fechando…</p>
-              </>
-            ) : qrLoading ? (
-              <Loader2 className="h-8 w-8 animate-spin" />
-            ) : qrBase64 ? (
-              <>
-                <img src={qrBase64} alt="QR Code" className="w-64 h-64" />
-                <p className="text-xs text-muted-foreground flex items-center gap-2">
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                  Aguardando leitura…
-                </p>
-              </>
-            ) : (
-              <p className="text-sm text-muted-foreground">QR não disponível — clique em Sincronizar após conectar.</p>
-            )}
-          </div>
+              ) : (
+                <div className="space-y-3 py-2">
+                  <div className="space-y-2">
+                    <Label>Número do WhatsApp (com DDI e DDD)</Label>
+                    <Input type="tel" inputMode="tel" autoComplete="tel" value={pairingPhone}
+                      onChange={(e) => setPairingPhone(e.target.value)} placeholder="ex: 5511999999999" />
+                  </div>
+                  <Button className="w-full min-h-11" onClick={requestPairingCode} disabled={pairingLoading}>
+                    {pairingLoading && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+                    {pairingCode ? "Gerar novo código" : "Gerar código"}
+                  </Button>
+
+                  {pairingError && (
+                    <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                      {pairingError}
+                    </p>
+                  )}
+
+                  {pairingCode && (
+                    <div className="space-y-3 text-center">
+                      <p className="font-mono text-4xl font-bold tracking-[0.2em] break-all" aria-label={`Código de conexão ${pairingCode}`}>
+                        {pairingCode}
+                      </p>
+                      <ol className="space-y-1 text-left text-sm text-muted-foreground list-decimal pl-5">
+                        <li>Abra o WhatsApp no celular desse número.</li>
+                        <li>Toque em <span className="font-medium text-foreground">Dispositivos conectados</span>.</li>
+                        <li>Toque em <span className="font-medium text-foreground">Conectar dispositivo</span>.</li>
+                        <li>Toque em <span className="font-medium text-foreground">Conectar com número de telefone</span>.</li>
+                        <li>Digite o código acima.</li>
+                      </ol>
+                      <p className="text-xs text-muted-foreground flex items-center justify-center gap-2">
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        Aguardando você digitar o código…
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => qrOpen && refresh(qrOpen.id)}>
+            <Button variant="outline" className="w-full sm:w-auto" onClick={() => qrOpen && refresh(qrOpen.id)}>
               <RefreshCw className="h-4 w-4 mr-2" />Verificar status
             </Button>
           </DialogFooter>
