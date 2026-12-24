@@ -28,7 +28,7 @@ import { useToast } from "@/hooks/use-toast";
 import { supabase } from "@/lib/supabaseClient";
 import { getEdgeFunctionUrl } from "@/lib/supabaseHelpers";
 import { BookingPaymentDialog } from "@/components/booking/BookingPaymentDialog";
-import { getAvailability, AVAILABILITY_REASON_LABELS } from "@/lib/api/availability";
+import { getAvailability, filterBookableProfessionals, AVAILABILITY_REASON_LABELS } from "@/lib/api/availability";
 import { applyTheme, getInitialTheme } from "@/components/ThemeToggle";
 import { getTypographyStyles, getBackgroundStyles, getCardStyles, getButtonStyles } from "@/components/business/personalization/utils";
 
@@ -574,7 +574,7 @@ export default function ClientBooking() {
           .eq('is_active', true)
           .eq('performs_client_service', true);
 
-        setEmployees(employeesData || []);
+        setEmployees(await filterBookableProfessionals(employeesData || [], company.id, serviceIds[0]));
         return;
       }
 
@@ -594,7 +594,7 @@ export default function ClientBooking() {
         .eq('employee_services.service_id', selectedService.id);
 
       if (error) throw error;
-      setEmployees(employeesData || []);
+      setEmployees(await filterBookableProfessionals(employeesData || [], company.id, selectedService.id));
     } catch (error) {
       console.error("Erro ao carregar funcionários:", error);
       toast({

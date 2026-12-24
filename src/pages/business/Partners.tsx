@@ -212,6 +212,15 @@ export default function BusinessPartners() {
         ? await (supabase as any).from("company_partners").update(payload).eq("id", form.id).eq("company_id", company.id)
         : await (supabase as any).from("company_partners").insert({ ...payload, created_by: userId });
       if (res.error) throw res.error;
+      // "Disponível para serviço" do sócio e "realiza atendimento" do
+      // colaborador são a mesma coisa: grava nos dois para o dono que
+      // atende aparecer no agendamento (a migration 2333 mantém a
+      // sincronia no banco para qualquer caminho de escrita).
+      if (payload.employee_id) {
+        await (supabase as any).from("employees")
+          .update({ performs_client_service: payload.available_for_service && payload.active })
+          .eq("id", payload.employee_id).eq("company_id", company.id);
+      }
       toast({ title: form.id ? "Sócio atualizado" : "Sócio cadastrado" });
       setForm(emptyForm);
       setShowForm(false);

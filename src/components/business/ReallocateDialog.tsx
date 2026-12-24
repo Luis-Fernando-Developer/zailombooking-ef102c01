@@ -10,7 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
-import { getAvailability } from "@/lib/api/availability";
+import { getAvailability, filterBookableProfessionals } from "@/lib/api/availability";
 
 export function toHHMM(v?: string | null): string {
   if (!v) return "";
@@ -138,7 +138,7 @@ export function ReallocateDialog({
           .eq("is_active", true)
           .eq("performs_client_service", true)
           .order("name");
-        setEligible((emps || []) as Employee[]);
+        setEligible(await filterBookableProfessionals((emps || []) as Employee[], companyId, booking.service_id));
       } finally {
         setLoadingEligible(false);
       }

@@ -11,7 +11,7 @@ import { Loader2, Plus, ArrowLeft, CalendarIcon, Clock, User, Check } from "luci
 import { supabase } from "@/lib/supabaseClient";
 import { comboDurationMinutes } from "@/lib/comboDuration";
 import { useToast } from "@/hooks/use-toast";
-import { getAvailability } from "@/lib/api/availability";
+import { getAvailability, filterBookableProfessionals } from "@/lib/api/availability";
 import { format, addDays, isBefore, startOfDay } from "date-fns";
 import { ptBR } from "date-fns/locale";
 
@@ -181,10 +181,11 @@ export function AddBookingDialog({ companyId, companySlug, onBookingAdded }: Add
         .from('employees')
         .select('id, name')
         .in('id', eligibleEmployeeIds)
+        .eq('company_id', companyId)
         .eq('is_active', true)
         .eq('performs_client_service', true);
 
-      setEmployees(employeesData || []);
+      setEmployees(await filterBookableProfessionals(employeesData || [], companyId, serviceIds[0], true));
     } catch (error) {
       console.error('Error fetching employees:', error);
     } finally {

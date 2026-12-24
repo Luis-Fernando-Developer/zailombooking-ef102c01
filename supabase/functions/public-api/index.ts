@@ -414,6 +414,22 @@ const getServicePrice: Handler = async (ctx, _req, { id }) => {
   return json({ price: data.price });
 };
 
+// Profissional só é oferecido para agendar com dia real de slot na
+// janela (escala aprovada do fixo/dono ou disponibilidade do autônomo).
+const filterBookable = async (ctx: any, rows: any[], serviceId: string) => {
+  const today = new Date();
+  const fmt = (d: Date) => d.toISOString().slice(0, 10);
+  const to = new Date(today.getTime() + 30 * 86400_000);
+  const checked = await Promise.all((rows ?? []).map(async (row: any) => {
+    const { data, error } = await ctx.sb.rpc("list_available_dates", {
+      p_company: ctx.companyId, p_employee: row.id, p_service: serviceId,
+      p_from: fmt(today), p_to: fmt(to),
+    });
+    return !error && (data ?? []).length > 0 ? row : null;
+  }));
+  return checked.filter(Boolean);
+};
+
 const getServiceEmployees: Handler = async (ctx, _req, { id }) => {
   const { data: links, error: e1 } = await ctx.sb
     .from("employee_services")
@@ -427,9 +443,10 @@ const getServiceEmployees: Handler = async (ctx, _req, { id }) => {
     .select("id, name, avatar_url, role")
     .eq("company_id", ctx.companyId)
     .eq("is_active", true)
+    .eq("performs_client_service", true)
     .in("id", ids);
   if (error) return err(error.message, 500);
-  return json({ data });
+  return json({ data: await filterBookable(ctx, data ?? [], id) });
 };
 
 // =============================================================================
@@ -441,7 +458,7 @@ const listEmployees: Handler = async (ctx, req) => {
   const serviceId = url.searchParams.get("service_id");
   let q = ctx.sb
     .from("employees")
-    .select("id, name, avatar_url, role, is_active")
+    .select("id, name, avatar_url, role, is_active, performs_client_service")
     .eq("company_id", ctx.companyId)
     .eq("is_active", true);
   if (serviceId) {
@@ -455,6 +472,10 @@ const listEmployees: Handler = async (ctx, req) => {
   }
   const { data, error } = await q.order("name");
   if (error) return err(error.message, 500);
+  if (serviceId) {
+    const bookable = await filterBookable(ctx, (data ?? []).filter((r: any) => r.performs_client_service !== false), serviceId);
+    return json({ data: bookable });
+  }
   return json({ data });
 };
 

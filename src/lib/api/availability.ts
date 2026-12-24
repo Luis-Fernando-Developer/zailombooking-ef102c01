@@ -1,4 +1,7 @@
 import { supabase } from "@/lib/supabaseClient";
+import { bookableWindow } from "@/lib/bookableWindow";
+
+export { bookableWindow };
 
 export interface GetAvailabilityParams {
   company_id: string;
@@ -117,3 +120,36 @@ export const AVAILABILITY_REASON_LABELS: Record<string, string> = {
   night_shift: 'Profissional em plantão noturno neste dia, sem atendimento ao público.',
 };
 
+
+
+// Profissional só aparece para agendar se tiver pelo menos um dia com
+// slot real na janela: fixo/dono precisa de escala aprovada com dia de
+// trabalho; autônomo precisa de disponibilidade cadastrada. Sem escala
+// ou sem disponibilidade, não entra na lista.
+export const filterBookableProfessionals = async <T extends { id: string }>(
+  candidates: T[],
+  company_id: string,
+  service_id: string,
+  ignore_min_advance = false,
+): Promise<T[]> => {
+  if (!candidates.length || !service_id) return [];
+  const { from, to } = bookableWindow();
+  const checked = await Promise.all(
+    candidates.map(async (candidate) => {
+      const { data, error } = await supabase.rpc("list_available_dates", {
+        p_company: company_id,
+        p_employee: candidate.id,
+        p_service: service_id,
+        p_from: from,
+        p_to: to,
+        ...(ignore_min_advance ? { p_ignore_min_advance: true } : {}),
+      });
+      if (error) {
+        console.error("Erro ao validar escala do profissional:", error);
+        return null;
+      }
+      return (data ?? []).length > 0 ? candidate : null;
+    }),
+  );
+  return checked.filter((c): c is T => c !== null);
+};
