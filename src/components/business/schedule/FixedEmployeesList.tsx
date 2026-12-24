@@ -49,6 +49,7 @@ export function FixedEmployeesList({ companyId }: FixedEmployeesListProps) {
         )
         .eq("company_id", companyId)
         .eq("employee_type", "fixo")
+        .neq("role", "owner")
         .eq("is_active", true)
         .order("name");
 

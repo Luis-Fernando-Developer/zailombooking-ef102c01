@@ -16,6 +16,12 @@ import { EditEmployeeDialog } from "@/components/business/EditEmployeeDialog";
 import { SelfEditEmployeeDialog } from "@/components/business/SelfEditEmployeeDialog";
 import { useHrStructure } from "@/hooks/useHrStructure";
 import { additionalsForEmployee, formatBRL, formatRegistration, grossSalary } from "@/lib/hrSalary";
+import {
+  findPartnerForEmployee,
+  partnerCompensationSummary,
+  shouldShowFixedSalary,
+  type PartnerIdentityLike,
+} from "@/lib/peopleRoles";
 
 interface Employee {
   id: string; name: string; email: string | null; phone?: string | null; role: string | null; is_active: boolean | null; created_at: string; invite_accepted?: boolean | null; employee_type?: string; avatar_url?: string;
@@ -24,6 +30,8 @@ interface Employee {
   org_function_id?: string | null;
   base_salary_override?: number | null; overtime_hour_value_override?: number | null;
   registration_number?: number | null;
+  user_id?: string | null;
+  performs_client_service?: boolean | null;
 }
 interface Company { id: string; name: string; slug: string; }
 interface CurrentEmployee { id: string; role: string; company: Company; }
@@ -34,6 +42,7 @@ export default function BusinessEmployees() {
   const [currentEmployee, setCurrentEmployee] = useState<CurrentEmployee | null>(null);
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const [partners, setPartners] = useState<PartnerIdentityLike[]>([]);
   const [loading, setLoading] = useState(true);
   const [editingEmployee, setEditingEmployee] = useState<Employee | null>(null);
   const [editDialogOpen, setEditDialogOpen] = useState(false);
@@ -46,8 +55,10 @@ export default function BusinessEmployees() {
   const { toast } = useToast();
   const hr = useHrStructure(company?.id ?? null);
 
-  /** Cadeia (setor › categoria › cargo › função) e bruto do colaborador. */
-  const hrInfo = (employee: Employee) => {
+  /** Cadeia (setor › categoria › cargo › função) e bruto do fixo.
+   * Dono/sócio/investidor não entra aqui: realizar serviço não o
+   * transforma em funcionário fixo nem cria salário de folha. */
+  const hrInfo = (employee: Employee, partner: PartnerIdentityLike | null) => {
     const group = hr.groups.find((g) => g.id === employee.org_group_id);
     const position = hr.positions.find((p) => p.id === employee.org_position_id);
     const fn = hr.functions.find((f) => f.id === employee.org_function_id);
@@ -56,7 +67,7 @@ export default function BusinessEmployees() {
       .filter(Boolean)
       .join(" › ");
     const gross =
-      employee.employee_type === "fixo"
+      shouldShowFixedSalary(employee, partner)
         ? grossSalary({
             categoryBase: group?.base_salary,
             baseSalaryOverride: employee.base_salary_override,
@@ -101,7 +112,14 @@ export default function BusinessEmployees() {
         setCanManagePermissions(allowed);
       }
 
-      const { data: employeesData } = await supabase.from('employees').select('*').eq('company_id', companyData.id).order('created_at');
+      const [{ data: employeesData }, { data: partnersData }] = await Promise.all([
+        supabase.from('employees').select('*').eq('company_id', companyData.id).order('created_at'),
+        (supabase as any)
+          .from('company_partners')
+          .select('id,employee_id,user_id,email,partner_kind,quota_pct,works_in_operation,pro_labore_amount,available_for_service,active')
+          .eq('company_id', companyData.id),
+      ]);
+      setPartners(partnersData || []);
       const { data: inviteStatus } = await supabase.rpc('get_employees_invite_status', { _company_id: companyData.id });
       const statusMap = new Map<string, boolean>((inviteStatus || []).map((s: any) => [s.employee_id, !!s.invite_accepted]));
       setEmployees((employeesData || []).map((emp) => ({ ...emp, invite_accepted: statusMap.has(emp.id) ? statusMap.get(emp.id) : null })));
@@ -235,18 +253,50 @@ export default function BusinessEmployees() {
               <CardHeader><div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-4"><Avatar className="w-12 h-12">{employee.avatar_url && <AvatarImage src={employee.avatar_url} alt={employee.name} />}<AvatarFallback>{getInitials(employee.name)}</AvatarFallback></Avatar><div>
                   <CardTitle className="flex items-center gap-2">{employee.name}{employee.is_active ? <UserCheck className="w-4 h-4 text-green-500" /> : <UserX className="w-4 h-4 text-red-500" />}</CardTitle>
-                  <div className="flex items-center gap-2 mt-1 flex-wrap">{formatRegistration(employee.registration_number) && <Badge variant="outline">Matrícula {formatRegistration(employee.registration_number)}</Badge>}{getRoleBadge(employee.role || 'employee')}{employee.role !== 'owner' && employee.invite_accepted === true && <Badge variant="secondary" className="bg-green-100 text-green-700 hover:bg-green-100">Convite aceito</Badge>}{employee.role !== 'owner' && employee.invite_accepted === false && <Badge variant="secondary" className="bg-yellow-100 text-yellow-800 hover:bg-yellow-100">Convite pendente</Badge>}{!employee.is_active && <Badge variant="destructive">Inativo</Badge>}</div>
+                  <div className="flex items-center gap-2 mt-1 flex-wrap">{formatRegistration(employee.registration_number) && <Badge variant="outline">Matrícula {formatRegistration(employee.registration_number)}</Badge>}{getRoleBadge(employee.role || 'employee')}{(() => { const partner = findPartnerForEmployee(employee, partners); if (!partner) return null; const summary = partnerCompensationSummary(partner); return <>{employee.role !== 'owner' && <Badge variant="secondary">{summary.kindLabel}</Badge>}{(summary.availableForService || employee.performs_client_service) && <Badge variant="outline">realiza serviços</Badge>}</>; })()}{employee.role !== 'owner' && employee.invite_accepted === true && <Badge variant="secondary" className="bg-green-100 text-green-700 hover:bg-green-100">Convite aceito</Badge>}{employee.role !== 'owner' && employee.invite_accepted === false && <Badge variant="secondary" className="bg-yellow-100 text-yellow-800 hover:bg-yellow-100">Convite pendente</Badge>}{!employee.is_active && <Badge variant="destructive">Inativo</Badge>}</div>
                 </div></div>
                 {(isSelf(employee) || canEditOtherEmployees) && employee.role !== 'owner' && <div className="flex gap-1">{!isSelf(employee) && canEditOtherEmployees && employee.invite_accepted === false && <Button variant="outline" size="sm" onClick={() => handleResendInvitation(employee)} disabled={resendingInviteId === employee.id}><Send className="w-4 h-4 mr-1" />{resendingInviteId === employee.id ? "Enviando..." : "Reenviar convite"}</Button>}<Button variant="ghost" size="sm" onClick={() => handleEditEmployee(employee)}><Edit className="w-4 h-4" /></Button>{!isSelf(employee) && canEditOtherEmployees && <AlertDialog><AlertDialogTrigger asChild><Button variant="ghost" size="sm" className="text-destructive hover:text-destructive"><Trash2 className="w-4 h-4" /></Button></AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Confirmar exclusão</AlertDialogTitle><AlertDialogDescription>Tem certeza que deseja remover o colaborador {employee.name}? Esta ação não pode ser desfeita.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Cancelar</AlertDialogCancel><AlertDialogAction onClick={() => handleDeleteEmployee(employee.id)} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">Excluir</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>}</div>}
               </div></CardHeader>
               <CardContent>
                 <div className="grid gap-3 md:grid-cols-2"><div className="flex items-center gap-2 text-sm"><Mail className="w-4 h-4 text-primary" /><span>{employee.email}</span></div>{employee.phone && <div className="flex items-center gap-2 text-sm"><Phone className="w-4 h-4 text-primary" /><span>{employee.phone}</span></div>}</div>
                 {(() => {
-                  const info = hrInfo(employee);
-                  if (!info.chain && info.gross === null) return null;
+                  const partner = findPartnerForEmployee(employee, partners);
+                  const info = hrInfo(employee, partner);
+                  const isPartnerPerson = Boolean(partner) || employee.role === 'owner';
+                  if (!isPartnerPerson && !info.chain && info.gross === null) return null;
+                  const summary = partner ? partnerCompensationSummary(partner) : null;
                   return (
                     <div className="mt-3 space-y-1 border-t pt-3 text-sm">
-                      {info.chain && <p className="text-muted-foreground">{info.chain}</p>}
+                      {summary ? (
+                        <>
+                          <p>
+                            Papel na empresa: <span className="font-medium">{summary.kindLabel}</span>
+                            {" · "}Cota de lucro:{" "}
+                            <span className="font-medium">
+                              {summary.quotaPct.toLocaleString("pt-BR", { maximumFractionDigits: 4 })}%
+                            </span>
+                          </p>
+                          <p className="text-muted-foreground">
+                            {summary.kind === 'investor'
+                              ? "Sem pró-labore e sem atendimento: recebe só a parte do lucro pela cota, fora da folha."
+                              : summary.worksInOperation
+                                ? summary.proLaboreMonthly > 0
+                                  ? <>Pró-labore: <span className="font-medium text-foreground">{formatBRL(summary.proLaboreMonthly)}/mês</span> (valor fixo mensal definido em Sócios, fora da folha; não é porcentagem nem salário).</>
+                                  : "Trabalha na operação, mas o pró-labore ainda não foi definido em Sócios (valor fixo mensal em R$, fora da folha)."
+                                : "Sem pró-labore: não trabalha na operação; recebe o lucro pela cota, fora da folha."}
+                            {(summary.availableForService || employee.performs_client_service) &&
+                              " Realiza serviços como profissional agendável, sem virar funcionário fixo."}
+                          </p>
+                        </>
+                      ) : isPartnerPerson ? (
+                        <p className="text-muted-foreground">
+                          Proprietário fora da folha: defina cota de lucro e pró-labore em{" "}
+                          <span className="font-medium text-foreground">Sócios</span>. Realizar serviços
+                          não cria salário de funcionário fixo.
+                        </p>
+                      ) : (
+                        info.chain && <p className="text-muted-foreground">{info.chain}</p>
+                      )}
                       {info.gross !== null && (
                         <p>
                           Salário bruto:{" "}

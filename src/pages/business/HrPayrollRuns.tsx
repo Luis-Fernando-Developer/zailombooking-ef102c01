@@ -372,7 +372,7 @@ export default function HrPayrollRuns() {
     const [empRes, runRes, vacRes, termRes, patRes, patSegRes] = await Promise.all([
       supabase.from("employees")
         .select("id,name,employee_type,is_active,termination_effective_date,org_group_id,org_position_id,org_function_id,base_salary_override,overtime_hour_value_override,registration_number,admission_date,created_at,dependents_count,uses_transport_voucher,fgts_balance_reported")
-        .eq("company_id", companyId).eq("employee_type", "fixo").order("name"),
+        .eq("company_id", companyId).eq("employee_type", "fixo").neq("role", "owner").order("name"),
       supabase.from("payroll_runs").select("*").eq("company_id", companyId)
         .order("competence_year", { ascending: false }).order("competence_month", { ascending: false }).order("created_at", { ascending: false }),
       supabase.from("employee_vacations").select("*").eq("company_id", companyId).order("start_date", { ascending: false }),

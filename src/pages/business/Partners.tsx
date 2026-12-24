@@ -397,6 +397,14 @@ export default function BusinessPartners() {
             o <strong>lucro apurado</strong> do mês é dividido pelas cotas. Nada disso entra na folha, na comissão
             ou no repasse de autônomo. O pagamento sai da carteira da empresa via PIX.
           </p>
+          <div className="mt-3 rounded-md border bg-muted/40 p-3 text-sm">
+            <p className="font-medium">Não existe “porcentagem de pró-labore”.</p>
+            <ul className="mt-1 list-disc space-y-1 pl-5 text-muted-foreground">
+              <li><strong className="text-foreground">Pró-labore</strong> é um <strong className="text-foreground">valor fixo mensal em R$</strong>, definido aqui em Sócios ao editar a pessoa, para quem trabalha na operação. Não é salário de folha.</li>
+              <li><strong className="text-foreground">Cota (%)</strong>, também aqui em Sócios, é a porcentagem do <strong className="text-foreground">lucro apurado</strong> que cabe a cada dono/sócio/investidor.</li>
+              <li><strong className="text-foreground">Percentual do serviço</strong> é outra conta: vale quando a pessoa atende como autônomo e fica em <strong className="text-foreground">Configurações → Pagamentos → Percentual do autônomo (%)</strong>.</li>
+            </ul>
+          </div>
           <p className="mt-2 flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
             <Info className="mt-0.5 h-4 w-4 shrink-0" />
             Pró-labore e distribuição de lucro têm tratamento fiscal diferente. O sistema só registra e divide;
@@ -485,8 +493,9 @@ export default function BusinessPartners() {
                       <Input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="email@exemplo.com" />
                     </div>
                     <div className="space-y-1">
-                      <Label>Cota (%)</Label>
+                      <Label>Cota do lucro (%)</Label>
                       <Input inputMode="decimal" value={form.quota_pct} onChange={(e) => setForm({ ...form, quota_pct: e.target.value })} placeholder="Ex.: 60" />
+                      <p className="text-xs text-muted-foreground">Porcentagem do lucro apurado. Não é pró-labore nem percentual do serviço.</p>
                     </div>
                     <div className="space-y-1">
                       <Label>Chave PIX para pagamento</Label>
@@ -508,7 +517,7 @@ export default function BusinessPartners() {
                     <div className="flex items-center justify-between gap-2 rounded-md border p-3">
                       <div>
                         <p className="text-sm font-medium">Disponível para realizar serviço</p>
-                        <p className="text-xs text-muted-foreground">Atende clientes: vincule também o cadastro de autônomo dele abaixo, que é onde ficam agenda e porcentagem por serviço.</p>
+                        <p className="text-xs text-muted-foreground">Atende clientes como profissional agendável, sem virar funcionário fixo nem ganhar salário de folha. Vincule o cadastro de autônomo dele abaixo para agenda/recebimento; o percentual do serviço fica em Configurações → Pagamentos.</p>
                       </div>
                       <Switch checked={form.available_for_service} onCheckedChange={(v) => setForm({ ...form, available_for_service: v })} />
                     </div>
@@ -517,15 +526,22 @@ export default function BusinessPartners() {
                     <div className="flex items-center justify-between gap-2 rounded-md border p-3">
                       <div>
                         <p className="text-sm font-medium">Trabalha na operação</p>
-                        <p className="text-xs text-muted-foreground">Ligado: recebe pró-labore pelo trabalho. Desligado: só investidor, só lucro.</p>
+                        <p className="text-xs text-muted-foreground">Ligado: pode receber pró-labore pelo trabalho na operação. Desligado: sem pró-labore, só lucro pela cota.</p>
                       </div>
                       <Switch checked={form.works_in_operation} onCheckedChange={(v) => setForm({ ...form, works_in_operation: v })} />
                     </div>
                     )}
                     <div className="space-y-1">
-                      <Label>Pró-labore mensal (R$)</Label>
+                      <Label>Pró-labore — valor fixo mensal (R$)</Label>
                       <Input inputMode="decimal" disabled={form.partner_kind === "investor" || !form.works_in_operation} value={form.pro_labore_amount}
-                        onChange={(e) => setForm({ ...form, pro_labore_amount: e.target.value })} placeholder="0,00 = sem pró-labore" />
+                        onChange={(e) => setForm({ ...form, pro_labore_amount: e.target.value })} placeholder="Ex.: 3.000,00" />
+                      <p className="text-xs text-muted-foreground">
+                        {form.partner_kind === "investor"
+                          ? "Investidor não recebe pró-labore: só lucro pela cota."
+                          : form.works_in_operation
+                            ? "Valor fixo por mês, fora da folha. Não coloque porcentagem aqui; 0,00 = sem pró-labore."
+                            : "Ligue “Trabalha na operação” para definir o valor fixo mensal. Sem isso, só lucro pela cota."}
+                      </p>
                     </div>
                     <div className="space-y-1">
                       <Label>Vincular a colaborador já cadastrado (opcional)</Label>
@@ -538,7 +554,7 @@ export default function BusinessPartners() {
                           ))}
                         </SelectContent>
                       </Select>
-                      <p className="text-xs text-muted-foreground">O vínculo não cria salário nem muda o cadastro atual dele.</p>
+                      <p className="text-xs text-muted-foreground">O vínculo só identifica a mesma pessoa nos papéis dela. Não cria salário, não entra na folha e não muda o cadastro atual dele.</p>
                     </div>
                     <div className="flex items-center justify-between gap-2 rounded-md border p-3">
                       <p className="text-sm font-medium">Sócio ativo</p>

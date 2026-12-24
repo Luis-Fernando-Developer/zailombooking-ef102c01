@@ -374,6 +374,7 @@ export default function HrEsocial() {
         .select("id,name,is_active,registration_number,admission_date,created_at")
         .eq("company_id", companyId)
         .eq("employee_type", "fixo")
+        .neq("role", "owner")
         .order("name"),
       supabase
         .from("company_esocial_settings")

@@ -82,6 +82,7 @@ interface Company {
 interface PayrollEmployee {
   id: string;
   name: string;
+  role?: string | null;
   employee_type: string;
   is_active: boolean | null;
   termination_effective_date: string | null;
@@ -522,7 +523,7 @@ export default function HrPayrollSettings() {
       ...c, amount: Number(c.amount), rule_value: c.rule_value == null ? null : Number(c.rule_value),
     })));
     const baseColumns =
-      "id,name,employee_type,is_active,termination_effective_date,org_group_id,org_position_id,org_function_id,base_salary_override,avatar_url";
+      "id,name,role,employee_type,is_active,termination_effective_date,org_group_id,org_position_id,org_function_id,base_salary_override,avatar_url";
     // Matrícula só existe depois da migration 2276; sem ela, carrega
     // sem o número em vez de quebrar a tela.
     const full = await supabase
@@ -679,7 +680,7 @@ export default function HrPayrollSettings() {
     monthCommissions,
   ]);
 
-  const fixedRows = employeeRows.filter((row) => row.employee.employee_type === "fixo");
+  const fixedRows = employeeRows.filter((row) => row.employee.employee_type === "fixo" && row.employee.role !== "owner");
   const autonomousRows = employeeRows.filter((row) => row.employee.employee_type !== "fixo");
   const monthlyTotal = useMemo(() => {
     let total = 0;

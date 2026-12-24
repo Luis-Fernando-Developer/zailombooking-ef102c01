@@ -97,3 +97,94 @@ export function splitAutonomousService(
   const autonomous = Math.round((total * pct) / 100);
   return { autonomous: reais(autonomous), company: reais(total - autonomous) };
 }
+
+export interface EmployeeIdentityLike {
+  id: string;
+  user_id?: string | null;
+  email?: string | null;
+  role?: string | null;
+  employee_type?: string | null;
+}
+
+export interface PartnerIdentityLike {
+  id: string;
+  employee_id?: string | null;
+  user_id?: string | null;
+  email?: string | null;
+  partner_kind?: PartnerKind | string | null;
+  quota_pct?: number | null;
+  works_in_operation?: boolean | null;
+  pro_labore_amount?: number | null;
+  available_for_service?: boolean | null;
+  active?: boolean | null;
+}
+
+const normalizedEmail = (value?: string | null) =>
+  String(value || "").trim().toLowerCase();
+
+/**
+ * Encontra o papel de dono/sócio/investidor da mesma pessoa do cartão de
+ * Colaboradores. O vínculo explícito manda; login e e-mail são fallback
+ * para cadastros antigos, em que o proprietário ainda pode estar gravado
+ * como employee_type="fixo" só por causa da credencial de acesso.
+ */
+export function findPartnerForEmployee<T extends PartnerIdentityLike>(
+  employee: EmployeeIdentityLike,
+  partners: T[],
+): T | null {
+  const actives = (partners ?? []).filter((partner) => partner.active !== false);
+  return (
+    actives.find((partner) => partner.employee_id && partner.employee_id === employee.id) ||
+    actives.find(
+      (partner) =>
+        partner.user_id && employee.user_id && partner.user_id === employee.user_id,
+    ) ||
+    actives.find(
+      (partner) =>
+        normalizedEmail(partner.email) &&
+        normalizedEmail(partner.email) === normalizedEmail(employee.email),
+    ) ||
+    null
+  );
+}
+
+/**
+ * Salário bruto de folha é só do funcionário fixo sem papel de
+ * dono/sócio/investidor. Realizar serviço não transforma dono/sócio em
+ * fixo: ele continua profissional agendável e recebe pelos papéis dele
+ * (pró-labore fixo mensal, lucro pela cota e/ou percentual do serviço
+ * como autônomo), nunca salário bruto no cartão.
+ */
+export function shouldShowFixedSalary(
+  employee: EmployeeIdentityLike,
+  partner?: PartnerIdentityLike | null,
+): boolean {
+  return employee.employee_type === "fixo" && employee.role !== "owner" && !partner;
+}
+
+export interface PartnerCompensationSummary {
+  kind: PartnerKind;
+  kindLabel: string;
+  quotaPct: number;
+  /** Pró-labore é valor fixo mensal em reais; não existe % de pró-labore. */
+  proLaboreMonthly: number;
+  worksInOperation: boolean;
+  availableForService: boolean;
+}
+
+export function partnerCompensationSummary(
+  partner: PartnerIdentityLike,
+): PartnerCompensationSummary {
+  const kind = (partner.partner_kind as PartnerKind) || "partner";
+  const worksInOperation = kind !== "investor" && Boolean(partner.works_in_operation);
+  return {
+    kind,
+    kindLabel: PARTNER_KIND_LABEL[kind] || PARTNER_KIND_LABEL.partner,
+    quotaPct: Math.max(0, Number(partner.quota_pct) || 0),
+    proLaboreMonthly: worksInOperation
+      ? Math.max(0, reais(cents(Number(partner.pro_labore_amount) || 0)))
+      : 0,
+    worksInOperation,
+    availableForService: kind !== "investor" && Boolean(partner.available_for_service),
+  };
+}

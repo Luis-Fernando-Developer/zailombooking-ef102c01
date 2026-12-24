@@ -432,7 +432,11 @@ export default function BusinessProfile() {
                   Configurações de Profissional
                 </CardTitle>
                 <CardDescription>
-                  Configure se você atua como profissional realizando serviços
+                  Configure se você atua como profissional realizando serviços. Isso só libera sua
+                  agenda como profissional agendável: não cria salário de funcionário fixo nem entra
+                  na folha. Pró-labore é valor fixo mensal definido em Sócios; a porcentagem do
+                  lucro é a cota, também em Sócios; e o percentual do serviço de autônomo fica em
+                  Configurações → Pagamentos.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-6">

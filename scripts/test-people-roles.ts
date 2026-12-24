@@ -1,7 +1,13 @@
 // Testes puros da separação empresa/pessoas (Luis, 2026-12-23).
 // Rodar: bun run scripts/test-people-roles.ts
 import assert from "node:assert/strict";
-import { partnerTotals, splitAutonomousService } from "../src/lib/peopleRoles";
+import {
+  findPartnerForEmployee,
+  partnerCompensationSummary,
+  partnerTotals,
+  shouldShowFixedSalary,
+  splitAutonomousService,
+} from "../src/lib/peopleRoles";
 import { buildClosingItems, splitProfit } from "../src/lib/partnerDistribution";
 
 let passed = 0;
@@ -62,6 +68,40 @@ check("lucro acumulado não diminui quando o investidor saca parte", () => {
   assert.equal(totals.paid, 4000);
   assert.equal(totals.pending, 2500);
   assert.equal(totals.profitByYear["2026"], 5500);
+});
+
+check("dono que realiza serviços não mostra salário de fixo", () => {
+  const ownerEmployee = {
+    id: "emp-owner", user_id: "user-owner", email: "dono@empresa.com",
+    role: "owner", employee_type: "fixo",
+  };
+  const partner = {
+    id: "partner-owner", employee_id: null, user_id: "user-owner",
+    email: "dono@empresa.com", partner_kind: "owner", quota_pct: 60,
+    works_in_operation: true, pro_labore_amount: 3000,
+    available_for_service: true, active: true,
+  };
+  assert.equal(findPartnerForEmployee(ownerEmployee, [partner])?.id, "partner-owner");
+  assert.equal(shouldShowFixedSalary(ownerEmployee, partner), false);
+  assert.equal(shouldShowFixedSalary(ownerEmployee, null), false);
+  assert.deepEqual(partnerCompensationSummary(partner), {
+    kind: "owner", kindLabel: "Dono", quotaPct: 60,
+    proLaboreMonthly: 3000, worksInOperation: true, availableForService: true,
+  });
+});
+
+check("sócio/investidor vinculado não mostra salário; fixo sem papel mostra", () => {
+  const partner = {
+    id: "partner-investor", employee_id: "emp-1", partner_kind: "investor",
+    quota_pct: 40, works_in_operation: true, pro_labore_amount: 5000,
+    available_for_service: true, active: true,
+  };
+  const linked = { id: "emp-1", email: "inv@empresa.com", role: "employee", employee_type: "fixo" };
+  const fixed = { id: "emp-2", email: "fixo@empresa.com", role: "employee", employee_type: "fixo" };
+  assert.equal(shouldShowFixedSalary(linked, findPartnerForEmployee(linked, [partner])), false);
+  assert.equal(shouldShowFixedSalary(fixed, findPartnerForEmployee(fixed, [partner])), true);
+  assert.equal(partnerCompensationSummary(partner).proLaboreMonthly, 0);
+  assert.equal(partnerCompensationSummary(partner).availableForService, false);
 });
 
 console.log(`\n${passed} testes passaram`);
