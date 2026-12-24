@@ -228,6 +228,7 @@ export interface QueueBooking {
   booking_time?: string | null; // HH:mm[:ss]
   booking_status: string;
   checked_in_at?: string | null;
+  checked_out_at?: string | null;
 }
 
 /**
@@ -250,6 +251,44 @@ export function queueForEmployee<T extends QueueBooking>(
         b.employee_id === input.employeeId &&
         b.booking_date === input.workDate &&
         !!b.checked_in_at &&
+        !b.checked_out_at &&
+        ["pending", "confirmed"].includes(
+          String(b.booking_status ?? "").toLowerCase(),
+        ) &&
+        !called.has(b.id),
+    )
+    .slice()
+    .sort((a, b) => {
+      const timeA = a.booking_time ?? "99:99";
+      const timeB = b.booking_time ?? "99:99";
+      if (timeA !== timeB) return timeA < timeB ? -1 : 1;
+      const arrivedA = a.checked_in_at ?? "";
+      const arrivedB = b.checked_in_at ?? "";
+      if (arrivedA !== arrivedB) return arrivedA < arrivedB ? -1 : 1;
+      return 0;
+    });
+}
+
+/**
+ * Fila da empresa inteira para gestor/dono: todos os profissionais,
+ * mesma regra da fila individual (chegada registrada, aberto, hoje,
+ * sem saída e ainda não chamado). Sem isso, o dono logado só via a
+ * própria fila e o cliente de outro profissional sumia da tela.
+ */
+export function queueForCompany<T extends QueueBooking>(
+  bookings: readonly T[],
+  input: {
+    workDate: string;
+    calledBookingIds: ReadonlySet<string> | readonly string[];
+  },
+): T[] {
+  const called = new Set(input.calledBookingIds);
+  return bookings
+    .filter(
+      (b) =>
+        b.booking_date === input.workDate &&
+        !!b.checked_in_at &&
+        !b.checked_out_at &&
         ["pending", "confirmed"].includes(
           String(b.booking_status ?? "").toLowerCase(),
         ) &&

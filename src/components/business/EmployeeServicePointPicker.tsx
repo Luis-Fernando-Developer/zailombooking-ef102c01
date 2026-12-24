@@ -43,6 +43,7 @@ import {
   activeAssignmentForPoint,
   activeTemporaryPause,
   canClaimServicePoint,
+  queueForCompany,
   queueForEmployee,
   todayInSaoPaulo,
   CLOCK_STATE_LABEL,
@@ -56,16 +57,20 @@ import {
 interface Props {
   companyId: string;
   employeeId: string;
+  // Dono/gestor: enxerga e chama a fila de todos os profissionais.
+  // Sem isso a fila era só do logado e cliente de outro sumia.
+  canManageQueue?: boolean;
 }
 
 interface QueueRow extends QueueBooking {
   attendance_code: string | null;
   client_name: string | null;
+  employee_name: string | null;
 }
 
 const db = supabase as any;
 
-export function EmployeeServicePointPicker({ companyId, employeeId }: Props) {
+export function EmployeeServicePointPicker({ companyId, employeeId, canManageQueue = false }: Props) {
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
   const [clockState, setClockState] = useState<ClockState>("not_arrived");
@@ -107,16 +112,20 @@ export function EmployeeServicePointPicker({ companyId, employeeId }: Props) {
           .eq("company_id", companyId)
           .eq("work_date", today)
           .is("ended_at", null),
-        db
-          .from("bookings")
-          .select(
-            "id,employee_id,booking_date,booking_time,booking_status,checked_in_at,attendance_code,client:clients(name)",
-          )
-          .eq("company_id", companyId)
-          .eq("employee_id", employeeId)
-          .eq("booking_date", today)
-          .not("checked_in_at", "is", null)
-          .in("booking_status", ["pending", "confirmed"]),
+        (() => {
+          let q = db
+            .from("bookings")
+            .select(
+              "id,employee_id,booking_date,booking_time,booking_status,checked_in_at,checked_out_at,attendance_code,client:clients(name),employee:employees(name)",
+            )
+            .eq("company_id", companyId)
+            .eq("booking_date", today)
+            .not("checked_in_at", "is", null)
+            .is("checked_out_at", null)
+            .in("booking_status", ["pending", "confirmed"]);
+          if (!canManageQueue) q = q.eq("employee_id", employeeId);
+          return q;
+        })(),
         db
           .from("employees")
           .select("employee_type")
@@ -161,11 +170,12 @@ export function EmployeeServicePointPicker({ companyId, employeeId }: Props) {
       (bookingsRes.data ?? []).map((row: any) => ({
         ...row,
         client_name: row.client?.name ?? null,
+        employee_name: row.employee?.name ?? null,
       })),
     );
     setCalledIds((callsRes.data ?? []).map((row: any) => row.booking_id));
     setLoading(false);
-  }, [companyId, employeeId]);
+  }, [companyId, employeeId, canManageQueue]);
 
   useEffect(() => {
     load();
@@ -199,13 +209,38 @@ export function EmployeeServicePointPicker({ companyId, employeeId }: Props) {
   const myPause = activeTemporaryPause(pauses, employeeId, today);
   const queue = useMemo(
     () =>
-      queueForEmployee(queueRows, {
-        employeeId,
-        workDate: today,
-        calledBookingIds: calledIds,
-      }),
-    [queueRows, employeeId, today, calledIds],
+      canManageQueue
+        ? queueForCompany(queueRows, {
+            workDate: today,
+            calledBookingIds: calledIds,
+          })
+        : queueForEmployee(queueRows, {
+            employeeId,
+            workDate: today,
+            calledBookingIds: calledIds,
+          }),
+    [queueRows, employeeId, today, calledIds, canManageQueue],
   );
+  // Já chamado e ainda aguardando (sem saída): continua visível
+  // para rechamar, em vez de sumir da fila.
+  const calledWaiting = useMemo(() => {
+    const called = new Set(calledIds);
+    return queueRows.filter(
+      (b) =>
+        called.has(b.id) &&
+        !b.checked_out_at &&
+        ["pending", "confirmed"].includes(
+          String(b.booking_status ?? "").toLowerCase(),
+        ),
+    );
+  }, [queueRows, calledIds]);
+  const assignmentByEmployee = useMemo(
+    () => new Map(assignments.map((a) => [a.employee_id, a])),
+    [assignments],
+  );
+  const nextCallable =
+    queue.find((b) => b.employee_id && assignmentByEmployee.has(b.employee_id)) ??
+    null;
   const visiblePoints = points.filter(
     (point) => point.is_active || point.id === myAssignment?.service_point_id,
   );
@@ -256,7 +291,7 @@ export function EmployeeServicePointPicker({ companyId, employeeId }: Props) {
     run("call-next", async () => {
       const { data, error } = await db.rpc("call_panel_call_next", {
         p_company_id: companyId,
-        p_employee_id: employeeId,
+        p_employee_id: nextCallable?.employee_id ?? employeeId,
       });
       if (error) throw error;
       const code = data?.attendance_code;
@@ -458,14 +493,14 @@ export function EmployeeServicePointPicker({ companyId, employeeId }: Props) {
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="font-medium">
-                  Fila de hoje ({queue.length} aguardando)
+                  Fila de hoje ({queue.length} aguardando){canManageQueue ? " · todos os profissionais" : ""}
                 </p>
                 <Button
                   onClick={callNext}
-                  disabled={!myAssignment || queue.length === 0 || busy === "call-next"}
+                  disabled={!nextCallable || busy === "call-next"}
                   title={
-                    !myAssignment
-                      ? "Escolha um ponto de atendimento antes de chamar."
+                    queue.length > 0 && !nextCallable
+                      ? "O profissional do próximo cliente ainda não escolheu um ponto de atendimento hoje."
                       : undefined
                   }
                 >
@@ -496,7 +531,14 @@ export function EmployeeServicePointPicker({ companyId, employeeId }: Props) {
                           {booking.client_name ?? "Cliente"}
                         </p>
                         <p className="text-sm text-muted-foreground">
+                          {booking.employee_name
+                            ? `Com ${booking.employee_name} · `
+                            : ""}
                           Horário {booking.booking_time?.slice(0, 5) ?? "--:--"}
+                          {booking.employee_id &&
+                          assignmentByEmployee.get(booking.employee_id)
+                            ? ` · ${assignmentByEmployee.get(booking.employee_id)?.service_point_name}`
+                            : " · sem ponto escolhido"}
                           {booking.checked_in_at &&
                             ` · chegou às ${new Date(
                               booking.checked_in_at,
@@ -510,7 +552,7 @@ export function EmployeeServicePointPicker({ companyId, employeeId }: Props) {
                         variant="outline"
                         size="sm"
                         onClick={() => callBooking(booking)}
-                        disabled={!myAssignment || busy === `call-${booking.id}`}
+                        disabled={!booking.employee_id || !assignmentByEmployee.has(booking.employee_id) || busy === `call-${booking.id}`}
                       >
                         <Megaphone className="mr-2 h-4 w-4" />
                         Chamar este cliente
@@ -518,6 +560,49 @@ export function EmployeeServicePointPicker({ companyId, employeeId }: Props) {
                     </li>
                   ))}
                 </ul>
+              )}
+              {calledWaiting.length > 0 && (
+                <div className="space-y-2 pt-2">
+                  <p className="text-sm font-medium">
+                    Já chamado, ainda aguardando ({calledWaiting.length})
+                  </p>
+                  <ul className="divide-y rounded-lg border">
+                    {calledWaiting.map((booking) => (
+                      <li
+                        key={booking.id}
+                        className="flex flex-wrap items-center gap-3 p-3"
+                      >
+                        <div className="min-w-40 flex-1">
+                          <p className="font-medium">
+                            {booking.attendance_code
+                              ? `Senha ${booking.attendance_code} · `
+                              : ""}
+                            {booking.client_name ?? "Cliente"}
+                          </p>
+                          <p className="text-sm text-muted-foreground">
+                            {booking.employee_name
+                              ? `Com ${booking.employee_name} · `
+                              : ""}
+                            Horário {booking.booking_time?.slice(0, 5) ?? "--:--"}
+                          </p>
+                        </div>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => callBooking(booking)}
+                          disabled={
+                            !booking.employee_id ||
+                            !assignmentByEmployee.has(booking.employee_id) ||
+                            busy === `call-${booking.id}`
+                          }
+                        >
+                          <Megaphone className="mr-2 h-4 w-4" />
+                          Chamar de novo
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               )}
             </div>
           </>
