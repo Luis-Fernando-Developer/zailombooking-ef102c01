@@ -61,16 +61,28 @@ export function EmployeeWhatsappNoticeFields({ employeeId, value, onChange }: {
       if (fnError) {
         // A função responde o motivo em português no corpo, mesmo com
         // status de erro (401/403/500): ler esse corpo em vez de esconder
-        // tudo num "tente de novo" genérico.
-        let message = "";
+        // tudo num "servidor recusou (erro 500)" genérico. O corpo pode
+        // vir em data (invoke já parseou), em context (Response crua,
+        // clonável) ou só como texto — tenta os três, sem consumir o
+        // original mais de uma vez.
+        let message = typeof data?.message === "string" ? data.message : "";
         const ctx = (fnError as any)?.context;
-        try { message = (await ctx?.clone?.().json())?.message ?? ""; } catch { /* corpo não-JSON */ }
+        if (!message && ctx) {
+          try { message = (await ctx.clone().json())?.message ?? ""; } catch { /* corpo não-JSON */ }
+        }
+        if (!message && ctx) {
+          try {
+            const text = await ctx.clone().text();
+            try { message = JSON.parse(text)?.message ?? ""; }
+            catch { if (text && !/^\s*</.test(text)) message = text.slice(0, 300); }
+          } catch { /* sem corpo legível */ }
+        }
         if (!message) {
           const status = ctx?.status;
           message = status === 401
             ? "Sessão expirada. Entre de novo e tente outra vez."
             : status
-              ? `O servidor recusou o teste (erro ${status}). Confira se o WhatsApp da empresa está conectado em Integração WhatsApp e tente de novo.`
+              ? `O servidor recusou o teste (erro ${status}) sem detalhe. Confira se o WhatsApp da empresa está conectado em Integração WhatsApp e tente de novo.`
               : "Sem conexão com o servidor para enviar o teste. Confira a internet e tente de novo.";
         }
         toast({ title: "Teste não enviado", description: message, variant: "destructive" });

@@ -45,6 +45,30 @@ async function signProvisionJwt(secret: string, company_id?: string, email?: str
   return `${signingInput}.${toBase64Url(sig)}`;
 }
 
+// A Flow API só aceita chave nova zf_live_ + 64 hex. Chave legada (ex.:
+// tmk_...) gravada por cima de uma válida quebrava sync/envio com 401 cru.
+const FLOW_API_KEY_RX = /^zf_live_[0-9a-f]{64}$/i;
+function isValidFlowApiKey(key: unknown): boolean {
+  return typeof key === "string" && FLOW_API_KEY_RX.test(key.trim());
+}
+function flowKeyFormatLabel(key: unknown): string {
+  if (typeof key !== "string" || !key.trim()) return "ausente";
+  if (key.startsWith("tmk_")) return "legada (tmk_)";
+  if (key.startsWith("zf_live_")) return "zf_live_ com tamanho/formato inválido";
+  return "formato desconhecido";
+}
+function pickString(...values: unknown[]): string | null {
+  for (const v of values) if (typeof v === "string" && v.trim()) return v.trim();
+  return null;
+}
+function pickScopes(...values: unknown[]): string[] | null {
+  for (const v of values) {
+    if (Array.isArray(v) && v.every((x) => typeof x === "string")) return v as string[];
+    if (typeof v === "string" && v.trim()) return v.split(/[\s,]+/).filter(Boolean);
+  }
+  return null;
+}
+
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { 
@@ -101,7 +125,7 @@ serve(async (req) => {
     }
 
     if (!isAuthorized) {
-      return new Response(JSON.stringify({ error: "Não autorizado" }), {
+      return new Response(JSON.stringify({ success: false, error: "Não autorizado", message: "Não autorizado a provisionar o Flow." }), {
         status: 403,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
@@ -140,7 +164,7 @@ serve(async (req) => {
     }
 
     if (!email || !slug || !company_id) {
-      return new Response(JSON.stringify({ error: "Campos obrigatórios ausentes" }), {
+      return new Response(JSON.stringify({ success: false, error: "Campos obrigatórios ausentes", message: "Campos obrigatórios ausentes (email, slug, company_id)." }), {
         status: 400,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
@@ -224,7 +248,7 @@ serve(async (req) => {
     console.log(`[Provisioning] Invocado para ${email} (${slug})`);
     
     if (!embedSharedSecret) {
-      return new Response(JSON.stringify({ success: false, error: "Configuração incompleta: EMBED_SHARED_SECRET faltando." }), {
+      return new Response(JSON.stringify({ success: false, error: "Configuração incompleta: EMBED_SHARED_SECRET faltando.", message: "Configuração incompleta: EMBED_SHARED_SECRET faltando no Booking." }), {
         status: 500,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
@@ -236,15 +260,21 @@ serve(async (req) => {
     // Helper for logging integration
     const logIntegration = async (direction: string, endpoint: string, request: any, response: any, status: number) => {
       try {
-        const safeRequest = request && typeof request === "object"
-          ? Object.fromEntries(Object.entries(request).filter(([key]) => !["password", "password_hash"].includes(key)))
-          : request;
+        const stripSecrets = (value: any): any => {
+          if (!value || typeof value !== "object") return value;
+          if (Array.isArray(value)) return value.map(stripSecrets);
+          return Object.fromEntries(Object.entries(value)
+            .filter(([key]) => !["password", "password_hash", "api_key", "flow_api_key"].includes(key))
+            .map(([key, v]) => [key, stripSecrets(v)]));
+        };
+        const safeRequest = stripSecrets(request);
+        const safeResponse = stripSecrets(response);
         await supabaseClient.from("integration_logs").insert({
           company_id,
           direction,
           endpoint,
           request_payload: safeRequest,
-          response_payload: response,
+          response_payload: safeResponse,
           status_code: status,
           system: "zailom-flow"
         });
@@ -289,7 +319,8 @@ serve(async (req) => {
       await logIntegration("OUTBOUND", "/provision-account", flowPayload, { raw: responseText }, flowResponse.status);
       return new Response(JSON.stringify({ 
         success: false, 
-        error: "Resposta inválida do Flow (não é JSON)", 
+        error: "Resposta inválida do Flow (não é JSON)",
+        message: "O Flow respondeu em formato inválido ao provisionar. Tente de novo; se repetir, confira o serviço do Flow.",
         status: flowResponse.status,
         details: responseText.substring(0, 200) 
       }), {
@@ -303,8 +334,9 @@ serve(async (req) => {
     if (!flowResponse.ok) {
       return new Response(JSON.stringify({ 
         success: false, 
-        error: result.error || result.message || "Erro no Flow", 
-        details: result 
+        error: result.error || result.message || "Erro no Flow",
+        message: result.message || result.error || "O Flow recusou o provisionamento.",
+        details: { code: result.code ?? result.error_code ?? null, status: flowResponse.status },
       }), {
         status: flowResponse.status,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -313,53 +345,110 @@ serve(async (req) => {
 
     console.log("[Provisioning] Sucesso retornado pelo Flow Builder");
 
-    // Salvar/Atualizar dados da integração no Booking
+    // Salvar/Atualizar dados da integração no Booking.
+    // A chave que volta do Flow é validada ANTES de gravar: formato
+    // inválido/legado nunca sobrescreve uma chave válida já salva; sem
+    // válida anterior, o vínculo do workspace é salvo sem chave inválida
+    // e o retorno é erro específico (não "sucesso" que quebra no sync).
+    const candidateKey = pickString(result.api_key, result.flow_api_key,
+      result.data?.api_key, result.data?.flow_api_key);
+    const candidateBase = pickString(result.flow_api_base_url, result.api_base_url,
+      result.base_url, result.data?.flow_api_base_url, result.data?.api_base_url, result.data?.base_url);
+    const candidateScopes = pickScopes(result.scopes, result.flow_scopes,
+      result.data?.scopes, result.data?.flow_scopes);
+    const workspaceId = pickString(result.workspace_id, result.data?.workspace_id);
+    const flowUserId = pickString(result.user_id, result.data?.user_id);
+
+    const { data: existingLink } = await supabaseClient
+      .from("chatbot_integration")
+      .select("flow_api_key, flow_api_base_url, flow_scopes")
+      .eq("company_id", company_id).maybeSingle();
+    const existingKey = pickString(existingLink?.flow_api_key);
+    const candidateValid = isValidFlowApiKey(candidateKey);
+    const existingValid = isValidFlowApiKey(existingKey);
+    const effectiveKey = candidateValid ? candidateKey : (existingValid ? existingKey : null);
+    const keptExistingKey = !candidateValid && existingValid;
+
+    const linkPayload: Record<string, unknown> = {
+      company_id,
+      builder_workspace_slug: slug,
+      builder_base_url: flowBaseUrl,
+      is_active: true,
+      talkmap_provisioned: true,
+      talkmap_provisioned_at: new Date().toISOString(),
+      external_plan_reference: embed_plan_tier,
+      sync_status: effectiveKey ? 'synced' : 'error',
+      last_synced_at: new Date().toISOString(),
+    };
+    if (workspaceId) linkPayload.flow_workspace_id = workspaceId;
+    if (flowUserId) {
+      linkPayload.flow_user_id = flowUserId;
+      linkPayload.external_account_id = flowUserId;
+    }
+    if (candidateValid) {
+      linkPayload.flow_api_key = candidateKey;
+      linkPayload.api_key_prefix = candidateKey!.substring(0, 12);
+    } else if (!existingKey) {
+      // Sem chave anterior: não grava a inválida que veio do Flow.
+      linkPayload.flow_api_key = null;
+    }
+    // candidate inválida + existente (válida ou legada): flow_api_key e
+    // api_key_prefix ficam fora do upsert, ou seja, intactos.
+    if (candidateBase) linkPayload.flow_api_base_url = candidateBase;
+    if (candidateScopes) linkPayload.flow_scopes = candidateScopes;
+
     const { error: dbError } = await supabaseClient
       .from("chatbot_integration")
-      .upsert({
-        company_id,
-        api_key_prefix: result.api_key?.substring(0, 8),
-        builder_workspace_slug: slug,
-        builder_base_url: flowBaseUrl,
-        is_active: true,
-        talkmap_provisioned: true,
-        talkmap_provisioned_at: new Date().toISOString(),
-        flow_workspace_id: result.workspace_id,
-        flow_api_key: result.api_key,
-        flow_user_id: result.user_id,
-        external_account_id: result.user_id, // Mapping as per requirement
-        external_plan_reference: embed_plan_tier,
-        sync_status: 'synced',
-        last_synced_at: new Date().toISOString(),
-      }, { onConflict: 'company_id' });
+      .upsert(linkPayload, { onConflict: 'company_id' });
 
     if (dbError) {
       console.error("[Provisioning] Flow provisionado, mas falhou ao persistir chatbot_integration:", dbError);
       return new Response(JSON.stringify({
         success: false,
         error: "O Flow criou/sincronizou o workspace, mas o Booking não conseguiu salvar o vínculo em chatbot_integration.",
+        message: "O Flow criou/sincronizou o workspace, mas o Booking não conseguiu salvar o vínculo. Tente provisionar de novo.",
         details: dbError.message,
         code: dbError.code,
-        workspace_id: result.workspace_id,
-        user_id: result.user_id,
+        workspace_id: workspaceId,
+        user_id: flowUserId,
       }), {
         status: 500,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
-    return new Response(JSON.stringify({ 
-      success: true, 
-      workspace_id: result.workspace_id,
-      user_id: result.user_id,
-      api_key: result.api_key
+    if (!effectiveKey) {
+      const message = `O Flow provisionou o workspace, mas devolveu uma chave de API em formato inválido (${flowKeyFormatLabel(candidateKey)}): a Flow API só aceita chave nova no formato zf_live_ seguido de 64 caracteres hexadecimais. A chave inválida devolvida não foi gravada; gere uma chave nova no Flow e salve em Integração, ou corrija o provisionamento do Flow e tente de novo.`;
+      console.error("[Provisioning]", message);
+      return new Response(JSON.stringify({
+        success: false,
+        error: message,
+        message,
+        code: candidateKey ? "flow_api_key_invalid_format" : "flow_api_key_missing",
+        workspace_id: workspaceId,
+        user_id: flowUserId,
+      }), {
+        status: 502,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    return new Response(JSON.stringify({
+      success: true,
+      workspace_id: workspaceId,
+      user_id: flowUserId,
+      api_key: effectiveKey,
+      ...(keptExistingKey ? {
+        warning: "flow_api_key_kept_existing",
+        message: `O Flow devolveu uma chave em formato inválido (${flowKeyFormatLabel(candidateKey)}); a chave válida já salva foi mantida e não foi sobrescrita.`,
+      } : {}),
     }), {
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
 
   } catch (error) {
     console.error("Erro fatal no provisionamento:", error);
-    return new Response(JSON.stringify({ error: error.message }), {
+    return new Response(JSON.stringify({ success: false, error: error.message, message: error.message }), {
       status: 500,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
