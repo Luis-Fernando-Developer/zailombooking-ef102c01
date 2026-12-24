@@ -36,6 +36,11 @@ export function bookingStatusErrorMessage(error: any): string {
   if (haystack.includes("booking_finalize_status_only")) {
     return "Ao cancelar, concluir ou marcar não compareceu, apenas o status pode ser alterado.";
   }
+  if (code === "42703" || code === "42P01" || code === "42883" ||
+      haystack.includes("has no field") ||
+      haystack.includes("does not exist")) {
+    return "O servidor está com uma versão desatualizada desta confirmação. Avise o suporte para reaplicar a atualização do sistema e tente de novo depois.";
+  }
   if (code === "42501" ||
       haystack.includes("permission denied") ||
       haystack.includes("row-level security") ||
