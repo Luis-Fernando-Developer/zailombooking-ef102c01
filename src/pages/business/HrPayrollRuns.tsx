@@ -58,6 +58,7 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { supabase } from "@/lib/supabaseClient";
+import { findPartnerForEmployee } from "@/lib/peopleRoles";
 import { fetchEmployeeRestDates } from "@/lib/api/schedules";
 import {
   averageMonthlyCommission, referenceMonths, summarizeCommissions,
@@ -151,7 +152,7 @@ import {
 
 interface Company { id: string; name: string; slug: string; owner_email: string | null }
 interface Employee {
-  id: string; name: string; employee_type: string; is_active: boolean | null;
+  id: string; name: string; role?: string | null; email?: string | null; user_id?: string | null; employee_type: string; is_active: boolean | null;
   termination_effective_date: string | null;
   org_group_id: string | null; org_position_id: string | null; org_function_id: string | null;
   base_salary_override: number | null; overtime_hour_value_override: number | null;
@@ -371,7 +372,7 @@ export default function HrPayrollRuns() {
   const loadAll = useCallback(async (companyId: string) => {
     const [empRes, runRes, vacRes, termRes, patRes, patSegRes] = await Promise.all([
       supabase.from("employees")
-        .select("id,name,employee_type,is_active,termination_effective_date,org_group_id,org_position_id,org_function_id,base_salary_override,overtime_hour_value_override,registration_number,admission_date,created_at,dependents_count,uses_transport_voucher,fgts_balance_reported")
+        .select("id,name,role,email,user_id,employee_type,is_active,termination_effective_date,org_group_id,org_position_id,org_function_id,base_salary_override,overtime_hour_value_override,registration_number,admission_date,created_at,dependents_count,uses_transport_voucher,fgts_balance_reported")
         .eq("company_id", companyId).eq("employee_type", "fixo").neq("role", "owner").order("name"),
       supabase.from("payroll_runs").select("*").eq("company_id", companyId)
         .order("competence_year", { ascending: false }).order("competence_month", { ascending: false }).order("created_at", { ascending: false }),
@@ -380,7 +381,21 @@ export default function HrPayrollRuns() {
       supabase.from("employee_paternity_leaves").select("*").eq("company_id", companyId).order("start_date", { ascending: false }),
       supabase.from("employee_paternity_leave_segments").select("*").eq("company_id", companyId).order("start_date"),
     ]);
-    if (!empRes.error) setEmployees((empRes.data || []) as Employee[]);
+    if (!empRes.error) {
+      // Dono/socio/investidor fora da folha de fixos (2327): pro-labore,
+      // lucro pela cota e/ou percentual como autonomo, nunca salario.
+      const partnersRes = await (supabase as any)
+        .from("company_partners")
+        .select("id,employee_id,user_id,email,partner_kind,active")
+        .eq("company_id", companyId)
+        .eq("active", true);
+      const partners = partnersRes.error ? [] : partnersRes.data || [];
+      setEmployees(
+        ((empRes.data || []) as Employee[]).filter(
+          (emp) => !findPartnerForEmployee(emp as any, partners),
+        ),
+      );
+    }
     if (!runRes.error) setRuns((runRes.data || []) as Run[]);
     if (!vacRes.error) setVacations((vacRes.data || []) as Vacation[]);
     if (!termRes.error) setTerminations((termRes.data || []) as Termination[]);

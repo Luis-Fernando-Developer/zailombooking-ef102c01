@@ -72,6 +72,7 @@ import {
   type HrSalaryAdditional,
 } from "@/lib/hrSalary";
 import { summarizeCommissions, type CommissionEntry } from "@/lib/serviceCommission";
+import { findPartnerForEmployee, shouldShowFixedSalary, type PartnerIdentityLike } from "@/lib/peopleRoles";
 
 interface Company {
   id: string;
@@ -92,6 +93,8 @@ interface PayrollEmployee {
   base_salary_override: number | null;
   avatar_url: string | null;
   registration_number: number | null;
+  email?: string | null;
+  user_id?: string | null;
 }
 
 /** Campo de dinheiro que salva ao sair do campo (onBlur), travando enquanto salva. */
@@ -437,6 +440,7 @@ export default function HrPayrollSettings() {
   const [userRole, setUserRole] = useState("employee");
   const [loading, setLoading] = useState(true);
   const [employees, setEmployees] = useState<PayrollEmployee[]>([]);
+  const [partners, setPartners] = useState<PartnerIdentityLike[]>([]);
   const [monthCommissions, setMonthCommissions] = useState<CommissionEntry[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [syncResult, setSyncResult] = useState<{
@@ -522,8 +526,14 @@ export default function HrPayrollSettings() {
     setMonthCommissions(((commissionRows || []) as CommissionEntry[]).map((c) => ({
       ...c, amount: Number(c.amount), rule_value: c.rule_value == null ? null : Number(c.rule_value),
     })));
+    const partnersRes = await (supabase as any)
+      .from("company_partners")
+      .select("id,employee_id,user_id,email,partner_kind,active")
+      .eq("company_id", companyId)
+      .eq("active", true);
+    setPartners(partnersRes.error ? [] : ((partnersRes.data || []) as PartnerIdentityLike[]));
     const baseColumns =
-      "id,name,role,employee_type,is_active,termination_effective_date,org_group_id,org_position_id,org_function_id,base_salary_override,avatar_url";
+      "id,name,role,employee_type,is_active,termination_effective_date,org_group_id,org_position_id,org_function_id,base_salary_override,avatar_url,email,user_id";
     // Matrícula só existe depois da migration 2276; sem ela, carrega
     // sem o número em vez de quebrar a tela.
     const full = await supabase
@@ -680,8 +690,16 @@ export default function HrPayrollSettings() {
     monthCommissions,
   ]);
 
-  const fixedRows = employeeRows.filter((row) => row.employee.employee_type === "fixo" && row.employee.role !== "owner");
-  const autonomousRows = employeeRows.filter((row) => row.employee.employee_type !== "fixo");
+  // Dono/socio/investidor nao entra na reserva nem na folha de fixos
+  // (mesma regra do hr_sync_salary_reserves, migration 2327).
+  const fixedRows = employeeRows.filter((row) =>
+    shouldShowFixedSalary(row.employee, findPartnerForEmployee(row.employee, partners)),
+  );
+  const autonomousRows = employeeRows.filter(
+    (row) =>
+      row.employee.employee_type !== "fixo" &&
+      !findPartnerForEmployee(row.employee, partners),
+  );
   const monthlyTotal = useMemo(() => {
     let total = 0;
     let count = 0;
