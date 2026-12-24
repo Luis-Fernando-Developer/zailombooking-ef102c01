@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -37,8 +37,13 @@ export function SelfEditEmployeeDialog({ employee, open, onOpenChange, onEmploye
     phone: "",
   });
 
+  // Inicializa só ao abrir (ou trocar de colaborador): objeto novo a cada
+  // render não pode apagar o que foi digitado e ainda não salvo.
+  const initializedForRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!open || !employee) return;
+    if (!open) { initializedForRef.current = null; return; }
+    if (!employee || initializedForRef.current === employee.id) return;
+    initializedForRef.current = employee.id;
     const fallback = splitFullName(employee.name || "");
     setFormData({
       first_name: employee.first_name ?? fallback.first_name,

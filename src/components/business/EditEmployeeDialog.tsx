@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -76,8 +76,15 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
   const [salaryData, setSalaryData] = useState<SalaryData | null>(null);
   const [formData, setFormData] = useState({ first_name: "", second_name: "", last_name: "", nickname: "", email: "", phone: "", role: "employee" as string, employee_type: "fixo" as string, is_active: true, services: [] as string[], system_profile_id: "", performs_client_service: true, admission_date: "", dependents_count: "0", uses_transport_voucher: true, fgts_balance_reported: "" });
 
+  // Inicializa só ao abrir (ou trocar de colaborador). A página passa um
+  // objeto employee novo a cada render; sem esta trava o efeito rodava de
+  // novo e apagava o que foi digitado e ainda não salvo (ex.: WhatsApp
+  // para avisos e a autorização voltavam vazios/desligados após um erro).
+  const initializedForRef = useRef<string | null>(null);
   useEffect(() => {
-    if (open && employee) {
+    if (!open) { initializedForRef.current = null; return; }
+    if (open && employee && initializedForRef.current !== employee.id) {
+      initializedForRef.current = employee.id;
       const fallback = splitFullName(employee.name || "");
       setSelectedPermissions([]); setSelectedPreset("");
       setHrChain({

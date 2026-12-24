@@ -37,10 +37,20 @@ export function EmployeeWhatsappNoticeFields({ employeeId, value, onChange }: {
   const error = whatsappPhoneError(value.phone);
   const valid = !!normalizeWhatsappPhone(value.phone);
 
+  // O que falta para poder testar, em português e na tela (não só no toast):
+  // botão desabilitado sem explicação no celular não diz o que corrigir.
+  const missing: string[] = [];
+  if (!value.phone.trim()) missing.push("preencher o WhatsApp do profissional (DDD + número)");
+  else if (!valid) missing.push("corrigir o número: informe DDD + número válido, ex.: (11) 99999-9999");
+  if (!value.optIn) missing.push("ligar \"Profissional autorizou receber os avisos neste número\"");
+  const canTest = missing.length === 0;
+
   const sendTest = async () => {
     if (!employeeId || testing) return;
-    if (!valid) {
-      toast({ title: "Número inválido", description: error ?? "Informe DDD + número.", variant: "destructive" });
+    if (!canTest) {
+      toast({ title: "Falta para enviar o teste",
+        description: `Para enviar o teste, falta: ${missing.join("; ")}.`,
+        variant: "destructive" });
       return;
     }
     setTesting(true);
@@ -48,14 +58,33 @@ export function EmployeeWhatsappNoticeFields({ employeeId, value, onChange }: {
       const { data, error: fnError } = await supabase.functions.invoke("employee-whatsapp-test", {
         body: { employee_id: employeeId, phone: value.phone },
       });
-      if (fnError) throw fnError;
+      if (fnError) {
+        // A função responde o motivo em português no corpo, mesmo com
+        // status de erro (401/403/500): ler esse corpo em vez de esconder
+        // tudo num "tente de novo" genérico.
+        let message = "";
+        const ctx = (fnError as any)?.context;
+        try { message = (await ctx?.clone?.().json())?.message ?? ""; } catch { /* corpo não-JSON */ }
+        if (!message) {
+          const status = ctx?.status;
+          message = status === 401
+            ? "Sessão expirada. Entre de novo e tente outra vez."
+            : status
+              ? `O servidor recusou o teste (erro ${status}). Confira se o WhatsApp da empresa está conectado em Integração WhatsApp e tente de novo.`
+              : "Sem conexão com o servidor para enviar o teste. Confira a internet e tente de novo.";
+        }
+        toast({ title: "Teste não enviado", description: message, variant: "destructive" });
+        return;
+      }
       toast({
         title: data?.ok ? "Teste enviado" : "Teste não enviado",
         description: data?.message ?? "Confira o WhatsApp do profissional.",
         variant: data?.ok ? undefined : "destructive",
       });
     } catch {
-      toast({ title: "Teste não enviado", description: "Não foi possível enviar agora. Tente de novo.", variant: "destructive" });
+      toast({ title: "Teste não enviado",
+        description: "Sem conexão com o servidor para enviar o teste. Confira a internet e tente de novo. O número digitado foi mantido.",
+        variant: "destructive" });
     } finally { setTesting(false); }
   };
 
@@ -75,12 +104,17 @@ export function EmployeeWhatsappNoticeFields({ employeeId, value, onChange }: {
             value={value.phone}
             onChange={(e) => onChange({ ...value, phone: e.target.value })} />
           {employeeId && (
-            <Button type="button" variant="outline" disabled={testing || !valid} onClick={sendTest}>
+            <Button type="button" variant="outline" disabled={testing} onClick={sendTest}>
               {testing ? "Enviando…" : "Enviar teste"}
             </Button>
           )}
         </div>
         {error && <p className="text-xs text-destructive">{error}</p>}
+        {employeeId && !canTest && (
+          <p className="text-xs text-muted-foreground">
+            Para enviar o teste, falta: {missing.join("; ")}.
+          </p>
+        )}
       </div>
       <label className="flex items-center justify-between gap-3 text-sm">
         <span>Profissional autorizou receber os avisos neste número</span>

@@ -28,22 +28,35 @@ async function sendWhatsApp(supabase: any, companyId: string, to: string, messag
       .select("flow_api_key, flow_api_base_url, flow_selected_instance_name, flow_default_bot_id, flow_event_bots")
       .eq("company_id", companyId).maybeSingle();
     if (!cb?.flow_api_key) return { via: "flow", ok: false, error: "flow_not_configured" };
+    // Sem nenhum número da empresa conectado, o envio pelo Flow só pode
+    // falhar: dizer isso em vez de tentar e devolver erro genérico.
+    const { data: connectedInst } = await supabase.from("whatsapp_instances")
+      .select("id").eq("company_id", companyId).eq("status", "connected").limit(1).maybeSingle();
+    if (!connectedInst) return { via: "flow", ok: false, error: "no_connected_instance" };
+    if (!cb.flow_selected_instance_name && !cb.flow_default_bot_id) {
+      return { via: "flow", ok: false, error: "flow_instance_not_selected" };
+    }
     const eventBots = (cb.flow_event_bots ?? {}) as Record<string, string>;
     const botId = (eventKey && eventBots[eventKey]) || cb.flow_default_bot_id;
     const base = (cb.flow_api_base_url || "https://api-flowbuilder.zailom.com/functions/v1/flow-api").replace(/\/$/, "");
-    const res = await fetch(`${base}/v1/messages/send`, {
+    let res: Response;
+    try {
+      res = await fetch(`${base}/v1/messages/send`, {
       method: "POST",
       headers: {
         "Authorization": `Bearer ${cb.flow_api_key}`,
         "x-flow-api-key": cb.flow_api_key,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        instance: cb.flow_selected_instance_name,
-        bot_id: botId,
-        to: cleanTo, text: message,
-      }),
-    });
+        body: JSON.stringify({
+          instance: cb.flow_selected_instance_name,
+          bot_id: botId,
+          to: cleanTo, text: message,
+        }),
+      });
+    } catch {
+      return { via: "flow", ok: false, error: "flow_unreachable" };
+    }
     const respBody = await res.text().then((t) => { try { return JSON.parse(t); } catch { return t; }});
     if (res.ok) await supabase.rpc("whatsapp_bump_usage", { p_company: companyId });
     return { via: "flow", ok: res.ok, status: res.status, response: respBody, bot_id: botId };
@@ -65,11 +78,16 @@ async function sendWhatsApp(supabase: any, companyId: string, to: string, messag
     return { via: "direct", ok: false, error: "instance_channel_disabled" };
   }
 
-  const res = await fetch(`${WA_BASE}/v1/instances/${inst.wa_instance_id}/message/sendText`, {
-    method: "POST",
-    headers: { "Authorization": `Bearer ${apiKey}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ number: cleanTo, text: message }),
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${WA_BASE}/v1/instances/${inst.wa_instance_id}/message/sendText`, {
+      method: "POST",
+      headers: { "Authorization": `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ number: cleanTo, text: message }),
+    });
+  } catch {
+    return { via: "direct", ok: false, error: "wa_service_unreachable" };
+  }
   const respBody = await res.text().then((t) => { try { return JSON.parse(t); } catch { return t; }});
   if (res.ok) await supabase.rpc("whatsapp_bump_usage", { p_company: companyId });
   return { via: "direct", ok: res.ok, status: res.status, response: respBody };
@@ -122,18 +140,26 @@ serve(async (req) => {
       "É neste WhatsApp que você vai receber os avisos dos seus agendamentos: novo, cancelado, alterado e cliente que chegou.";
     const wa = await sendWhatsApp(admin, emp.company_id, normalized, text, "employee_booking_created");
     if (wa.ok) return json({ ok: true, via: wa.via, message: "Mensagem de teste enviada. Confira o WhatsApp do profissional." });
+    const providerText = JSON.stringify((wa as any).response ?? "").toLowerCase();
+    const disconnected = /disconnect|offline|not.?connected|desconectad|instance.*(close|closed)|connection.*close/.test(providerText);
     const reasons: Record<string, string> = {
       message_limit_reached: "Limite de mensagens do plano atingido neste mês.",
-      channel_disabled: "O WhatsApp da empresa está desligado nas configurações.",
+      channel_disabled: "O WhatsApp da empresa está desligado nas configurações de Integração WhatsApp.",
       flow_not_configured: "O canal Flow da empresa ainda não foi configurado.",
+      flow_instance_not_selected: "Nenhum número/bot do Flow foi selecionado para os avisos. Selecione em Integração WhatsApp e tente de novo.",
+      flow_unreachable: "Não foi possível falar com o Flow agora. Tente de novo em instantes.",
       wa_service_not_provisioned: "O WhatsApp da empresa ainda não foi ativado.",
-      no_connected_instance: "Nenhum número da empresa está conectado no momento.",
+      wa_service_unreachable: "Não foi possível falar com o serviço de WhatsApp agora. Tente de novo em instantes.",
+      no_connected_instance: "O WhatsApp da empresa está desconectado: nenhum número conectado no momento. Reconecte em Integração WhatsApp (ler o QR Code de novo) e tente outra vez.",
       instance_channel_disabled: "O número da empresa está com o envio desligado.",
     };
-    return json({ ok: false, via: wa.via, error: wa.error,
-      message: reasons[wa.error ?? ""] ?? "Não foi possível enviar agora. Confira se o número tem WhatsApp e tente de novo." });
+    const message = disconnected
+      ? reasons.no_connected_instance
+      : reasons[wa.error ?? ""] ??
+        `O envio foi recusado${(wa as any).status ? ` (erro ${(wa as any).status} do canal ${(wa as any).via === "flow" ? "Flow" : "WhatsApp"})` : ""}. Confira se o WhatsApp da empresa está conectado e se o número do profissional tem WhatsApp.`;
+    return json({ ok: false, via: wa.via, error: disconnected ? "no_connected_instance" : wa.error, message });
   } catch (e: any) {
     console.error("[employee-whatsapp-test]", e?.message ?? e);
-    return json({ ok: false, message: "Erro ao enviar o teste. Tente de novo." }, 500);
+    return json({ ok: false, message: "Erro interno ao enviar o teste. O número digitado foi mantido; tente de novo e, se repetir, confira a conexão em Integração WhatsApp." }, 500);
   }
 });
