@@ -1,32 +1,40 @@
--- 2333: profissional agendável = realiza serviço + escala/disponibilidade.
+-- 2333: bookable professional = performs service + schedule/availability.
+-- Real live schema names are English only: public.companies,
+-- public.employees, public.company_partners,
+-- public.company_schedule_settings. There is no Portuguese-named
+-- table in this schema; if a translated table name appears in the
+-- SQL editor, the transfer was corrupted: stop and re-transfer.
 --
--- Defeitos (24/12/2026, empresa teste):
--- 1) Dono com escala 5x2 aprovada e "disponível para serviço" ligado em
---    Sócios não aparecia no agendamento: o toggle do sócio
---    (company_partners.available_for_service) e o do colaborador
---    (employees.performs_client_service) são a mesma coisa, mas ninguém
---    sincronizava; o agendamento lê o do colaborador, que estava desligado.
--- 2) Funcionário sem escala aparecia na lista de profissionais: a lista
---    só filtrava performs_client_service + vínculo com o serviço. O front
---    passa a filtrar por list_available_dates (dia com slot real na
---    janela: escala aprovada do fixo/dono ou disponibilidade do
---    autônomo); esta migration dá o suporte no banco.
--- 3) Hoje não selecionável: com o dono fora da lista, sobrava o
---    funcionário de folga hoje. Hoje entra na janela e é selecionável
---    quando há slot futuro que cabe o serviço (get_available_slots já
---    corta horário passado e duração que não cabe no fim da jornada).
---
--- O que faz, idempotente e só com objetos confirmados no vivo:
--- - Backfill da sincronia (OR dos dois toggles para vínculo ativo).
--- - Triggers mantendo os dois toggles iguais nos dois sentidos.
--- - list_available_dates ganha p_ignore_min_advance (default false,
---   contrato antigo intacto) para o agendamento manual da empresa, que
---   já ignorava a antecedência mínima nos slots.
+-- 1) Partner toggle company_partners.available_for_service and
+--    employee toggle employees.performs_client_service are the same
+--    fact; booking reads the employee one. Backfill + sync triggers.
+-- 2) list_available_dates gains p_ignore_min_advance (default false,
+--    old contract intact) for manual booking by the business.
+-- Idempotent.
 
 BEGIN;
 
+-- Pre-check: only real live objects; abort clearly if any is absent.
+DO $$
+DECLARE
+  v_missing text;
+BEGIN
+  SELECT string_agg(name, ', ') INTO v_missing
+  FROM unnest(ARRAY[
+    'public.companies',
+    'public.employees',
+    'public.company_partners',
+    'public.company_schedule_settings'
+  ]) AS name
+  WHERE to_regclass(name) IS NULL;
+  IF v_missing IS NOT NULL THEN
+    RAISE EXCEPTION '2333 aborted, real objects missing in live db: %', v_missing;
+  END IF;
+END $$;
+
+
 -- ------------------------------------------------------------------
--- 1) Backfill: sócio disponível para serviço atende clientes.
+-- 1) Backfill: partner available for service serves clients.
 -- ------------------------------------------------------------------
 UPDATE public.employees e
    SET performs_client_service = TRUE
@@ -47,8 +55,8 @@ UPDATE public.company_partners p
    AND p.available_for_service IS DISTINCT FROM TRUE;
 
 -- ------------------------------------------------------------------
--- 2) Sincronia permanente nos dois sentidos (sem recursão: só grava
---    quando o outro lado está diferente).
+-- 2) Permanent sync both ways (no recursion: writes only when the
+--    other side differs).
 -- ------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.sync_partner_service_availability()
 RETURNS trigger
@@ -100,9 +108,9 @@ WHEN (OLD.performs_client_service IS DISTINCT FROM NEW.performs_client_service)
 EXECUTE FUNCTION public.sync_employee_service_availability();
 
 -- ------------------------------------------------------------------
--- 3) list_available_dates com p_ignore_min_advance opcional.
---    Corpo da 2042; hoje entra na janela e só é devolvido com slot
---    futuro que cabe o serviço.
+-- 3) list_available_dates with optional p_ignore_min_advance.
+--    Body from 2042; today is in the window and is only returned
+--    with a future slot that fits the service.
 -- ------------------------------------------------------------------
 DROP FUNCTION IF EXISTS public.list_available_dates(UUID, UUID, UUID, DATE, DATE);
 
@@ -164,7 +172,7 @@ $function$;
 GRANT EXECUTE ON FUNCTION public.list_available_dates(UUID, UUID, UUID, DATE, DATE, BOOLEAN)
   TO authenticated, anon, service_role;
 
--- Prova: nenhum vínculo ativo divergente depois do backfill.
+-- Proof: no active link diverges after the backfill.
 DO $$
 BEGIN
   IF EXISTS (
@@ -176,7 +184,7 @@ BEGIN
        AND p.available_for_service = TRUE
        AND e.performs_client_service IS DISTINCT FROM TRUE
   ) THEN
-    RAISE EXCEPTION '2333: socio disponivel para servico sem performs_client_service';
+    RAISE EXCEPTION '2333: partner available for service without performs_client_service';
   END IF;
 END $$;
 
