@@ -17,11 +17,11 @@
 //     painel do funcionário: NÃO libera o PA nem chama o
 //     próximo; só marca o funcionário como em pausa temporária
 //     e impede a chamada automática enquanto ativa.
-//   - Ao finalizar um procedimento, o próximo cliente da fila
-//     daquele funcionário (presença registrada, ainda não
-//     chamado/atendido, hoje, ordem de horário/chegada) é
-//     chamado automaticamente para o PA atual dele, se o painel
-//     estiver ligado e ele não estiver em pausa temporária.
+//   - Só o profissional do agendamento chama os próprios
+//     clientes; dono/gestor não chama por outro. O próximo só
+//     libera depois que o cliente atual registra a saída na
+//     recepção (finalizar o procedimento não basta); aí, com o
+//     painel ligado e fora de pausa, ele é chamado para o PA.
 
 export type PunchType = "clock_in" | "break_start" | "break_end" | "clock_out";
 
@@ -249,43 +249,6 @@ export function queueForEmployee<T extends QueueBooking>(
     .filter(
       (b) =>
         b.employee_id === input.employeeId &&
-        b.booking_date === input.workDate &&
-        !!b.checked_in_at &&
-        !b.checked_out_at &&
-        ["pending", "confirmed"].includes(
-          String(b.booking_status ?? "").toLowerCase(),
-        ) &&
-        !called.has(b.id),
-    )
-    .slice()
-    .sort((a, b) => {
-      const timeA = a.booking_time ?? "99:99";
-      const timeB = b.booking_time ?? "99:99";
-      if (timeA !== timeB) return timeA < timeB ? -1 : 1;
-      const arrivedA = a.checked_in_at ?? "";
-      const arrivedB = b.checked_in_at ?? "";
-      if (arrivedA !== arrivedB) return arrivedA < arrivedB ? -1 : 1;
-      return 0;
-    });
-}
-
-/**
- * Fila da empresa inteira para gestor/dono: todos os profissionais,
- * mesma regra da fila individual (chegada registrada, aberto, hoje,
- * sem saída e ainda não chamado). Sem isso, o dono logado só via a
- * própria fila e o cliente de outro profissional sumia da tela.
- */
-export function queueForCompany<T extends QueueBooking>(
-  bookings: readonly T[],
-  input: {
-    workDate: string;
-    calledBookingIds: ReadonlySet<string> | readonly string[];
-  },
-): T[] {
-  const called = new Set(input.calledBookingIds);
-  return bookings
-    .filter(
-      (b) =>
         b.booking_date === input.workDate &&
         !!b.checked_in_at &&
         !b.checked_out_at &&

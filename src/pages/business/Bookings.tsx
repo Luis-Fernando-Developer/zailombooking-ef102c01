@@ -456,15 +456,18 @@ export default function BusinessBookings() {
 
 
   // Senha no papel (térmica): cliente sem internet / walk-in.
-  // Se a senha atual não está nesta tela, imprimir gera uma nova
-  // (a anterior para de valer) — avisado antes, nunca surpresa.
+  // Na busca da recepção (nome/CPF/senha) e no cartão, a senha
+  // atual vem junto e imprime a MESMA que o cliente recebeu.
+  // Só gera nova se ela não estiver disponível nesta tela —
+  // avisado antes, nunca surpresa.
   const printAttendance = async (
     bookingId: string,
     meta: { clientName: string; serviceName?: string | null; employeeName?: string | null; dateLabel?: string | null; timeLabel?: string | null },
     hasCode: boolean,
+    existingCode?: string | null,
   ) => {
     if (confirmationBusy) return;
-    let code = issuedCodes[bookingId];
+    let code = issuedCodes[bookingId] || existingCode || undefined;
     if (!code) {
       if (hasCode && !window.confirm(
         "Este agendamento já tem uma senha enviada ao cliente, mas ela não aparece nesta tela. Imprimir gera uma NOVA senha e a anterior para de valer. Continuar?",
@@ -852,7 +855,7 @@ export default function BusinessBookings() {
 
         {employee?.id && (
           <div className="w-full">
-            <EmployeeServicePointPicker companyId={company.id} companySlug={company.slug} employeeId={employee.id} canManageQueue={isCompanyOwner || hasPermission('bookings.manage_all')} />
+            <EmployeeServicePointPicker companyId={company.id} companySlug={company.slug} employeeId={employee.id} />
           </div>
         )}
 
@@ -925,6 +928,7 @@ export default function BusinessBookings() {
                       {row.booking_date ? formatDate(row.booking_date) : ''}
                       {row.booking_time ? ` às ${formatTime(row.booking_time)}` : ''}
                       {row.client_cpf ? ` · CPF ${row.client_cpf}` : ''}
+                      {row.attendance_code ? ` · Senha ${row.attendance_code}` : ''}
                     </p>
                     <div className="flex flex-wrap gap-2">
                       <Input
@@ -975,7 +979,7 @@ export default function BusinessBookings() {
                             employeeName: row.employee_name,
                             dateLabel: row.booking_date ? formatDate(row.booking_date) : null,
                             timeLabel: row.booking_time ? formatTime(row.booking_time) : null,
-                          }, !!row.has_attendance_code)}>
+                          }, !!row.has_attendance_code, row.attendance_code)}>
                           <Printer className="mr-1 h-4 w-4" /> Imprimir senha
                         </Button>
                       )}
@@ -1309,7 +1313,7 @@ export default function BusinessBookings() {
                                   clientName: booking.client?.name || 'Cliente',
                                   serviceName: booking.service?.name, employeeName: booking.employee?.name,
                                   dateLabel: formatDate(booking.booking_date), timeLabel: formatTime(booking.booking_time),
-                                }, !!attendanceCodes[booking.id])}>
+                                }, !!attendanceCodes[booking.id], booking.attendance_code)}>
                                 <Printer className="mr-1 h-4 w-4" /> Imprimir senha
                               </Button>
                             )}
