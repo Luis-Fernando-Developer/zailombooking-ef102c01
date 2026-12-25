@@ -199,7 +199,7 @@ Deno.serve(async (req) => {
       if (scope === "partner") {
         const { error } = await admin.from(table).update(patch).eq("id", partnerId);
         if (error) {
-          console.error("[ZAILOM_PAY_RECIPIENT] save error:", error.message);
+          console.error("[ZAILOM_PAY_RECIPIENT] save error:", error.code, error.message);
           throw new UserError(
             "O Zailom Pay respondeu, mas não foi possível gravar o vínculo aqui. Atualize o status para conferir antes de tentar de novo.",
             503,
@@ -214,7 +214,7 @@ Deno.serve(async (req) => {
         .from(table)
         .upsert({ ...base, ...patch }, { onConflict: ownerFilter.column });
       if (error) {
-        console.error("[ZAILOM_PAY_RECIPIENT] save error:", error.message);
+        console.error("[ZAILOM_PAY_RECIPIENT] save error:", error.code, error.message);
         throw new UserError(
           "O Zailom Pay respondeu, mas não foi possível gravar o vínculo aqui. Atualize o status para conferir antes de tentar de novo.",
           503,
