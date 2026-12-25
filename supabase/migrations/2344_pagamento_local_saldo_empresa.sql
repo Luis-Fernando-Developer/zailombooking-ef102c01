@@ -1,3 +1,5 @@
+-- DO NOT APPLY 2344: superseded by 2345_local_payment_company_balance_repair.sql
+-- (one self-contained repair; applying 2344 is no longer needed).
 -- 2344: destino certo do pagamento no local (correcao da 2343).
 -- Cartao na maquininha e Pix direto caem na conta da empresa:
 -- entram no saldo da empresa no ledger (company_balance), sem

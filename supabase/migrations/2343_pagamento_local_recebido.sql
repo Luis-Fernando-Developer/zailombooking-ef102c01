@@ -1,3 +1,5 @@
+-- DO NOT APPLY 2343: superseded by 2345_local_payment_company_balance_repair.sql
+-- (one self-contained repair; applying 2343 is no longer needed).
 -- 2343: confirmar recebimento de pagamento no local (foto 25/12).
 -- "Pagar na hora" ficava Pendente para sempre: nao havia como a
 -- recepcao marcar que o cliente pagou. Agora a RPC
