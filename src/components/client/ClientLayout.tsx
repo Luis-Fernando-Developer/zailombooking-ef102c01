@@ -555,8 +555,9 @@ export default function ClientLayout() {
                             {['awaiting', 'expired_no_presence'].includes(conf.status) && (
                               <>
                                 <p className="text-sm text-muted-foreground">
-                                  O procedimento foi realizado? Confirme para a empresa
-                                  registrar a conclusão, ou conteste se houve problema.
+                                  Sua saída foi registrada e enviamos o link de
+                                  confirmação por WhatsApp/e-mail. O procedimento foi
+                                  realizado? Confirme aqui mesmo, ou conteste se houve problema.
                                 </p>
                                 <div className="flex flex-wrap gap-2">
                                   <Button className="min-h-[44px]" disabled={busy}

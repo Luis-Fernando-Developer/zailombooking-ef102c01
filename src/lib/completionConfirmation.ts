@@ -205,3 +205,30 @@ export function attendanceCodeResultMessage(result: string): string | null {
       return null;
   }
 }
+
+/**
+ * Depois da saida registrada, a senha nao e mais pedida na tela:
+ * o cliente confirma pelo link enviado (WhatsApp/e-mail) ou na
+ * area dele. A senha so aparece antes da saida (chegada/saida).
+ */
+export function showCheckoutPassword(input: {
+  checkedOutAt?: string | null;
+  confirmationStatus?: string | null;
+}): boolean {
+  if (input.checkedOutAt) return false;
+  if (input.confirmationStatus === "confirmed") return false;
+  return true;
+}
+
+/** Link de confirmacao so faz sentido com saida registrada e
+ * comprovacao ainda aberta. */
+export function shouldSendConfirmationLink(input: {
+  bookingStatus: string;
+  checkedOutAt?: string | null;
+  confirmationStatus?: string | null;
+}): boolean {
+  return String(input.bookingStatus ?? "").toLowerCase() === "completed"
+    && Boolean(input.checkedOutAt)
+    && ["awaiting", "expired_no_presence"].includes(
+      String(input.confirmationStatus ?? ""));
+}

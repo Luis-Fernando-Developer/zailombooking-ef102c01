@@ -42,6 +42,11 @@ const EVENTS: { key: string; label: string; description: string; defaultTpl: str
     defaultTpl: "⏰ Olá {{client_name}}! Lembrete do seu agendamento em *{{company_name}}*.\n📋 {{service_name}} — {{employee_name}}\n📅 {{date}} às {{time}}",
   },
   {
+    key: "booking_completion_confirmation", label: "Confirmar procedimento (após a saída)",
+    description: "Enviado automaticamente ao cliente quando a saída é registrada sem a senha: link para ele confirmar que o procedimento foi realizado.",
+    defaultTpl: "✅ Olá {{client_name}}! Sua saída em *{{company_name}}* foi registrada.\n📋 {{service_name}} — {{employee_name}}\n📅 {{date}} às {{time}}\n\nConfirme que o procedimento foi realizado:\n{{confirmation_url}}",
+  },
+  {
     key: "payment_confirmed", label: "Pagamento confirmado",
     description: "Enviado quando o Zailom Pay confirma o pagamento do agendamento.",
     defaultTpl: "💳 Olá {{client_name}}! Recebemos o pagamento do seu agendamento em *{{company_name}}*.\n📋 {{service_name}} — {{employee_name}}\n📅 {{date}} às {{time}}",
@@ -53,7 +58,7 @@ const EVENTS: { key: string; label: string; description: string; defaultTpl: str
   },
 ];
 
-const VARS = ["client_name", "service_name", "employee_name", "date", "time", "company_name"];
+const VARS = ["client_name", "service_name", "employee_name", "date", "time", "company_name", "confirmation_url"];
 
 const LEGACY_EVENT_KEYS: Record<string, string> = {
   booking_pending: "booking.created",

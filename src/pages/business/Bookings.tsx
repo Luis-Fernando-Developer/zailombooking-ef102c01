@@ -42,6 +42,7 @@ import {
   attendanceCodeResultMessage,
   isAttendanceCode,
   normalizeAttendanceCode,
+  showCheckoutPassword,
 } from "@/lib/completionConfirmation";
 import { EmployeeServicePointPicker } from "@/components/business/EmployeeServicePointPicker";
 import { IntervalConflictAlerts } from "@/components/business/IntervalConflictAlerts";
@@ -100,7 +101,6 @@ export default function BusinessBookings() {
   const [confirmations, setConfirmations] = useState<Record<string, any>>({});
   const [attendanceCodes, setAttendanceCodes] = useState<Record<string, any>>({});
   const [issuedCodes, setIssuedCodes] = useState<Record<string, string>>({});
-  const [issued, setIssued] = useState<Record<string, { link: string }>>({});
   const [attendanceSearch, setAttendanceSearch] = useState("");
   const [attendanceResults, setAttendanceResults] = useState<any[] | null>(null);
   const [attendanceSearchBusy, setAttendanceSearchBusy] = useState(false);
@@ -448,20 +448,35 @@ export default function BusinessBookings() {
     }
   };
 
-  const issueConfirmation = async (bookingId: string) => {
+  // Link de confirmacao: enviado automaticamente apos a saida
+  // registrada (WhatsApp + e-mail + area do cliente). Este botao
+  // e so o reenvio manual pela equipe; o link e o mesmo.
+  const sendConfirmationLink = async (bookingId: string, force = false) => {
+    const { data, error } = await supabase.functions.invoke('notify-booking-event', {
+      body: { booking_id: bookingId, event_key: 'booking_completion_confirmation', force },
+    });
+    if (error) return { ok: false as const, error };
+    return { ok: true as const, data };
+  };
+
+  const resendConfirmationLink = async (bookingId: string) => {
     if (confirmationBusy) return;
     setConfirmationBusy(bookingId);
-    const { data, error } = await supabase.rpc('completion_confirmation_issue', {
-      p_booking_id: bookingId,
-    });
+    const result = await sendConfirmationLink(bookingId, true);
     setConfirmationBusy(null);
-    if (error || !data?.length || !data[0].token) {
-      toast({ title: "Não foi possível gerar o link", description: error?.message, variant: "destructive" });
+    if (!result.ok) {
+      toast({ title: "Não foi possível reenviar o link", description: result.error?.message, variant: "destructive" });
       return;
     }
-    const link = `${window.location.origin}/${slug}/confirmar-procedimento/${data[0].token}`;
-    setIssued(prev => ({ ...prev, [bookingId]: { link } }));
-    toast({ title: "Link gerado para o cliente", description: "Envie o link ao cliente para ele confirmar no celular dele." });
+    const sent = [result.data?.whatsapp?.ok && 'WhatsApp', result.data?.email?.ok && 'e-mail']
+      .filter(Boolean).join(' e ');
+    toast({
+      title: sent ? `Link reenviado por ${sent}` : "Link disponível na área do cliente",
+      description: sent
+        ? "O cliente clica no link e confirma; também pode confirmar na área dele."
+        : "WhatsApp/e-mail não saíram agora; o cliente ainda confirma na área dele.",
+    });
+    await refreshAfterAttendance();
   };
 
   const issueAttendanceCode = async (bookingId: string, regenerate = false) => {
@@ -561,14 +576,27 @@ export default function BusinessBookings() {
       return;
     }
     if (codeResultFailed(data)) return;
-    toast({
-      title: data === 'confirmed'
-        ? "Saída confirmada com a senha do cliente"
-        : "Saída registrada, aguardando confirmação do cliente",
-      description: data === 'confirmed'
-        ? "Presença e saída comprovadas: a comissão foi liberada."
-        : "Sem a senha, a comissão só nasce com a confirmação do cliente, do gestor ou do prazo automático (presença registrada).",
-    });
+    if (data === 'confirmed') {
+      toast({
+        title: "Saída confirmada com a senha do cliente",
+        description: "Presença e saída comprovadas: a comissão foi liberada.",
+      });
+    } else {
+      // Saida registrada sem senha: link de confirmacao vai
+      // automaticamente ao cliente (WhatsApp + e-mail) e fica na
+      // area dele. Falha de canal nao desfaz a saida.
+      const link = await sendConfirmationLink(bookingId);
+      const sent = link.ok
+        ? [link.data?.whatsapp?.ok && 'WhatsApp', link.data?.email?.ok && 'e-mail']
+            .filter(Boolean).join(' e ')
+        : '';
+      toast({
+        title: "Saída registrada, aguardando confirmação do cliente",
+        description: sent
+          ? `Link de confirmação enviado por ${sent}; o cliente clica e confirma, ou confirma na área dele.`
+          : "O cliente confirma na área dele; se precisar, reenvie o link no cartão do agendamento.",
+      });
+    }
     await refreshAfterAttendance();
   };
 
@@ -969,7 +997,14 @@ export default function BusinessBookings() {
                       {row.client_cpf ? ` · CPF ${row.client_cpf}` : ''}
                       {row.attendance_code ? ` · Senha ${row.attendance_code}` : ''}
                     </p>
+                    {row.checked_out_at && row.confirmation_status === 'awaiting' && (
+                      <p className="text-sm text-muted-foreground">
+                        Saída registrada: o link de confirmação foi enviado ao
+                        cliente (WhatsApp/e-mail) e está na área dele.
+                      </p>
+                    )}
                     <div className="flex flex-wrap gap-2">
+                      {!row.checked_out_at && (
                       <Input
                         aria-label="Senha de atendimento informada pelo cliente"
                         inputMode="numeric"
@@ -978,6 +1013,7 @@ export default function BusinessBookings() {
                         value={codeInputs[row.booking_id] || ''}
                         onChange={(e) => setCodeInputs(prev => ({ ...prev, [row.booking_id]: e.target.value }))}
                       />
+                      )}
                       {open && !row.checked_in_at && (
                         <>
                           <Button size="sm" className="min-h-[44px]" disabled={busy}
@@ -991,7 +1027,7 @@ export default function BusinessBookings() {
                         </>
                       )}
                       {(open || row.booking_status === 'completed') &&
-                        row.confirmation_status !== 'confirmed' && (
+                        showCheckoutPassword({ checkedOutAt: row.checked_out_at, confirmationStatus: row.confirmation_status }) && (
                         <>
                           <Button size="sm" className="min-h-[44px]" disabled={busy}
                             onClick={() => confirmCheckout(row.booking_id, true)}>
@@ -1357,11 +1393,13 @@ export default function BusinessBookings() {
                                 </Button>
                               </>
                             )}
+                            {!booking.checked_out_at && (
                             <Button size="sm" className="min-h-[44px]"
                               disabled={confirmationBusy === booking.id}
                               onClick={() => confirmCheckout(booking.id, true)}>
                               {confirmationBusy === booking.id ? 'Confirmando...' : 'Confirmar saída com senha'}
                             </Button>
+                            )}
                             {booking.checked_in_at && !booking.checked_out_at && (
                               <Button size="sm" variant="outline" className="min-h-[44px]"
                                 disabled={confirmationBusy === booking.id}
@@ -1425,6 +1463,7 @@ export default function BusinessBookings() {
                             )}
                             {['awaiting', 'expired_no_presence'].includes(conf.status) && canAct && (
                               <div className="space-y-2">
+                                {showCheckoutPassword({ checkedOutAt: booking.checked_out_at, confirmationStatus: conf.status }) ? (
                                 <div className="flex gap-2">
                                   <Input aria-label="Senha de atendimento informada pelo cliente" inputMode="numeric"
                                     placeholder="Senha do cliente" className="min-h-[44px]"
@@ -1435,6 +1474,13 @@ export default function BusinessBookings() {
                                     {busy ? 'Confirmando...' : 'Confirmar saída com senha'}
                                   </Button>
                                 </div>
+                                ) : (
+                                  <p className="text-xs text-muted-foreground">
+                                    Saída já registrada: o link de confirmação foi
+                                    enviado ao cliente por WhatsApp/e-mail e está na
+                                    área dele. Ele clica e confirma.
+                                  </p>
+                                )}
                                 {booking.checked_in_at && !booking.checked_out_at && (
                                   <Button size="sm" variant="outline" className="min-h-[44px] w-full"
                                     disabled={busy} onClick={() => confirmCheckout(booking.id, false)}>
@@ -1452,18 +1498,11 @@ export default function BusinessBookings() {
                                     Senha do cliente: <strong>{issuedCodes[booking.id]}</strong>
                                   </p>
                                 )}
+                                {booking.checked_out_at && (
                                 <Button size="sm" variant="outline" className="min-h-[44px] w-full"
-                                  disabled={busy} onClick={() => issueConfirmation(booking.id)}>
-                                  {busy ? 'Gerando...' : 'Gerar link de confirmação para o cliente'}
+                                  disabled={busy} onClick={() => resendConfirmationLink(booking.id)}>
+                                  {busy ? 'Reenviando...' : 'Reenviar link de confirmação ao cliente'}
                                 </Button>
-                                {issued[booking.id] && (
-                                  <div className="space-y-1 text-sm">
-                                    <p className="break-all text-xs text-muted-foreground">{issued[booking.id].link}</p>
-                                    <Button size="sm" variant="ghost" className="min-h-[44px]"
-                                      onClick={() => navigator.clipboard?.writeText(issued[booking.id].link)}>
-                                      Copiar link
-                                    </Button>
-                                  </div>
                                 )}
                               </div>
                             )}

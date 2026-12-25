@@ -5,6 +5,8 @@ import {
   checkoutDecision,
   commissionEligible,
   hasPresenceSignal,
+  shouldSendConfirmationLink,
+  showCheckoutPassword,
 } from "../src/lib/completionConfirmation";
 
 let failures = 0;
@@ -57,6 +59,20 @@ eq("pagamento nao e presenca",
   hasPresenceSignal({ paymentStatus: "confirmed" }), false);
 eq("chegada e presenca", hasPresenceSignal({ checkedInAt: arrived }), true);
 eq("saida e presenca", hasPresenceSignal({ checkedOutAt: arrived }), true);
+
+// Saida registrada: some o confirmar com senha, entra o link.
+eq("antes da saida mostra senha",
+  showCheckoutPassword({ checkedOutAt: null, confirmationStatus: "awaiting" }), true);
+eq("depois da saida esconde senha",
+  showCheckoutPassword({ checkedOutAt: arrived, confirmationStatus: "awaiting" }), false);
+eq("confirmado esconde senha",
+  showCheckoutPassword({ checkedOutAt: null, confirmationStatus: "confirmed" }), false);
+eq("link apos saida aguardando",
+  shouldSendConfirmationLink({ bookingStatus: "completed", checkedOutAt: arrived, confirmationStatus: "awaiting" }), true);
+eq("sem saida nao envia link",
+  shouldSendConfirmationLink({ bookingStatus: "completed", checkedOutAt: null, confirmationStatus: "awaiting" }), false);
+eq("confirmado nao envia link",
+  shouldSendConfirmationLink({ bookingStatus: "completed", checkedOutAt: arrived, confirmationStatus: "confirmed" }), false);
 
 if (failures > 0) {
   console.error(`${failures} failure(s)`);

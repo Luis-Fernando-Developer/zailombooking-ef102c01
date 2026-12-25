@@ -2,7 +2,8 @@
 // notify-booking-event
 // Envia notificação WhatsApp para o cliente conforme evento do agendamento:
 //   booking_created | booking_pending | booking_confirmed |
-//   booking_cancelled | booking_completed | booking_no_show
+//   booking_cancelled | booking_completed | booking_no_show |
+//   booking_completion_confirmation (link automatico pos-saida)
 //
 // Chamado pelo frontend (cliente e painel admin). Best-effort: nunca quebra
 // o fluxo principal. Nos eventos de criação/confirmação, inclui a
@@ -358,6 +359,7 @@ const ALLOWED_EVENTS = new Set([
   "payment_confirmed",
   "payment_pending",
   "booking_client_arrived",
+  "booking_completion_confirmation",
 ]);
 
 function defaultMessage(eventKey: string, vars: Record<string, string>): string {
@@ -369,6 +371,8 @@ function defaultMessage(eventKey: string, vars: Record<string, string>): string 
       return `✅ Olá ${vars.client_name}! Seu agendamento em *${vars.company_name}* foi *confirmado*.\n\n${line}`;
     case "booking_cancelled":
       return `❌ Olá ${vars.client_name}, seu agendamento em *${vars.company_name}* foi *cancelado*.\n\n${line}`;
+    case "booking_completion_confirmation":
+      return `✅ Olá ${vars.client_name}! Sua saída em *${vars.company_name}* foi registrada.\n\n${line}\n\nConfirme que o procedimento foi realizado tocando no link:\n${vars.confirmation_url}\n\nVocê também pode confirmar na sua área do cliente. Se houve algum problema, conteste pelo mesmo link.`;
     case "booking_completed":
       return `🎉 Olá ${vars.client_name}! Seu atendimento em *${vars.company_name}* foi concluído. Obrigado pela preferência!\n\n${line}`;
     case "booking_no_show":
@@ -400,7 +404,7 @@ serve(async (req) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "",
     );
 
-    const { booking_id, event_key, attendance_code } = await req.json();
+    const { booking_id, event_key, attendance_code, force } = await req.json();
     if (!booking_id || !event_key || !ALLOWED_EVENTS.has(event_key)) {
       return new Response(JSON.stringify({ error: "invalid_input" }), {
         status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -410,8 +414,8 @@ serve(async (req) => {
     const { data: bk, error: bkErr } = await supabase
       .from("bookings")
       .select(`
-        id, company_id, booking_date, booking_time, booking_status, payment_status, payment_method, local_payment_expired_at,
-        client:clients(name, phone),
+        id, company_id, booking_date, booking_time, booking_status, payment_status, payment_method, local_payment_expired_at, checked_out_at,
+        client:clients(name, phone, email),
         company:companies(name, slug),
         service:services(name),
         employee_id,
@@ -475,6 +479,65 @@ serve(async (req) => {
       }
     }
 
+    // Link de confirmacao automatico apos a saida registrada.
+    // Token derivado por HMAC do hash da senha de atendimento:
+    // a senha nunca aparece no link e nao da para adivinhar o
+    // token a partir dela. Sem senha emitida, token aleatorio.
+    // O claim no banco torna o envio idempotente; reenvio manual
+    // (force) exige equipe logada que pode gerenciar o agendamento.
+    let confirmationUrl: string | null = null;
+    if (event_key === "booking_completion_confirmation") {
+      if (String(c.booking_status ?? "").toLowerCase() !== "completed" || !c.checked_out_at) {
+        return new Response(JSON.stringify({ ok: false, skipped: "checkout_not_registered" }), {
+          status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      if (force === true) {
+        const authHeader = req.headers.get("Authorization") ?? "";
+        const userClient = createClient(
+          Deno.env.get("SUPABASE_URL") ?? "",
+          Deno.env.get("SUPABASE_ANON_KEY") ?? "",
+          { global: { headers: { Authorization: authHeader } } },
+        );
+        const { data: canManage } = await userClient.rpc("completion_can_manage", {
+          p_company: c.company_id, p_employee: c.employee_id ?? null,
+        });
+        if (canManage !== true) {
+          return new Response(JSON.stringify({ ok: false, skipped: "resend_not_allowed" }), {
+            status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+      }
+      const { data: codeRow } = await supabase
+        .from("booking_attendance_codes")
+        .select("code_hash").eq("booking_id", booking_id).maybeSingle();
+      const enc = new TextEncoder();
+      const toHex = (buf: ArrayBuffer) =>
+        [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+      let token: string;
+      if (codeRow?.code_hash) {
+        const key = await crypto.subtle.importKey(
+          "raw", enc.encode(Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? ""),
+          { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+        token = toHex(await crypto.subtle.sign(
+          "HMAC", key, enc.encode(`completion:${booking_id}:${codeRow.code_hash}`)));
+      } else {
+        token = toHex(crypto.getRandomValues(new Uint8Array(32)).buffer);
+      }
+      const tokenHash = toHex(await crypto.subtle.digest("SHA-256", enc.encode(token)));
+      const { data: claimRows, error: claimErr } = await supabase.rpc(
+        "completion_notice_claim",
+        { p_booking_id: booking_id, p_token_hash: tokenHash, p_force: force === true },
+      );
+      const claim = Array.isArray(claimRows) ? claimRows[0] : claimRows;
+      if (claimErr || !claim?.claimed) {
+        return new Response(JSON.stringify({
+          ok: true, skipped: claim?.reason ?? "claim_failed", panel: true,
+        }), { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      }
+      confirmationUrl = `https://booking.zailom.com/${encodeURIComponent(String(c.company?.slug ?? ""))}/confirmar-procedimento/${token}`;
+    }
+
     const phone = c.client?.phone;
 
     const dateStr = String(c.booking_date ?? "");
@@ -493,6 +556,7 @@ serve(async (req) => {
       company_slug: String(c.company?.slug ?? ""),
       pay_now_url: `https://booking.zailom.com/${encodeURIComponent(String(c.company?.slug ?? ""))}/agendar?expired_booking_id=${encodeURIComponent(String(c.id))}&action=pay`,
       new_booking_url: `https://booking.zailom.com/${encodeURIComponent(String(c.company?.slug ?? ""))}/agendar`,
+      confirmation_url: confirmationUrl ?? "",
     };
 
     // Senha de atendimento nos eventos em que o cliente ainda vai
@@ -530,9 +594,56 @@ serve(async (req) => {
         text += `\n2️⃣ Fazer novo agendamento: ${vars.new_booking_url}`;
       }
     }
+    if (event_key === "booking_completion_confirmation" && confirmationUrl
+        && !text.includes(confirmationUrl)) {
+      text += `\n\nConfirme que o procedimento foi realizado:\n${confirmationUrl}`;
+    }
     const wa = phone && event_key !== "booking_client_arrived"
       ? await sendWhatsApp(supabase, c.company_id, phone, text, event_key)
       : { via: "none", ok: false, error: phone ? "employee_only" : "no_client_phone" };
+
+    // Mesmo link por e-mail (Resend) no evento de confirmacao.
+    let email: { ok: boolean; error?: string } = { ok: false, error: "not_applicable" };
+    if (event_key === "booking_completion_confirmation" && confirmationUrl) {
+      const clientEmail = c.client?.email;
+      const resendKey = Deno.env.get("RESEND_API_KEY");
+      if (!clientEmail) email = { ok: false, error: "no_client_email" };
+      else if (!resendKey) email = { ok: false, error: "email_not_configured" };
+      else {
+        const esc = (v: unknown) => String(v ?? "")
+          .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+        try {
+          const emailRes = await fetch("https://api.resend.com/emails", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "Authorization": `Bearer ${resendKey}` },
+            body: JSON.stringify({
+              from: "Zailom Booking <atendimento@suport-mail.booking.zailom.com>",
+              to: [clientEmail],
+              subject: `Confirme seu atendimento em ${c.company?.name ?? "Zailom Booking"}`,
+              html: `<div style="font-family: sans-serif; padding: 20px;">
+                <h2>Olá ${esc(c.client?.name)}!</h2>
+                <p>Sua saída em <strong>${esc(c.company?.name)}</strong> foi registrada.</p>
+                <p>${esc(vars.service_name)}${vars.employee_name ? ` com ${esc(vars.employee_name)}` : ""}<br>
+                ${esc(vars.date)}${vars.time ? ` às ${esc(vars.time)}` : ""}</p>
+                <p>Confirme que o procedimento foi realizado:</p>
+                <a href="${esc(confirmationUrl)}" style="display:inline-block;background:#16a34a;color:white;padding:12px 24px;text-decoration:none;border-radius:6px;margin:16px 0;">Sim, foi realizado</a>
+                <p>Você também pode confirmar na sua área do cliente. Se houve algum problema, conteste pelo mesmo link.</p>
+              </div>`,
+            }),
+          });
+          email = { ok: emailRes.ok, ...(emailRes.ok ? {} : { error: `resend_${emailRes.status}` }) };
+        } catch {
+          email = { ok: false, error: "email_unreachable" };
+        }
+      }
+      await supabase.rpc("completion_notice_finish", {
+        p_booking_id: booking_id,
+        p_whatsapp_status: wa.ok ? "sent" : (phone ? "failed" : "skipped_no_phone"),
+        p_email_status: email.ok ? "sent"
+          : email.error === "no_client_email" ? "skipped_no_email" : "failed",
+      });
+    }
 
     // Aviso ao profissional do agendamento (WhatsApp pessoal dele).
     const employeeEventByKey: Record<string, string> = {
@@ -555,7 +666,7 @@ serve(async (req) => {
       });
     }
 
-    return new Response(JSON.stringify({ ok: true, event_key, whatsapp: wa, employee_whatsapp: employeeWhatsapp }), {
+    return new Response(JSON.stringify({ ok: true, event_key, whatsapp: wa, email, panel: event_key === "booking_completion_confirmation", employee_whatsapp: employeeWhatsapp }), {
       status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   } catch (e: any) {
