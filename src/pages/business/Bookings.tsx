@@ -46,7 +46,7 @@ import {
 import { EmployeeServicePointPicker } from "@/components/business/EmployeeServicePointPicker";
 import { IntervalConflictAlerts } from "@/components/business/IntervalConflictAlerts";
 import { bookingStatusErrorMessage } from "@/lib/bookingStatusError";
-import { LOCAL_PAYMENT_METHODS, canConfirmLocalPayment, localPaymentBadge, localPaymentMethodLabel } from "@/lib/localPayment";
+import { LOCAL_PAYMENT_METHODS, canConfirmLocalPayment, localPaymentBadge, localPaymentDestinationLabel, localPaymentMethodLabel } from "@/lib/localPayment";
 
 
 const statusConfig = {
@@ -434,7 +434,7 @@ export default function BusinessBookings() {
       if (error) throw error;
       toast({
         title: data === 'already_paid' ? 'Já estava pago' : 'Recebimento confirmado',
-        description: `Pago no local · ${localPaymentMethodLabel(method)}. Entrou no caixa da empresa, fora do Zailom Pay.`,
+        description: `Pago no local · ${localPaymentMethodLabel(method)}. Entrou no ${localPaymentDestinationLabel(method)}.`,
       });
       if (company?.id) await fetchBookings(company.id);
     } catch (error: any) {
@@ -1275,7 +1275,7 @@ export default function BusinessBookings() {
                           {canConfirmLocalPayment(booking) ? (
                             <>
                               <p className="text-sm font-medium">Pagamento no local pendente — R$ {booking.price}</p>
-                              <p className="text-xs text-muted-foreground">Quando o cliente pagar na recepção, informe como ele pagou e confirme. Não passa pelo Zailom Pay: entra no caixa da empresa.</p>
+                              <p className="text-xs text-muted-foreground">Quando o cliente pagar na recepção, informe como ele pagou e confirme. Cartão na maquininha e Pix direto entram no saldo da empresa; dinheiro fica no caixa em espécie para a contagem do fim do dia.</p>
                               {canAct ? (
                                 <div className="flex flex-wrap gap-2">
                                   <Select value={localPayMethods[booking.id] || 'cash'} onValueChange={(v) => setLocalPayMethods(prev => ({ ...prev, [booking.id]: v }))}>
@@ -1301,7 +1301,7 @@ export default function BusinessBookings() {
                             <p className="text-sm">
                               <strong>{localPaymentBadge(booking)}</strong>
                               {booking.local_paid_at ? ` · recebido em ${new Date(booking.local_paid_at).toLocaleString('pt-BR')}` : ''}
-                              {' '}· caixa da empresa (fora do Zailom Pay)
+                              {' '}· entrou no {localPaymentDestinationLabel(booking.local_payment_method)}
                             </p>
                           ) : null}
                         </div>

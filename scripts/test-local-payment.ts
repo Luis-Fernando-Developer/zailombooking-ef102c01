@@ -3,6 +3,8 @@ import {
   canConfirmLocalPayment,
   isLocalPaymentMethod,
   localPaymentBadge,
+  localPaymentDestination,
+  localPaymentDestinationLabel,
   localPaymentMethodLabel,
 } from "../src/lib/localPayment";
 
@@ -19,4 +21,10 @@ assert.equal(
   localPaymentBadge({ payment_method: "local", payment_status: "confirmed", local_payment_method: "cash" }),
   "Pago no local · Dinheiro",
 );
+assert.equal(localPaymentDestination("card_machine"), "company_balance");
+assert.equal(localPaymentDestination("pix_direct"), "company_balance");
+assert.equal(localPaymentDestination("cash"), "cash_on_hand");
+assert.equal(localPaymentDestination("other"), "cash_on_hand");
+assert.match(localPaymentDestinationLabel("pix_direct"), /saldo da empresa/);
+assert.match(localPaymentDestinationLabel("cash"), /contagem do fim do dia/);
 console.log("local-payment ok");

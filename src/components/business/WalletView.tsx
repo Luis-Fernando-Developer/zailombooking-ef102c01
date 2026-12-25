@@ -30,7 +30,8 @@ const CATEGORY_LABEL: Record<WalletCategory, string> = {
   available: "Disponível",
   reserved: "Reservado",
   blocked: "Bloqueado",
-  cash_on_hand: "Caixa no local",
+  cash_on_hand: "Caixa em espécie",
+  company_balance: "Saldo da empresa",
   in_transit: "Em transferência",
 };
 
@@ -85,7 +86,7 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
   const isCompany = mode === "company";
   const title = isCompany ? "Carteira da empresa" : "Minha carteira";
   const subtitle = isCompany
-    ? "O cliente paga pelo Zailom Pay, que divide e credita a parte da empresa nesta carteira e a parte de cada autônomo na carteira dele. PIX é só a saída: saque do disponível e salário dos fixos."
+    ? "Online, o cliente paga pelo Zailom Pay, que divide entre empresa e autônomo. No local, cartão na maquininha e Pix direto entram no saldo da empresa; dinheiro fica no caixa em espécie para a contagem do fim do dia."
     : "Sua parte dos atendimentos é creditada nesta carteira pela divisão do Zailom Pay. Você saca o disponível via PIX quando quiser.";
 
   const handlePeriodChange = (key: PeriodKey) => {
@@ -209,8 +210,9 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
 
         {/* Saldos por categoria */}
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-          <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Disponível</span><Wallet className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.available)}</p><p className="text-xs text-muted-foreground mt-1">Recebido e livre, antes das obrigações</p></CardContent></Card>
-          <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Caixa no local</span><Wallet className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.cash_on_hand ?? 0)}</p><p className="text-xs text-muted-foreground mt-1">Recebido na recepção, fora do Zailom Pay — não saca por aqui</p></CardContent></Card>
+          <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Disponível no Zailom Pay</span><Wallet className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.available)}</p><p className="text-xs text-muted-foreground mt-1">Saldo que pode sacar pelo Pay, antes das obrigações</p></CardContent></Card>
+          <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Caixa em espécie</span><Wallet className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.cash_on_hand ?? 0)}</p><p className="text-xs text-muted-foreground mt-1">Dinheiro no caixa físico, para a contagem do fim do dia</p></CardContent></Card>
+          <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Saldo da empresa (banco/maquininha)</span><Wallet className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.company_balance ?? 0)}</p><p className="text-xs text-muted-foreground mt-1">Cartão na maquininha e Pix direto já caíram na conta da empresa — não saca pelo Pay</p></CardContent></Card>
           <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">A receber (pendente)</span><Clock3 className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.pending)}</p><p className="text-xs text-muted-foreground mt-1">Pagamentos ainda não confirmados</p></CardContent></Card>
           <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Reservado</span><Lock className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.reserved)}</p><p className="text-xs text-muted-foreground mt-1">Salários dos fixos e custos reservados — não saca</p></CardContent></Card>
           <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Bloqueado</span><Lock className="w-5 h-5 text-destructive" /></div><p className="text-2xl font-bold mt-2">{BRL(b.blocked)}</p><p className="text-xs text-muted-foreground mt-1">Contestações e valores retidos</p></CardContent></Card>
@@ -221,12 +223,16 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
         <Card className="border-primary/20">
           <CardHeader><CardTitle className="flex items-center gap-2"><Landmark className="w-5 h-5" /> Valor líquido</CardTitle></CardHeader>
           <CardContent className="space-y-2 text-sm">
-            <div className="flex justify-between"><span>Disponível</span><span>{BRL(b.available)}</span></div>
+            <div className="flex justify-between"><span>Disponível no Zailom Pay</span><span>{BRL(b.available)}</span></div>
+            <div className="flex justify-between"><span>Saldo da empresa (banco/maquininha)</span><span>{BRL(b.company_balance ?? 0)}</span></div>
+            <div className="flex justify-between"><span>Caixa em espécie</span><span>{BRL(b.cash_on_hand ?? 0)}</span></div>
+            <div className="flex justify-between font-medium"><span>Saldo total registrado</span><span>{BRL(data.totalBalance)}</span></div>
             <div className="flex justify-between"><span>Parte dos autônomos (carteira deles)</span><span>− {BRL(data.participantsToSend.reduce((s, p) => s + p.total, 0))}</span></div>
             <div className="flex justify-between"><span>Taxas a pagar para a Zailom</span><span>− {BRL(data.fees.zailom)}</span></div>
             <div className="flex justify-between"><span>Reservado</span><span>− {BRL(b.reserved)}</span></div>
             <div className="flex justify-between border-t pt-2 font-bold text-base"><span>Valor líquido</span><span className={data.net < 0 ? "text-destructive" : ""}>{BRL(data.net)}</span></div>
-            <div className="flex justify-between"><span>Disponível para saque</span><span className="font-semibold">{BRL(data.withdrawable)}</span></div>
+            <div className="flex justify-between"><span>Livre total após obrigações</span><span className="font-semibold">{BRL(data.companyFreeBalance)}</span></div>
+            <div className="flex justify-between"><span>Disponível para saque pelo Pay</span><span className="font-semibold">{BRL(data.withdrawable)}</span></div>
             <p className="text-xs text-muted-foreground">
               O disponível para saque já desconta tudo o que tem destinação: parte dos autônomos,
               taxas, salários dos fixos e custos reservados. Valor reservado não saca; quando as

@@ -1,6 +1,9 @@
-// Pagamento no local: cliente paga na recepcao (dinheiro, Pix direto
-// na empresa, cartao na maquininha). Nao passa pelo Zailom Pay, entao
-// nao vira saldo sacavel: entra no caixa da empresa.
+// Pagamento no local: cliente paga na recepcao. Cartao na
+// maquininha e Pix direto caem na conta da empresa e entram no
+// saldo da empresa no ledger (company_balance), sem forjar uma
+// cobranca do Zailom Pay/Z2PAY e sem virar saque pelo Pay. Dinheiro
+// em especie fica no caixa fisico (cash_on_hand) para a contagem do
+// fim do dia.
 
 export const LOCAL_PAYMENT_METHODS = [
   { value: "cash", label: "Dinheiro" },
@@ -44,4 +47,19 @@ export function localPaymentBadge(booking: {
     return `Pago no local · ${localPaymentMethodLabel(booking.local_payment_method)}`;
   }
   return "Pagar na hora";
+}
+
+export type LocalPaymentDestination = "company_balance" | "cash_on_hand";
+
+/** Para onde o recebimento local entra no saldo da empresa. */
+export function localPaymentDestination(method?: string | null): LocalPaymentDestination {
+  return method === "pix_direct" || method === "card_machine"
+    ? "company_balance"
+    : "cash_on_hand";
+}
+
+export function localPaymentDestinationLabel(method?: string | null): string {
+  return localPaymentDestination(method) === "company_balance"
+    ? "saldo da empresa (banco/maquininha)"
+    : "caixa em espécie, para a contagem do fim do dia";
 }

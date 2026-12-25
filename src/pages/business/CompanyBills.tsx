@@ -104,7 +104,7 @@ export default function BusinessCompanyBills() {
     payroll: salaryReserve, proLabore: proLaboreTotal, fees: wallet.fees.zailomPeriod,
   });
   const missing = missingBillCategories(bills, competence);
-  const alert = cashAlert(bills, todayStr(), wallet.withdrawable);
+  const alert = cashAlert(bills, todayStr(), wallet.companyFreeBalance);
 
   const [cy, cm] = competence.split("-").map(Number);
   const payrollDates: { label: string; date: string }[] = [];
