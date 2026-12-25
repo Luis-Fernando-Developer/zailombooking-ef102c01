@@ -37,7 +37,7 @@ import { supabase } from "@/lib/supabaseClient";
 // ---------------------------------------------------------------------------
 
 export type WalletMode = "company" | "autonomous";
-export type WalletCategory = "pending" | "available" | "reserved" | "blocked" | "in_transit";
+export type WalletCategory = "pending" | "available" | "reserved" | "blocked" | "in_transit" | "cash_on_hand";
 
 export interface WalletRange {
   from: string; // yyyy-MM-dd
@@ -50,6 +50,8 @@ export interface WalletBalances {
   reserved: number;
   blocked: number;
   in_transit: number;
+  /** Recebido no local (caixa da empresa, fora do Zailom Pay): nao saca. */
+  cash_on_hand: number;
 }
 
 export interface LedgerRow {
@@ -155,7 +157,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
   const [canManage, setCanManage] = useState(false);
   const [isOwner, setIsOwner] = useState(false);
   const [ledgerAvailable, setLedgerAvailable] = useState(false);
-  const [balances, setBalances] = useState<WalletBalances>({ pending: 0, available: 0, reserved: 0, blocked: 0, in_transit: 0 });
+  const [balances, setBalances] = useState<WalletBalances>({ pending: 0, available: 0, reserved: 0, blocked: 0, in_transit: 0, cash_on_hand: 0 });
   const [statement, setStatement] = useState<LedgerRow[]>([]);
   const [payouts, setPayouts] = useState<PayoutRow[]>([]);
   const [feeRule, setFeeRule] = useState<any>(null);
@@ -249,7 +251,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
             .eq("company_id", c.id),
           supabase
             .from("booking_payments")
-            .select("id,booking_id,status,method,amount,created_at,paid_at")
+            .select("id,booking_id,status,method,amount,created_at,paid_at,provider")
             .eq("company_id", c.id)
             .order("created_at", { ascending: false })
             .limit(2000),
@@ -303,7 +305,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
         // Bruto acumulado (sem filtro de período): base da taxa Zailom a pagar.
         setAllTimeGross(
           payRows
-            .filter((p) => CONFIRMED.includes(String(p.status).toLowerCase()) && mine(p))
+            .filter((p) => CONFIRMED.includes(String(p.status).toLowerCase()) && mine(p) && p.provider !== "local")
             .reduce((s, p) => s + num(p.amount), 0)
         );
 
@@ -333,7 +335,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
           walletId = walletRow?.id || null;
           if (walletId) {
             const [{ data: bal }, { data: entries }] = await Promise.all([
-              (supabase as any).from("wallet_balances").select("pending,available,reserved,blocked,in_transit").eq("wallet_id", walletId).maybeSingle(),
+              (supabase as any).from("wallet_balances").select("pending,available,reserved,blocked,in_transit,cash_on_hand").eq("wallet_id", walletId).maybeSingle(),
               (supabase as any)
                 .from("wallet_ledger_entries")
                 .select("id,entry_date,description,category,direction,amount,source_type,occurred_at")
@@ -350,6 +352,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
                 reserved: num(bal.reserved),
                 blocked: num(bal.blocked),
                 in_transit: num(bal.in_transit),
+                cash_on_hand: num(bal.cash_on_hand),
               });
               setStatement(((entries || []) as any[]).map((e) => ({
                 id: e.id,
@@ -417,9 +420,10 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
         // --- Fallback derivado (sem ledger): mesmos números, calculados
         // das fontes de verdade. Também alimenta o extrato derivado.
         if (!ledgerOk) {
-          const confirmedMine = payRows.filter((p) => CONFIRMED.includes(String(p.status).toLowerCase()) && mine(p));
+          const confirmedMine = payRows.filter((p) => CONFIRMED.includes(String(p.status).toLowerCase()) && mine(p) && p.provider !== "local");
           const pendingMine = payRows.filter((p) => String(p.status).toLowerCase() === "pending" && mine(p));
-          const receivedConfirmed = confirmedMine.reduce((s, p) => s + num(p.amount), 0);
+          const receivedConfirmed = confirmedMine.filter((p) => p.provider !== "local").reduce((s, p) => s + num(p.amount), 0);
+          const receivedLocal = confirmedMine.filter((p) => p.provider === "local").reduce((s, p) => s + num(p.amount), 0);
           const pendingAmount = pendingMine.reduce((s, p) => s + num(p.amount), 0);
 
           // Repasses pagos/processando que SAÍRAM desta carteira.
@@ -443,6 +447,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
             reserved: 0,
             blocked: 0,
             in_transit: sentProcessing,
+            cash_on_hand: receivedLocal,
           });
 
           // Extrato derivado (mesmo formato do ledger).
@@ -456,7 +461,8 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
             if (String(p.status).toLowerCase() === "pending") {
               derived.push({ id: `pay-${p.id}`, date: d, description: `Pagamento a receber — ${label}`, category: "pending", direction: "in", amount: num(p.amount), source_type: "booking_payment" });
             } else if (CONFIRMED.includes(String(p.status).toLowerCase())) {
-              derived.push({ id: `pay-${p.id}`, date: d, description: `Recebimento — ${label}`, category: "available", direction: "in", amount: num(p.amount), source_type: "booking_payment" });
+              const isLocal = p.provider === "local";
+              derived.push({ id: `pay-${p.id}`, date: d, description: isLocal ? `Recebido no local (caixa) — ${label}` : `Recebimento — ${label}`, category: isLocal ? "cash_on_hand" : "available", direction: "in", amount: num(p.amount), source_type: "booking_payment" });
             }
           }
           for (const p of payoutRows) {
@@ -499,10 +505,12 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
     // ou derivado) já vem filtrado por carteira e período, então o bruto
     // é a soma dos créditos 'available' de origem booking_payment.
     let gross = 0;
+    let grossPay = 0;
     const byDay = new Map<string, number>();
     for (const row of statement) {
-      if (row.source_type === "booking_payment" && row.category === "available" && row.direction === "in") {
+      if (row.source_type === "booking_payment" && ["available", "cash_on_hand"].includes(row.category) && row.direction === "in") {
         gross += row.amount;
+        if (row.category === "available") grossPay += row.amount;
         byDay.set(row.date, (byDay.get(row.date) || 0) + row.amount);
       }
     }
@@ -550,7 +558,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
       return Math.round((base * (pct / 100) + fixed) * 100) / 100;
     };
     // Na carteira do autônomo a taxa é da empresa — mostra 0 e informa.
-    const zailomPeriod = mode === "company" ? zailomFeeFor(gross) : 0;
+    const zailomPeriod = mode === "company" ? zailomFeeFor(grossPay) : 0;
     const zailomTotal = mode === "company" ? zailomFeeFor(allTimeGross) : 0;
 
     const toSendTotal = toSendPending.reduce((s, p) => s + p.amount, 0);

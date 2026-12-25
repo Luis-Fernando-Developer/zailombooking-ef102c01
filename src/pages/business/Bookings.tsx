@@ -46,6 +46,7 @@ import {
 import { EmployeeServicePointPicker } from "@/components/business/EmployeeServicePointPicker";
 import { IntervalConflictAlerts } from "@/components/business/IntervalConflictAlerts";
 import { bookingStatusErrorMessage } from "@/lib/bookingStatusError";
+import { LOCAL_PAYMENT_METHODS, canConfirmLocalPayment, localPaymentBadge, localPaymentMethodLabel } from "@/lib/localPayment";
 
 
 const statusConfig = {
@@ -107,6 +108,8 @@ export default function BusinessBookings() {
   const [reasonInputs, setReasonInputs] = useState<Record<string, string>>({});
   const [confirmationBusy, setConfirmationBusy] = useState<string | null>(null);
   const [statusBusyId, setStatusBusyId] = useState<string | null>(null);
+  const [localPayBusyId, setLocalPayBusyId] = useState<string | null>(null);
+  const [localPayMethods, setLocalPayMethods] = useState<Record<string, string>>({});
   const [autoHours, setAutoHours] = useState<string>("48");
   const [reallocateMode, setReallocateMode] = useState<"swap" | "reschedule" | "cancel">("swap");
   const { toast } = useToast();
@@ -416,6 +419,32 @@ export default function BusinessBookings() {
       });
     } finally {
       setStatusBusyId(null);
+    }
+  };
+
+  const confirmLocalPayment = async (booking: any) => {
+    if (localPayBusyId) return;
+    const method = localPayMethods[booking.id] || 'cash';
+    setLocalPayBusyId(booking.id);
+    try {
+      const { data, error } = await supabase.rpc('booking_confirm_local_payment', {
+        p_booking_id: booking.id,
+        p_method: method,
+      });
+      if (error) throw error;
+      toast({
+        title: data === 'already_paid' ? 'Já estava pago' : 'Recebimento confirmado',
+        description: `Pago no local · ${localPaymentMethodLabel(method)}. Entrou no caixa da empresa, fora do Zailom Pay.`,
+      });
+      if (company?.id) await fetchBookings(company.id);
+    } catch (error: any) {
+      toast({
+        title: 'Não foi possível confirmar o recebimento',
+        description: error?.message || 'Tente de novo.',
+        variant: 'destructive',
+      });
+    } finally {
+      setLocalPayBusyId(null);
     }
   };
 
@@ -1119,10 +1148,7 @@ export default function BusinessBookings() {
                           {paymentConfig[booking.payment_status as keyof typeof paymentConfig].label}
                         </Badge>
                         <Badge variant="outline">
-                          {paymentAttendanceLabel({
-                            paymentMethod: booking.payment_method,
-                            paymentStatus: booking.payment_status,
-                          })}
+                          {localPaymentBadge(booking)}
                         </Badge>
                       </div>
 
@@ -1244,14 +1270,47 @@ export default function BusinessBookings() {
                   </div>
 
 
+                      {booking.payment_method === 'local' && !['cancelled', 'no_show'].includes(booking.booking_status) && (
+                        <div className="mt-4 space-y-2 rounded-lg border border-primary/30 p-3">
+                          {canConfirmLocalPayment(booking) ? (
+                            <>
+                              <p className="text-sm font-medium">Pagamento no local pendente — R$ {booking.price}</p>
+                              <p className="text-xs text-muted-foreground">Quando o cliente pagar na recepção, informe como ele pagou e confirme. Não passa pelo Zailom Pay: entra no caixa da empresa.</p>
+                              {canAct ? (
+                                <div className="flex flex-wrap gap-2">
+                                  <Select value={localPayMethods[booking.id] || 'cash'} onValueChange={(v) => setLocalPayMethods(prev => ({ ...prev, [booking.id]: v }))}>
+                                    <SelectTrigger className="min-h-[44px] w-[220px]" aria-label="Como o cliente pagou">
+                                      <SelectValue placeholder="Como o cliente pagou" />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                      {LOCAL_PAYMENT_METHODS.map((m) => (
+                                        <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>
+                                      ))}
+                                    </SelectContent>
+                                  </Select>
+                                  <Button size="sm" className="min-h-[44px]" disabled={localPayBusyId === booking.id}
+                                    onClick={() => confirmLocalPayment(booking)}>
+                                    {localPayBusyId === booking.id ? 'Confirmando...' : 'Confirmar recebimento'}
+                                  </Button>
+                                </div>
+                              ) : (
+                                <p className="text-xs text-muted-foreground">Sem permissão para confirmar o recebimento — peça à recepção ou ao gestor.</p>
+                              )}
+                            </>
+                          ) : booking.payment_status === 'confirmed' ? (
+                            <p className="text-sm">
+                              <strong>{localPaymentBadge(booking)}</strong>
+                              {booking.local_paid_at ? ` · recebido em ${new Date(booking.local_paid_at).toLocaleString('pt-BR')}` : ''}
+                              {' '}· caixa da empresa (fora do Zailom Pay)
+                            </p>
+                          ) : null}
+                        </div>
+                      )}
                       {canAct && ['pending', 'confirmed'].includes(booking.booking_status) && (
                         <div className="mt-4 space-y-2 rounded-lg border border-primary/30 p-3">
                           <div className="flex flex-wrap gap-2">
                             <Badge variant="outline">
-                              {paymentAttendanceLabel({
-                                paymentMethod: booking.payment_method,
-                                paymentStatus: booking.payment_status,
-                              })}
+                              {localPaymentBadge(booking)}
                             </Badge>
                             {attendanceCodes[booking.id] ? (
                               <Badge variant="secondary">Senha de atendimento enviada ao cliente</Badge>

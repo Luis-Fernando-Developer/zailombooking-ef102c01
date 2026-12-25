@@ -30,6 +30,7 @@ const CATEGORY_LABEL: Record<WalletCategory, string> = {
   available: "Disponível",
   reserved: "Reservado",
   blocked: "Bloqueado",
+  cash_on_hand: "Caixa no local",
   in_transit: "Em transferência",
 };
 
@@ -207,8 +208,9 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
         </Card>
 
         {/* Saldos por categoria */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
           <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Disponível</span><Wallet className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.available)}</p><p className="text-xs text-muted-foreground mt-1">Recebido e livre, antes das obrigações</p></CardContent></Card>
+          <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Caixa no local</span><Wallet className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.cash_on_hand ?? 0)}</p><p className="text-xs text-muted-foreground mt-1">Recebido na recepção, fora do Zailom Pay — não saca por aqui</p></CardContent></Card>
           <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">A receber (pendente)</span><Clock3 className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.pending)}</p><p className="text-xs text-muted-foreground mt-1">Pagamentos ainda não confirmados</p></CardContent></Card>
           <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Reservado</span><Lock className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.reserved)}</p><p className="text-xs text-muted-foreground mt-1">Salários dos fixos e custos reservados — não saca</p></CardContent></Card>
           <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Bloqueado</span><Lock className="w-5 h-5 text-destructive" /></div><p className="text-2xl font-bold mt-2">{BRL(b.blocked)}</p><p className="text-xs text-muted-foreground mt-1">Contestações e valores retidos</p></CardContent></Card>
