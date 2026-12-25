@@ -1,3 +1,4 @@
+-- DO NOT APPLY: replaced by 2348_local_payment_repair.sql.
 -- 2347: reaplicable repair for local payment destination.
 -- It replaces 2343, 2344 and 2345. Apply only this file.
 -- DO NOT apply 2343, 2344 or 2345 after this file exists.
