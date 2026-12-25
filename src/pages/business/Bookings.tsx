@@ -1021,7 +1021,7 @@ export default function BusinessBookings() {
               <div className="flex flex-wrap items-end gap-2">
                 <div>
                   <label className="text-sm text-muted-foreground" htmlFor="auto-hours">
-                    Confirmação automática após (horas sem resposta, só com presença: check-in ou pagamento)
+                    Confirmação automática após (horas sem resposta, só com presença: chegada ou saída registrada)
                   </label>
                   <Input id="auto-hours" inputMode="numeric" className="w-28 min-h-[44px]"
                     value={autoHours} onChange={(e) => setAutoHours(e.target.value)} />
@@ -1040,7 +1040,7 @@ export default function BusinessBookings() {
                       <strong>{b.client?.name || 'Cliente'}</strong>{' '}
                       {confirmations[b.id].status === 'contested'
                         ? 'contestou'
-                        : 'não confirmou e não há sinal de presença (sem check-in e sem pagamento) em'}{' '}
+                        : 'não confirmou e não há sinal de presença (sem chegada nem saída registrada) em'}{' '}
                       {b.combo_id ? b.combo?.name : b.service?.name} com {b.employee?.name || 'profissional'}.
                     </p>
                     {confirmations[b.id].contest_reason && (
@@ -1343,8 +1343,8 @@ export default function BusinessBookings() {
                             {conf.status === 'awaiting' && (
                               <p className="text-xs text-muted-foreground">
                                 {conf.presence_signal
-                                  ? `Presença registrada (${conf.presence_signal === 'check_in' ? 'check-in' : 'pagamento'}). Sem resposta, confirma automaticamente em ${new Date(conf.deadline_at).toLocaleString('pt-BR')}.`
-                                  : `Sem sinal de presença (sem check-in e sem pagamento): se o cliente não confirmar até ${new Date(conf.deadline_at).toLocaleString('pt-BR')}, vence sem comissão e vai para o gestor.`}
+                                  ? `Presença registrada (chegada/saída). Sem resposta, confirma automaticamente em ${new Date(conf.deadline_at).toLocaleString('pt-BR')}.`
+                                  : `Sem sinal de presença (sem chegada nem saída registrada): se o cliente não confirmar até ${new Date(conf.deadline_at).toLocaleString('pt-BR')}, vence sem comissão e vai para o gestor.`}
                               </p>
                             )}
                             {conf.status === 'expired_no_presence' && (

@@ -76,15 +76,16 @@ export function canClientAct(
   return status === "awaiting" && now.getTime() <= new Date(deadlineISO).getTime();
 }
 
-/** Sinal de presença: check-in/saída registrada ou pagamento confirmado. */
+/** Sinal de presença: só chegada/saída registrada; pagamento sozinho
+ * não é presença (espelho da completion_presence_signal da 2341). */
 export function hasPresenceSignal(input: {
   checkedInAt?: string | null;
   checkedOutAt?: string | null;
+  // Aceito só para compatibilidade de chamada: pagamento confirmado
+  // NÃO conta como presença desde a 2341.
   paymentStatus?: string | null;
 }): boolean {
-  return Boolean(input.checkedInAt) ||
-    Boolean(input.checkedOutAt) ||
-    String(input.paymentStatus ?? "").toLowerCase() === "confirmed";
+  return Boolean(input.checkedInAt) || Boolean(input.checkedOutAt);
 }
 
 /**
@@ -161,10 +162,13 @@ export function paymentAttendanceLabel(input: {
 
 /**
  * Decisão da saída, espelho de booking_confirm_checkout:
+ * - vale também depois de marcar realizado (completed aguardando):
+ *   registrar a saída não é editar o agendamento concluído (2342);
  * - contestado bloqueia até o gestor decidir;
  * - saída com a senha do cliente confirma (presença + saída);
  * - saída registrada só pela equipe exige chegada registrada e
- *   fica aguardando (cliente/gestor/prazo com presença).
+ *   fica aguardando (cliente/gestor/prazo com presença), sem
+ *   gerar comissão na hora.
  */
 export function checkoutDecision(input: {
   bookingStatus: string;

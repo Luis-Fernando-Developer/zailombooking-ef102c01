@@ -54,7 +54,7 @@ UPDATE public.booking_completion_confirmations conf_row
    SET presence_signal = NULL, presence_at = NULL, updated_at = now()
   FROM public.bookings b
  WHERE b.id = conf_row.booking_id AND conf_row.status = 'awaiting'
-   AND c.presence_signal = 'payment'
+   AND conf_row.presence_signal = 'payment'
    AND b.checked_in_at IS NULL AND b.checked_out_at IS NULL;
 
 -- Marcar realizado (cliente foi embora sem passar na recepcao):
@@ -234,7 +234,7 @@ DECLARE v_row RECORD;
 BEGIN
   FOR v_row IN
     SELECT b.id FROM public.bookings b
-      JOIN public.booking_completion_confirmations c ON conf_row.booking_id = b.id
+      JOIN public.booking_completion_confirmations conf_row ON conf_row.booking_id = b.id
      WHERE b.checked_out_via = 'attendance_code'
        AND conf_row.status = 'awaiting'
   LOOP
