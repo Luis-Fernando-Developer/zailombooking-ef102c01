@@ -1,3 +1,4 @@
+-- DO NOT APPLY: superseded by 2347_local_payment_repair.sql.
 -- 2345: repair that replaces 2343 + 2344 in one self-contained file.
 -- DO NOT apply 2343 or 2344. Apply only this file, exactly as stored.
 -- Real schema objects used here, all in English:
