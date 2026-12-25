@@ -633,13 +633,33 @@ export function validateRecipientInput(
   if (phoneDigits && (phoneDigits.length < 10 || phoneDigits.length > 13)) {
     return { ok: false, error: "Telefone inválido: informe DDD + número, ou deixe em branco." };
   }
-  const pixKey = String(input.pixKey ?? "").trim();
-  if (!pixKey) {
+  const pixKeyRaw = String(input.pixKey ?? "").trim();
+  if (!pixKeyRaw) {
     return { ok: false, error: "Informe a chave PIX de saque. Ela precisa ser do mesmo titular do CPF/CNPJ cadastrado." };
   }
-  const pixKeyType = input.pixKeyType ? String(input.pixKeyType).trim().toLowerCase() : null;
-  if (pixKeyType && !PIX_KEY_TYPES.includes(pixKeyType)) {
+  const selectedPixKeyType = input.pixKeyType ? String(input.pixKeyType).trim().toLowerCase() : null;
+  if (selectedPixKeyType && !PIX_KEY_TYPES.includes(selectedPixKeyType)) {
     return { ok: false, error: "Tipo de chave PIX inválido. Escolha CPF, CNPJ, e-mail, telefone ou aleatória." };
+  }
+  const pixDigits = pixKeyRaw.replace(/\D/g, "");
+  const looksDocument = [11, 14].includes(pixDigits.length) && /^[\d.\-/ ]+$/.test(pixKeyRaw);
+  let pixKey = pixKeyRaw;
+  let pixKeyType = selectedPixKeyType;
+  if (looksDocument || selectedPixKeyType === "cpf" || selectedPixKeyType === "cnpj") {
+    if (![11, 14].includes(pixDigits.length)) {
+      return { ok: false, error: "Chave PIX CPF/CNPJ inválida: informe 11 dígitos (CPF) ou 14 dígitos (CNPJ)." };
+    }
+    if (pixDigits !== document) {
+      return { ok: false, error: "A chave PIX CPF/CNPJ precisa ser o documento do titular cadastrado. Confira o CPF/CNPJ e a chave." };
+    }
+    // Tipo deriva dos dígitos: CPF selecionado como CNPJ (ou o
+    // contrário) é corrigido aqui, nunca enviado errado ao Pay.
+    pixKey = pixDigits;
+    pixKeyType = pixDigits.length === 11 ? "cpf" : "cnpj";
+  } else if (pixKeyType === "email") {
+    pixKey = pixKeyRaw.toLowerCase();
+  } else if (pixKeyType === "phone") {
+    pixKey = pixDigits;
   }
   return {
     ok: true,
@@ -675,6 +695,9 @@ export interface ZailomPayRecipient {
   recipientId: string | null;
   kycStatus: ZailomPayKycStatus;
   onboardingStatus: string | null;
+  registrationStatus: string | null;
+  registrationErrorCode: string | null;
+  retryScheduled: boolean;
   kycUrl: string | null;
   raw: Record<string, unknown>;
 }
@@ -688,6 +711,10 @@ function normalizeRecipient(payload: Record<string, any>): ZailomPayRecipient {
       str(r?.recipientId) ?? str(r?.recipient_id),
     kycStatus: normalizeKycStatus(r?.kycStatus ?? r?.kyc_status ?? r?.status),
     onboardingStatus: str(r?.onboardingStatus) ?? str(r?.onboarding_status),
+    registrationStatus: str(r?.registrationStatus) ?? str(r?.registration_status),
+    registrationErrorCode: str(r?.errorCode) ?? str(r?.error_code) ??
+      str(payload?.errorCode) ?? str(payload?.error_code),
+    retryScheduled: payload?.retryScheduled === true,
     kycUrl: str(r?.kycUrl) ?? str(r?.kyc_url) ?? str(payload?.kycUrl),
     raw: r ?? {},
   };

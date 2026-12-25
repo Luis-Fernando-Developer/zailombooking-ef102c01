@@ -263,3 +263,11 @@ Na cobrança (`POST /v1/charges`), `recipients` passa a levar também
 - **Empresa sem CNPJ no início**: cadastro/KYC da empresa pode ser no CPF
   da pessoa dona (nome civil + CPF + chave PIX dela); CNPJ entra depois
   atualizando o cadastro. Nenhuma tela presume CNPJ.
+- **Mesmo titular, vários papéis**: empresa no CPF do dono, sócio e
+  autônomo com o mesmo CPF/CNPJ reaproveitam o recebedor/KYC no Pay,
+  com participante e saldo separados por papel. Corrigir CPF/CNPJ
+  errado antes da aprovação não colide com o cadastro já existente do
+  documento correto. Chave PIX CPF/CNPJ tem o tipo derivado dos
+  dígitos e precisa ser o documento do titular. Sem recebedor criado
+  no provedor, a tela não oferece link de verificação; Atualizar
+  status tenta concluir/reaproveitar o cadastro salvo.

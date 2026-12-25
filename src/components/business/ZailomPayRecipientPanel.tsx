@@ -115,6 +115,7 @@ export function ZailomPayRecipientPanel({
   const [busy, setBusy] = useState<string | null>(null);
   const [kycStatus, setKycStatus] = useState("not_registered");
   const [participantId, setParticipantId] = useState<string | null>(null);
+  const [recipientId, setRecipientId] = useState<string | null>(null);
   const [form, setForm] = useState({
     name: "",
     document: "",
@@ -151,12 +152,13 @@ export function ZailomPayRecipientPanel({
     const { data, error } = await (supabase as any)
       .from(table)
       .select(
-        `zailom_pay_participant_id, zailom_pay_kyc_status, recipient_name, recipient_document, recipient_email, recipient_phone, ${pixColumn}, ${pixTypeColumn}`,
+        `zailom_pay_participant_id, zailom_pay_recipient_id, zailom_pay_kyc_status, recipient_name, recipient_document, recipient_email, recipient_phone, ${pixColumn}, ${pixTypeColumn}`,
       )
       .eq(ownerColumn, ownerId)
       .maybeSingle();
     if (!error && data) {
       setParticipantId(data.zailom_pay_participant_id || null);
+      setRecipientId(data.zailom_pay_recipient_id || null);
       setKycStatus(data.zailom_pay_kyc_status || "not_registered");
       setForm({
         name: data.recipient_name || prefillName || "",
@@ -164,7 +166,12 @@ export function ZailomPayRecipientPanel({
         email: data.recipient_email || prefillEmail || "",
         phone: data.recipient_phone || prefillPhone || "",
         pix_key: data[pixColumn] || "",
-        pix_key_type: data[pixTypeColumn] || "",
+        pix_key_type: (() => {
+          const digits = String(data[pixColumn] || "").replace(/\D/g, "");
+          if (digits.length === 11 && /^[\d.\-/ ]+$/.test(String(data[pixColumn] || ""))) return "cpf";
+          if (digits.length === 14 && /^[\d.\-/ ]+$/.test(String(data[pixColumn] || ""))) return "cnpj";
+          return data[pixTypeColumn] || "";
+        })(),
       });
     } else {
       setForm((f) => ({
@@ -222,8 +229,17 @@ export function ZailomPayRecipientPanel({
         pix_key_type: form.pix_key_type || null,
       });
       setParticipantId(data.recipient?.participant_id ?? null);
+      setRecipientId(data.recipient?.recipient_id ?? null);
       setKycStatus(data.recipient?.kyc_status ?? "pending");
-      toast({ title: "Cadastro enviado ao Zailom Pay" });
+      if (!data.recipient?.recipient_id) {
+        toast({
+          title: "Cadastro ainda não criado no Zailom Pay",
+          description: "Confira nome, CPF/CNPJ, e-mail e chave PIX do mesmo titular. O sistema tentará novamente; depois toque em Atualizar status.",
+          variant: "destructive",
+        });
+      } else {
+        toast({ title: "Cadastro enviado ao Zailom Pay" });
+      }
       if (data.kyc_url) window.open(data.kyc_url, "_blank", "noopener,noreferrer");
       await load();
     });
@@ -232,6 +248,7 @@ export function ZailomPayRecipientPanel({
     run("status", async () => {
       const data = await invoke("status");
       setParticipantId(data.recipient?.participant_id ?? participantId);
+      setRecipientId(data.recipient?.recipient_id ?? recipientId);
       setKycStatus(data.recipient?.kyc_status ?? kycStatus);
       toast({ title: "Status atualizado" });
     });
@@ -302,7 +319,7 @@ export function ZailomPayRecipientPanel({
         <Badge variant={meta.variant} className="text-[10px]">{meta.label}</Badge>
       </div>
       <p className="text-xs text-muted-foreground">
-        {meta.help} O cliente paga pelo Zailom Pay, a divisão cai no saldo de quem tem cadastro
+        {participantId && !recipientId && !approved ? "Cadastro ainda não criado no provedor: confira os dados do titular e toque em Atualizar cadastro. O link de verificação só existe depois que o recebedor é criado." : meta.help} O cliente paga pelo Zailom Pay, a divisão cai no saldo de quem tem cadastro
         aprovado e o saque sai por PIX para chave do mesmo titular. Dados bancários adicionais,
         quando exigidos, são concluídos na página de verificação.
       </p>
@@ -346,7 +363,16 @@ export function ZailomPayRecipientPanel({
         </div>
         <div>
           <Label>Chave PIX de saque (mesmo titular)</Label>
-          <Input value={form.pix_key} onChange={set("pix_key")} disabled={!canManage || !!busy}
+          <Input value={form.pix_key} onChange={(e) => {
+              const value = e.target.value;
+              const digits = value.replace(/\D/g, "");
+              const pix_key_type = digits.length === 11 && /^[\d.\-/ ]+$/.test(value)
+                ? "cpf"
+                : digits.length === 14 && /^[\d.\-/ ]+$/.test(value)
+                  ? "cnpj"
+                  : form.pix_key_type;
+              setForm({ ...form, pix_key: value, pix_key_type });
+            }} disabled={!canManage || !!busy}
             placeholder="CPF, CNPJ, e-mail, telefone ou aleatória" className="mt-1" />
         </div>
         <div>
@@ -371,7 +397,7 @@ export function ZailomPayRecipientPanel({
             {busy === "register" && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
             {busy === "register" ? "Enviando..." : participantId ? "Atualizar cadastro no Zailom Pay" : "Cadastrar no Zailom Pay"}
           </Button>
-          {participantId && !approved && (
+          {participantId && recipientId && !approved && (
             <Button variant="outline" onClick={openKycLink} disabled={!!busy}>
               {busy === "kyc_link" ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <ExternalLink className="w-4 h-4 mr-2" />}
               Abrir verificação de identidade
@@ -388,7 +414,7 @@ export function ZailomPayRecipientPanel({
 
       {!showRegistration && participantId && (
         <div className="flex flex-wrap gap-2">
-          {!approved && canManage && (
+          {!approved && recipientId && canManage && (
             <Button variant="outline" onClick={openKycLink} disabled={!!busy}>
               {busy === "kyc_link" ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <ExternalLink className="w-4 h-4 mr-2" />}
               Abrir verificação de identidade
@@ -416,8 +442,7 @@ export function ZailomPayRecipientPanel({
           </p>
         ) : !approved ? (
           <p className="text-xs text-muted-foreground">
-            Saque bloqueado até a verificação de identidade ser aprovada. Conclua a verificação e
-            toque em “Atualizar status”.
+            {recipientId ? "Saque bloqueado até a verificação de identidade ser aprovada. Conclua a verificação e toque em Atualizar status." : "Saque bloqueado: o cadastro ainda não foi criado no provedor. Confira os dados e atualize o cadastro."}
           </p>
         ) : (
           <>

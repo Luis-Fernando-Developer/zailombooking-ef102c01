@@ -222,7 +222,7 @@ Deno.serve(async (req) => {
       }
     }
 
-    function recipientView(settings: Record<string, any> | null) {
+    function recipientView(settings: Record<string, any> | null, registration?: any) {
       return {
         participant_id: settings?.zailom_pay_participant_id ?? null,
         recipient_id: settings?.zailom_pay_recipient_id ?? null,
@@ -236,6 +236,9 @@ Deno.serve(async (req) => {
         type: settings?.recipient_type ?? null,
         pix_key: settings?.[pixKeyColumn] ?? null,
         pix_key_type: settings?.[pixKeyTypeColumn] ?? null,
+        registration_status: registration?.registrationStatus ?? null,
+        registration_error_code: registration?.registrationErrorCode ?? null,
+        retry_scheduled: registration?.retryScheduled ?? false,
       };
     }
 
@@ -268,6 +271,48 @@ Deno.serve(async (req) => {
 
     const settings = await loadSettings();
     const participantId = str(settings?.zailom_pay_participant_id);
+
+    async function registerStoredRecipient() {
+      const validated = validateRecipientInput({
+        name: settings?.recipient_name,
+        document: settings?.recipient_document,
+        email: settings?.recipient_email,
+        phone: settings?.recipient_phone,
+        type: settings?.recipient_type,
+        pixKey: settings?.[pixKeyColumn],
+        pixKeyType: settings?.[pixKeyTypeColumn],
+      });
+      if (!validated.ok) throw new UserError(validated.error);
+      const recipient = await registerZailomPayRecipient(payConfig, {
+        externalOrganizationId: scope === "company"
+          ? companyId!
+          : scope === "partner"
+            ? `partner:${partnerId}`
+            : `employee:${employeeId}`,
+        recipient: validated.value,
+      });
+      if (!recipient.participantId) {
+        throw new ZailomPayError(
+          "O Zailom Pay não retornou o identificador do recebedor. Nada foi gravado; tente novamente.",
+          503,
+          "zailom_pay_bad_response",
+        );
+      }
+      await saveSettings({
+        recipient_name: validated.value.name,
+        recipient_document: validated.value.document,
+        recipient_email: validated.value.email,
+        recipient_phone: validated.value.phone,
+        recipient_type: validated.value.type,
+        [pixKeyColumn]: validated.value.pixKey,
+        [pixKeyTypeColumn]: validated.value.pixKeyType,
+        zailom_pay_participant_id: recipient.participantId,
+        zailom_pay_recipient_id: recipient.recipientId,
+        zailom_pay_kyc_status: recipient.kycStatus,
+        zailom_pay_kyc_updated_at: new Date().toISOString(),
+      });
+      return recipient;
+    }
 
     switch (action) {
       case "register": {
@@ -312,13 +357,23 @@ Deno.serve(async (req) => {
         // O Pay pode devolver o link de KYC já no cadastro: repassa para a
         // tela mostrar na hora, sem persistir (link efêmero).
         return json({
-          recipient: recipientView(await loadSettings()),
+          recipient: recipientView(await loadSettings(), recipient),
           kyc_url: recipient.kycUrl,
         });
       }
 
       case "status": {
         if (!participantId) return json({ recipient: recipientView(settings) });
+        // Participante sem recebedor no provedor: atualizar status
+        // tenta concluir/reaproveitar o cadastro com os dados salvos,
+        // em vez de só responder "aguardando cadastro".
+        if (!settings?.zailom_pay_recipient_id) {
+          const recipient = await registerStoredRecipient();
+          return json({
+            recipient: recipientView(await loadSettings(), recipient),
+            kyc_url: recipient.kycUrl,
+          });
+        }
         const recipient = await syncZailomPayRecipient(payConfig, participantId);
         await saveSettings({
           zailom_pay_recipient_id: recipient.recipientId ?? settings?.zailom_pay_recipient_id ?? null,
@@ -335,7 +390,21 @@ Deno.serve(async (req) => {
         if (isKycApproved(settings?.zailom_pay_kyc_status)) {
           throw new UserError("A verificação de identidade já está aprovada; não precisa de novo link.");
         }
-        const link = await createZailomPayKycLink(payConfig, participantId);
+        let effectiveParticipantId = participantId;
+        if (!settings?.zailom_pay_recipient_id) {
+          const recipient = await registerStoredRecipient();
+          effectiveParticipantId = recipient.participantId!;
+          if (!recipient.recipientId) {
+            throw new UserError(
+              "O cadastro ainda não foi criado no Zailom Pay, então não há link de verificação. Confira nome, CPF/CNPJ, e-mail e chave PIX do mesmo titular e toque em Atualizar cadastro.",
+              409,
+            );
+          }
+          if (recipient.kycUrl) {
+            return json({ kyc_url: recipient.kycUrl, expires_at: null });
+          }
+        }
+        const link = await createZailomPayKycLink(payConfig, effectiveParticipantId);
         return json({ kyc_url: link.kycUrl, expires_at: link.expiresAt });
       }
 

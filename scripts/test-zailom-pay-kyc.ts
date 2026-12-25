@@ -108,6 +108,19 @@ check("cadastro valida documento, tipo, e-mail e chave PIX", () => {
     validateRecipientInput({ name: "Maria Silva", document: "12345678909", email: "a@b.com", pixKey: "x", type: "company" }).ok,
     false,
   );
+  const pixTypeFixed = validateRecipientInput({
+    name: "Maria Silva", document: "12345678909", email: "a@b.com",
+    pixKey: "123.456.789-09", pixKeyType: "cnpj",
+  });
+  assert.equal(pixTypeFixed.ok, true);
+  if (pixTypeFixed.ok) {
+    assert.equal(pixTypeFixed.value.pixKey, "12345678909");
+    assert.equal(pixTypeFixed.value.pixKeyType, "cpf");
+  }
+  assert.equal(validateRecipientInput({
+    name: "Maria Silva", document: "12345678909", email: "a@b.com",
+    pixKey: "98765432100", pixKeyType: "cpf",
+  }).ok, false);
 });
 
 check("saque valida valor e saldo", () => {
