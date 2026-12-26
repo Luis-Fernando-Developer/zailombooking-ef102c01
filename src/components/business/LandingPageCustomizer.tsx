@@ -15,7 +15,8 @@ import { ServicesSettings } from "./personalization/ServicesSettings";
 import { ProfessionalsSettings } from "./personalization/ProfessionalsSettings";
 import { AboutSettings } from "./personalization/AboutSettings";
 import { FooterSettings } from "./personalization/FooterSettings";
-import { CodeEditor } from "./CodeEditor";
+import { IntegrationsSettings } from "./personalization/IntegrationsSettings";
+import { sanitizeIntegrations, validIntegrationId } from "@/lib/marketingIntegrations";
 import { StepsSettings } from "./personalization/StepsSettings";
 import { type CustomizationData, defaultTypography, defaultStepsConfig } from "./personalization/types";
 
@@ -84,7 +85,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
       background_gradient: null,
       typography: { ...defaultTypography, color: '#ffffff' }
     },
-    extra: { custom_css: '' },
+    extra: { integrations: {}, lead_form: { enabled: false, show_email: true, show_message: true } },
     steps: defaultStepsConfig
   };
 
@@ -107,7 +108,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
       if (error && error.code !== 'PGRST116') throw error;
 
       if (data && data.theme) {
-        setCustomization({ ...defaultData, ...data.theme });
+        const theme:any=data.theme; setCustomization({ ...defaultData, ...theme, extra:{integrations:sanitizeIntegrations(theme.extra?.integrations),lead_form:theme.extra?.lead_form||defaultData.extra.lead_form} });
       } else {
         setCustomization(defaultData);
       }
@@ -121,6 +122,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
 
   const saveCustomization = async () => {
     if (!customization) return;
+    if (Object.entries(customization.extra.integrations||{}).some(([k,v])=>!validIntegrationId(k as any,v as string))) { toast({title:"ID inválido",description:"Confira os IDs em Integrações.",variant:"destructive"}); return; }
     setSaving(true);
     try {
       const { error } = await supabase
@@ -128,7 +130,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
         .upsert(
           {
             company_id: companyId,
-            theme: customization,
+            theme: {...customization,extra:{integrations:sanitizeIntegrations(customization.extra.integrations),lead_form:customization.extra.lead_form}},
             updated_at: new Date().toISOString()
           },
           { onConflict: 'company_id' }
@@ -153,7 +155,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
     const heroBg = c.hero?.background_type === "gradient" && c.hero?.background_gradient
       ? `linear-gradient(${c.hero.background_gradient.angle ?? 135}deg, ${(c.hero.background_gradient.colors||[]).join(",")})`
       : (c.hero?.background_color || "#3b82f6");
-    const extra = String(c.extra?.custom_css || "").replace(/<script[\s\S]*?<\/script>/gi, "");
+    const extra = c.extra?.lead_form?.enabled ? `<section><h2>${esc(c.extra.lead_form.title||"Fale com a gente")}</h2><div class="card">Formulário de contato</div></section>` : "";
     return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
       *{box-sizing:border-box}body{margin:0;font-family:${esc(c.body?.font_family||"Inter")},sans-serif;background:${esc(c.body?.background_color||"#fff")}}
       header{padding:16px 24px;background:${esc(c.header?.background_color||"#3b82f6")};color:${esc(c.header?.menu_typography?.color||"#fff")};display:flex;justify-content:space-between;align-items:center}
@@ -213,7 +215,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
             <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="about">Sobre</TabsTrigger>
             <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="footer">Rodapé</TabsTrigger>
             <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="steps">Steps</TabsTrigger>
-            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="extra">CSS</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="extra">Integrações</TabsTrigger>
           </TabsList>
 
           <TabsContent value="body" className="pt-4"><BodySettings config={customization.body as any} onChange={(val) => setCustomization({ ...customization, body: val as any })} disabled={isLocked} /></TabsContent>
@@ -224,7 +226,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
           <TabsContent value="about" className="pt-4"><AboutSettings config={customization.about} onChange={(val) => setCustomization({ ...customization, about: val })} disabled={isLocked} /></TabsContent>
           <TabsContent value="footer" className="pt-4"><FooterSettings config={customization.footer as any} onChange={(val) => setCustomization({ ...customization, footer: val as any })} disabled={isLocked} /></TabsContent>
           <TabsContent value="steps" className="pt-4"><StepsSettings config={customization.steps || defaultStepsConfig} onChange={(val) => setCustomization({ ...customization, steps: val })} disabled={isLocked} /></TabsContent>
-          <TabsContent value="extra" className="pt-4"><CodeEditor code={customization.extra.custom_css} onChange={(val) => setCustomization({ ...customization, extra: { ...customization.extra, custom_css: val } })} onSave={saveCustomization} /></TabsContent>
+          <TabsContent value="extra" className="pt-4"><IntegrationsSettings config={customization.extra} onChange={(val:any) => setCustomization({ ...customization, extra: val })} disabled={isLocked} /></TabsContent>
         </Tabs>
         <Button className="mt-4 w-full sm:w-auto" onClick={saveCustomization} disabled={saving || isLocked}><Save className="w-4 h-4 mr-2" />{saving ? "Salvando..." : "Salvar"}</Button>
       </CardContent>

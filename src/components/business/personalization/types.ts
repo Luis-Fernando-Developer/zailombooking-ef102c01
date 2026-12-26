@@ -226,6 +226,7 @@ export interface CustomizationData {
     typography: TypographyConfig;
   };
   extra: {
-    custom_css: string;
+    integrations?: import("@/lib/marketingIntegrations").MarketingIntegrations;
+    lead_form?: { enabled?: boolean; title?: string; description?: string; button_text?: string; show_email?: boolean; show_message?: boolean };
   };
 }

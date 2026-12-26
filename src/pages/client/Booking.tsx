@@ -30,6 +30,7 @@ import { getEdgeFunctionUrl } from "@/lib/supabaseHelpers";
 import { BookingPaymentDialog } from "@/components/booking/BookingPaymentDialog";
 import { getAvailability, filterBookableProfessionals, AVAILABILITY_REASON_LABELS } from "@/lib/api/availability";
 import { applyTheme, getInitialTheme } from "@/components/ThemeToggle";
+import { trackMarketing } from "@/lib/marketingIntegrations";
 import { getTypographyStyles, getBackgroundStyles, getCardStyles, getButtonStyles } from "@/components/business/personalization/utils";
 
 interface Service {
@@ -101,6 +102,8 @@ export default function ClientBooking() {
   const [user, setUser] = useState<any>(null);
   const [client, setClient] = useState<any>(null);
   const [customization, setCustomization] = useState<any>(null);
+  useEffect(()=>{ if(customization?.extra?.integrations) trackMarketing(customization.extra.integrations,"pageview"); },[customization?.extra?.integrations]);
+  useEffect(()=>{ if(step===6&&customization?.extra?.integrations) trackMarketing(customization.extra.integrations,"schedule"); },[step,customization?.extra?.integrations]);
   const [pendingEmployeeRestore, setPendingEmployeeRestore] = useState<string | null>(null);
   const [createdBookingId, setCreatedBookingId] = useState<string | null>(null);
   const [attendanceCode, setAttendanceCode] = useState<string | null>(null);

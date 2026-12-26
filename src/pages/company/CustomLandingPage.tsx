@@ -21,6 +21,8 @@ const ComboServiceChip = ({ children, badgeStyles }: { children: React.ReactNode
   </span>
 );
 import { type CustomizationData, fontOptions } from "@/components/business/personalization/types";
+import { LeadCaptureForm } from "@/components/marketing/LeadCaptureForm";
+import { trackMarketing } from "@/lib/marketingIntegrations";
 
 interface Combo {
   id: string;
@@ -73,6 +75,7 @@ export default function CustomLandingPage() {
   const [servicesVerMaisHover, setServicesVerMaisHover] = useState(false);
   const [servicesAgendarHover, setServicesAgendarHover] = useState(false);
 
+  useEffect(()=>{ if(customization?.extra?.integrations) trackMarketing(customization.extra.integrations,"pageview"); },[customization?.extra?.integrations]);
   const { campaigns: heroCarouselCampaigns } = useActiveCampaigns(company?.id, "hero_carousel");
   type HeroBannerItem = { url: string; campaign?: CampaignWithMaterials; cfg?: PlacementCTA };
   const campaignHeroItems: HeroBannerItem[] = heroCarouselCampaigns.flatMap((c) => {
@@ -644,8 +647,7 @@ export default function CustomLandingPage() {
           </section>
         )}
 
-        {/* Custom Code */}
-        {customization?.extra?.custom_css && <style>{customization.extra.custom_css}</style>}
+        <LeadCaptureForm companyId={company.id} config={customization?.extra?.lead_form} integrations={customization?.extra?.integrations} />
       </main>
 
       {/* Footer - Versão Simplificada */}
