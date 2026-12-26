@@ -690,7 +690,7 @@ export default function ClientBooking() {
       setAvailableDates(availableDateResults);
 
       if (availableDateResults.length === 0) {
-        const firstProblem = results.find((result) => result.error || result.reason);
+        const firstProblem = results.find((result) => result.reason === 'booking_unavailable') ?? results.find((result) => result.error || result.reason);
         setAvailabilityReason(firstProblem?.reason ?? null);
       }
     } catch (error) {
@@ -1296,7 +1296,7 @@ export default function ClientBooking() {
             </CardHeader>
             <CardContent className="space-y-6">
               <div>
-                <Label className="text-base font-medium">Datas disponíveis</Label>
+                {availabilityReason !== 'booking_unavailable' && <Label className="text-base font-medium">Datas disponíveis</Label>}
                 {isLoadingAvailability ? (
                   <div className="flex items-center justify-center py-8">
                     <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>

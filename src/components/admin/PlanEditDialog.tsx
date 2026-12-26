@@ -96,7 +96,7 @@ export function PlanEditDialog({ plan, open, onOpenChange, onSaved }: Props) {
         email_package_size: form.email_package_size ?? 1000,
         email_package_price_cents: form.email_package_price_cents ?? 1990,
         email_overage_cents_per_email: form.email_overage_cents_per_email ?? 3,
-        grace_days: Math.min(30, Math.max(0, form.grace_days ?? 5)),
+        grace_days: Math.min(30, Math.max(0, form.grace_days ?? 2)),
       })
       .eq("plan_id", form.plan_id);
     setSaving(false);
@@ -155,7 +155,7 @@ export function PlanEditDialog({ plan, open, onOpenChange, onSaved }: Props) {
             <Label>{LABEL.grace_days}</Label>
             <p className="text-xs text-muted-foreground mb-2">Dias operando apos vencer a mensalidade antes de suspender criacao e envios. Leitura, exportacao e pagamento nao bloqueiam.</p>
             <Input type="number" min={0} max={30} className="w-28"
-              value={form.grace_days ?? 5}
+              value={form.grace_days ?? 2}
               onChange={(e) => setNum("grace_days", e.target.value)} />
           </div>
 

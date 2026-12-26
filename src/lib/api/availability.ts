@@ -121,7 +121,7 @@ export const AVAILABILITY_REASON_LABELS: Record<string, string> = {
   edge_error: 'Erro ao consultar disponibilidade.',
   error: 'Erro ao consultar disponibilidade.',
   no_slots: 'Sem horários disponíveis nesta data.',
-  booking_unavailable: 'Horários indisponíveis no momento.',
+  booking_unavailable: 'Não temos datas disponíveis no momento. Tente novamente mais tarde.',
   autonomous_unavailable: 'O profissional não atende neste dia (sem disponibilidade cadastrada).',
   night_shift: 'Profissional em plantão noturno neste dia, sem atendimento ao público.',
 };
