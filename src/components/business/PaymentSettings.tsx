@@ -40,6 +40,10 @@ export function PaymentSettings({
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [unlocking, setUnlocking] = useState(false);
+  const [changeReason, setChangeReason] = useState("");
+  const [changeConfirmed, setChangeConfirmed] = useState(false);
+  const [savedCode, setSavedCode] = useState("");
   const [settings, setSettings] = useState<any>({
     payment_mode: "none" as "zailom_pay" | "none",
     accepted_methods: { ...DEFAULT_METHODS },
@@ -67,6 +71,7 @@ export function PaymentSettings({
         kyc_status: data.zailom_pay_kyc_status || "not_registered",
         kyc_environment: data.zailom_pay_environment || null,
       });
+      setSavedCode(data.online_wallet_code || ""); setUnlocking(false); setChangeReason(""); setChangeConfirmed(false);
     }
     setLoading(false);
   }
@@ -88,16 +93,20 @@ export function PaymentSettings({
       };
       if (payload.payment_mode !== "none") {
         const { data: linkData, error: linkError } = await supabase.functions.invoke("zailom-pay-recipient", {
-          body: { action: "link_online_wallet", scope: "company", company_id: companyId, wallet_code: String(settings.online_wallet_code || "").trim() },
+          body: { action: "link_online_wallet", scope: "company", company_id: companyId, wallet_code: String(settings.online_wallet_code || "").trim(), change_reason: changeReason.trim(), confirm_change: changeConfirmed },
         });
-        if (linkError || linkData?.error) throw new Error(linkData?.error || linkError?.message || "Código da carteira não confere.");
+        if (linkError || linkData?.error) {
+          let msg = linkData?.error;
+          try { msg = msg || (await linkError?.context?.json())?.error; } catch {}
+          throw new Error(msg || "Código da carteira não confere com a Carteira da empresa. Confira e cole o mesmo código.");
+        }
       }
       const { error } = await (supabase as any).from("company_payment_settings").upsert(payload, { onConflict: "company_id" });
       if (error) throw error;
       toast({ title: "Configurações salvas" });
       await load();
     } catch (e: any) {
-      toast({ title: "Erro ao salvar", description: e.message, variant: "destructive" });
+      toast({ title: "Erro ao salvar", description: /non-2xx|Edge Function/i.test(e.message||"") ? "Código da carteira não confere com a Carteira da empresa. Confira e cole o mesmo código." : e.message, variant: "destructive" });
     } finally { setSaving(false); }
   }
 
@@ -135,10 +144,21 @@ export function PaymentSettings({
             </p>
             <div>
               <label className="text-sm font-medium">Código da carteira da empresa</label>
-              <Input value={settings.online_wallet_code || ""} disabled={!canManage || saving}
+              <Input value={settings.online_wallet_code || ""} disabled={!canManage || saving || (!!savedCode && !unlocking)}
                 onChange={(e) => setSettings({ ...settings, online_wallet_code: e.target.value.toUpperCase() })}
                 placeholder="ZWL-XXXXXXXXXXXX" className="mt-1 font-mono" />
             </div>
+            {!!savedCode && !unlocking && canManage && (
+              <div className="flex items-center gap-2"><span className="text-xs text-muted-foreground">Código salvo e travado.</span>
+              <Button type="button" variant="outline" size="sm" onClick={() => setUnlocking(true)}>Trocar código</Button></div>
+            )}
+            {unlocking && (
+              <div className="space-y-2 rounded border p-3">
+                <p className="text-xs">Troca só pelo dono, com confirmação e motivo registrado.</p>
+                <Input value={changeReason} onChange={(e)=>setChangeReason(e.target.value)} placeholder="Motivo da troca (mín. 10 caracteres)" />
+                <label className="flex gap-2 text-xs"><input type="checkbox" checked={changeConfirmed} onChange={(e)=>setChangeConfirmed(e.target.checked)} /> Confirmo a troca do código vinculado.</label>
+              </div>
+            )}
             <p className="text-xs text-muted-foreground">
               Status: {!settings.wallet_public_code ? "carteira ainda sem código — cadastre a empresa na Carteira da empresa."
                 : settings.online_wallet_code && settings.online_wallet_code.toUpperCase() === String(settings.wallet_public_code).toUpperCase()

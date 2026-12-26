@@ -419,10 +419,11 @@ export default function ClientBooking() {
 
       const { data: paymentData } = await supabase
         .from('company_payment_settings')
-        .select('payment_mode')
+        .select('payment_mode, wallet_public_code, online_wallet_code')
         .eq('company_id', companyData.id)
         .maybeSingle();
-      const mode = paymentData?.payment_mode || 'none';
+      const linked = !!paymentData?.wallet_public_code && !!paymentData?.online_wallet_code && String(paymentData.online_wallet_code).toUpperCase() === String(paymentData.wallet_public_code).toUpperCase();
+      const mode = linked ? (paymentData?.payment_mode || 'none') : 'none';
       setPaymentSettings({ enabled: mode !== 'none', mode });
 
       const { data: servicesData, error: servicesError } = await supabase

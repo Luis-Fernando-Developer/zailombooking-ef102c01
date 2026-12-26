@@ -599,6 +599,16 @@ Deno.serve(async (req) => {
         }
         const approvedReal = isKycApprovedReal({ status: current.zailom_pay_kyc_status, simulated: current.zailom_pay_kyc_simulated, storedEnvironment: current.zailom_pay_environment, currentEnvironment: payEnvironment(payConfig) });
         if (!approvedReal) throw new UserError("Carteira da empresa ainda sem verificação aprovada neste ambiente. Conclua o KYC na Carteira da empresa antes de ativar pagamentos online.", 422);
+        const previous = current.online_wallet_code ? String(current.online_wallet_code).toUpperCase() : null;
+        if (previous && previous !== code) {
+          const reason = String(body.change_reason ?? "").trim();
+          if (body.confirm_change !== true || reason.length < 10) throw new UserError("Código já salvo e travado. Troca só pelo dono, com confirmação e motivo de pelo menos 10 caracteres.", 422);
+          const { data: comp } = await admin.from("companies").select("owner_email").eq("id", companyId).maybeSingle();
+          const { data: emp } = await admin.from("employees").select("role").eq("company_id", companyId).eq("user_id", userId).maybeSingle();
+          const isOwner = String(comp?.owner_email ?? "").trim().toLowerCase() === String(authData.user.email ?? "").trim().toLowerCase() || emp?.role === "owner";
+          if (!isOwner) throw new UserError("Só o dono da empresa pode trocar o código já salvo.", 403);
+          await admin.from("wallet_code_changes").insert({ company_id: companyId, changed_by: userId, previous_code: previous, new_code: code, reason });
+        }
         await saveSettings({ online_wallet_code: code });
         return json({ recipient: recipientView(await loadSettings()), wallet_linked: true });
       }

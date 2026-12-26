@@ -108,10 +108,11 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
     (async () => {
       const { data } = await supabase
         .from("company_payment_settings")
-        .select("accepted_methods,payment_mode")
+        .select("accepted_methods,payment_mode,wallet_public_code,online_wallet_code")
         .eq("company_id", companyId)
         .maybeSingle();
-      if (!data || data.payment_mode === "none") { setMethods([]); return; }
+      const linked = !!data?.wallet_public_code && !!data?.online_wallet_code && String(data.online_wallet_code).toUpperCase() === String(data.wallet_public_code).toUpperCase();
+      if (!data || data.payment_mode === "none" || !linked) { setMethods([]); return; }
       const acc = (data.accepted_methods || {}) as Record<string, boolean>;
       const list = Object.entries(acc).filter(([, v]) => v).map(([k]) => KEY_TO_METHOD[k]).filter(Boolean);
       setMethods(list);
