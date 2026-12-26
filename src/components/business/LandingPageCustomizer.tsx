@@ -142,34 +142,34 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
   if (!customization) return null;
 
   return (
-    <Card className={className}>
-      <CardHeader className="flex flex-row items-center justify-between">
-        <div className="flex items-center gap-2">
-          <Palette className="w-5 h-5" />
-          <CardTitle>Personalização da Landing Page</CardTitle>
+    <Card className={`w-full max-w-full min-w-0 overflow-hidden ${className ?? ""}`}>
+      <CardHeader className="flex flex-col items-stretch gap-3 px-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+        <div className="flex min-w-0 items-center gap-2">
+          <Palette className="h-5 w-5 shrink-0" />
+          <CardTitle className="min-w-0 break-words text-xl leading-tight sm:text-2xl">Personalização da Landing Page</CardTitle>
           {isLocked && <Badge variant="secondary"><Lock className="w-3 h-3 mr-1" /> Bloqueado</Badge>}
         </div>
-        <div className="flex items-center gap-2">
-          <div className="flex bg-muted p-1 rounded-md mr-4">
+        <div className="flex w-full items-center gap-2 sm:w-auto">
+          <div className="flex shrink-0 rounded-md bg-muted p-1">
             <Button variant={previewDevice === "desktop" ? "secondary" : "ghost"} size="icon" onClick={() => setPreviewDevice("desktop")}><Monitor className="w-4 h-4" /></Button>
             <Button variant={previewDevice === "tablet" ? "secondary" : "ghost"} size="icon" onClick={() => setPreviewDevice("tablet")}><Tablet className="w-4 h-4" /></Button>
             <Button variant={previewDevice === "mobile" ? "secondary" : "ghost"} size="icon" onClick={() => setPreviewDevice("mobile")}><Smartphone className="w-4 h-4" /></Button>
           </div>
-          <Button onClick={saveCustomization} disabled={saving || isLocked}><Save className="w-4 h-4 mr-2" />{saving ? "Salvando..." : "Salvar"}</Button>
+          <Button className="min-w-0 flex-1 sm:flex-none" onClick={saveCustomization} disabled={saving || isLocked}><Save className="w-4 h-4 mr-2" />{saving ? "Salvando..." : "Salvar"}</Button>
         </div>
       </CardHeader>
-      <CardContent>
-        <Tabs defaultValue="body">
-          <TabsList className="grid grid-cols-4 md:grid-cols-8 gap-2 h-auto">
-            <TabsTrigger value="body">Corpo</TabsTrigger>
-            <TabsTrigger value="header">Header</TabsTrigger>
-            <TabsTrigger value="hero">Hero</TabsTrigger>
-            <TabsTrigger value="services">Serviços</TabsTrigger>
-            <TabsTrigger value="professionals">Profissionais</TabsTrigger>
-            <TabsTrigger value="about">Sobre</TabsTrigger>
-            <TabsTrigger value="footer">Rodapé</TabsTrigger>
-            <TabsTrigger value="steps">Steps</TabsTrigger>
-            <TabsTrigger value="extra">CSS</TabsTrigger>
+      <CardContent className="min-w-0 px-4 sm:px-6">
+        <Tabs defaultValue="body" className="min-w-0">
+          <TabsList className="grid h-auto w-full grid-cols-3 gap-1 sm:grid-cols-5 lg:grid-cols-9">
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="body">Corpo</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="header">Header</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="hero">Hero</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="services">Serviços</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="professionals">Profissionais</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="about">Sobre</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="footer">Rodapé</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="steps">Steps</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="extra">CSS</TabsTrigger>
           </TabsList>
 
           <TabsContent value="body" className="pt-4"><BodySettings config={customization.body as any} onChange={(val) => setCustomization({ ...customization, body: val as any })} disabled={isLocked} /></TabsContent>
