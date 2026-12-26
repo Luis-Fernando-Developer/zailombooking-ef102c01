@@ -253,6 +253,14 @@ async function requestJson(
       invalid_idempotency_key: "Pedido de saque sem identificador válido. Recarregue a tela e tente novamente.",
       recipient_document_approved: "Este cadastro já foi aprovado com outro CPF/CNPJ. A troca de documento de recebedor aprovado só pelo suporte, com novo cadastro e nova verificação.",
       recipient_document_conflict: "Não foi possível vincular este CPF/CNPJ agora porque ele já está em outro cadastro. Atualize o status e tente novamente; se persistir, fale com o suporte.",
+      recipient_sync_environment_unavailable: "A sincronização está indisponível neste ambiente: a chave do Zailom Pay é de um ambiente (teste/produção) e a Z2PAY configurada no Pay é de outro. Confira Z2PAY_ENVIRONMENT na stack do Pay.",
+      kyc_link_environment_unavailable: "O link de verificação está indisponível neste ambiente: a chave do Zailom Pay é de um ambiente (teste/produção) e a Z2PAY configurada no Pay é de outro. Confira Z2PAY_ENVIRONMENT na stack do Pay.",
+      z2pay_not_configured: "A integração com a Z2PAY está desligada ou sem configuração no servidor do Zailom Pay. Confira a stack do Pay (Z2PAY_ENABLED, chave e endereço da Z2PAY) e tente novamente.",
+      z2pay_auth_failed: "A Z2PAY recusou a credencial configurada no Zailom Pay. Confira se a chave da Z2PAY é do mesmo ambiente do endereço configurado (sandbox com sandbox, produção com produção).",
+      recipient_not_found_at_provider: "Este recebedor não existe na Z2PAY neste ambiente (pode ter sido criado em outro ambiente ou nunca criado). Atualize o cadastro para criar o recebedor neste ambiente e abrir a verificação.",
+      recipient_lookup_failed: "Não foi possível consultar o vínculo do recebedor no Zailom Pay agora. Tente novamente; se persistir, confira o log do container do Pay.",
+      z2pay_sync_failed: "A Z2PAY não respondeu como esperado ao sincronizar o status. Tente novamente em instantes; se persistir, confira o log do container do Pay.",
+      z2pay_kyc_link_failed: "A Z2PAY não respondeu como esperado ao gerar o link de verificação. Tente novamente em instantes; se persistir, confira o log do container do Pay.",
       pix_key_invalid: "A chave PIX de saque é inválida ou não é do mesmo titular do CPF/CNPJ cadastrado.", 
     };
     const payMessage = typeof payload?.error === "string"
@@ -273,7 +281,7 @@ async function requestJson(
         ? "O endereço público do Zailom Pay respondeu 404: a rota do Pay não está publicada no servidor (proxy/Traefik), mesmo com o container rodando. Confira o redeploy da stack do Pay e o segredo ZAILOM_PAY_API_URL (só a base, ex.: https://api-pay.zailom.com). Nenhuma operação foi confirmada."
         : proxyDown
         ? "O proxy do servidor do Zailom Pay respondeu erro de gateway: o Pay não está alcançável pela rota pública agora. Confira se a stack do Pay subiu e o /health responde. Nenhuma operação foi confirmada."
-        : opts.surfacePayMessage && payMessage && response.status < 500
+        : opts.surfacePayMessage && payMessage && code !== "zailom_pay_rejected" && !/internal server error/i.test(payMessage)
         ? payMessage.slice(0, 300)
         : "O Zailom Pay não conseguiu processar a operação agora. Nenhum pagamento foi confirmado; tente novamente.");
     throw new ZailomPayError(

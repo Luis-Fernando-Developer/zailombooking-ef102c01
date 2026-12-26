@@ -274,3 +274,24 @@ console.log(`\n${passed} testes puros passaram.`);
   passed++;
   console.log("ok - ja aprovado sandbox nao vira erro de link");
 }
+
+{
+  // Sync 5xx do Pay com causa específica não pode virar genérico na tela.
+  const cfg = { apiUrl: "https://api-pay.zailom.com", apiKey: "zpk_test_" + "a".repeat(40) };
+  const provider404 = async () => new Response(
+    JSON.stringify({ error: "Este recebedor não existe na Z2PAY neste ambiente.", code: "recipient_not_found_at_provider" }),
+    { status: 409, headers: { "content-type": "application/json" } });
+  await assert.rejects(
+    syncZailomPayRecipient(cfg as any, "p1", provider404 as any),
+    /não existe na Z2PAY neste ambiente.*Atualize o cadastro/s,
+  );
+  const notConfigured = async () => new Response(
+    JSON.stringify({ error: "integração desligada", code: "z2pay_not_configured" }),
+    { status: 503, headers: { "content-type": "application/json" } });
+  await assert.rejects(
+    syncZailomPayRecipient(cfg as any, "p1", notConfigured as any),
+    /desligada ou sem configuração.*stack do Pay/s,
+  );
+  passed++;
+  console.log("ok - sync 5xx/409 do Pay mostra causa especifica, nao generico");
+}
