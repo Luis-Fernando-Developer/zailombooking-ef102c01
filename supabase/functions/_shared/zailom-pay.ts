@@ -251,14 +251,24 @@ async function requestJson(
       : typeof payload?.message === "string"
       ? payload.message
       : null;
+    // 404 sem JSON é o texto puro do proxy (Traefik) quando nenhum router
+    // casa o host: o container pode estar "running" e mesmo assim a rota
+    // pública não existir. Isso é defeito de publicação/endereço, não do
+    // cadastro — a tela precisa dizer isso em vez do genérico.
+    const routeMissing = !parsedJson && response.status === 404;
+    const proxyDown = !parsedJson && response.status >= 502;
     const message = known[code] ??
-      (opts.surfacePayMessage && payMessage && response.status < 500
+      (routeMissing
+        ? "O endereço público do Zailom Pay respondeu 404: a rota do Pay não está publicada no servidor (proxy/Traefik), mesmo com o container rodando. Confira o redeploy da stack do Pay e o segredo ZAILOM_PAY_API_URL (só a base, ex.: https://api-pay.zailom.com). Nenhuma operação foi confirmada."
+        : proxyDown
+        ? "O proxy do servidor do Zailom Pay respondeu erro de gateway: o Pay não está alcançável pela rota pública agora. Confira se a stack do Pay subiu e o /health responde. Nenhuma operação foi confirmada."
+        : opts.surfacePayMessage && payMessage && response.status < 500
         ? payMessage.slice(0, 300)
         : "O Zailom Pay não conseguiu processar a operação agora. Nenhum pagamento foi confirmado; tente novamente.");
     throw new ZailomPayError(
       message,
       response.status >= 500 || !parsedJson ? 503 : response.status === 422 ? 422 : 400,
-      code,
+      routeMissing ? "zailom_pay_route_not_found" : proxyDown ? "zailom_pay_gateway_error" : code,
     );
   }
   return payload;

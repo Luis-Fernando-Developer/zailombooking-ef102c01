@@ -161,6 +161,15 @@ check("config do Pay limpa aspas/espacos/sufixo e valida formato da chave", () =
   );
   passed++;
   console.log("ok - falha de rede vira erro especifico, nao generico");
+
+  // 404 texto puro do Traefik (router nao publicado) nao pode virar generico.
+  const traefik404 = async () => new Response("404 page not found\n", { status: 404 });
+  await assert.rejects(
+    registerZailomPayRecipient(cfg, { externalOrganizationId: "c1", recipient }, traefik404 as any),
+    /404.*rota do Pay não está publicada.*ZAILOM_PAY_API_URL/s,
+  );
+  passed++;
+  console.log("ok - 404 do proxy vira erro de rota nao publicada");
 }
 
 console.log(`\n${passed} testes puros passaram.`);
