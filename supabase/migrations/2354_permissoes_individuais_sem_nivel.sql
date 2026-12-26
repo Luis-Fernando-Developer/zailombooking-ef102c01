@@ -1,6 +1,7 @@
 -- 2354: permissões individuais por employee_id; nível/preset não concede acesso.
 -- Proprietário total. Sócio/demais: somente employee_permissions selecionadas.
--- Tabelas de preset permanecem (histórico), desativadas e sem leitura do app.
+-- Tabelas de preset permanecem (histórico) e desativadas.
+-- Arquivo alinhado ao aplicado no vivo (helpers/policies reais); não reaplicar.
 
 -- Materializa o acesso efetivo de quem era admin (antes: catálogo inteiro)
 -- antes de normalizar o papel, sem ampliar ninguém.
@@ -31,7 +32,6 @@ BEFORE INSERT OR UPDATE OF role ON public.employees
 FOR EACH ROW EXECUTE FUNCTION public.normalize_employee_access_role();
 
 UPDATE public.permission_presets SET is_active = false WHERE is_active;
-REVOKE SELECT ON public.permission_presets, public.permission_preset_items FROM authenticated, anon;
 
 -- Owner total; demais somente permissão individual vinculada ao employee_id.
 CREATE OR REPLACE FUNCTION public.user_has_company_permission(
@@ -41,13 +41,7 @@ DECLARE v_user_id uuid := auth.uid(); v_email text; v_employee_id uuid;
 BEGIN
   IF v_user_id IS NULL OR _company_id IS NULL OR _permission_code IS NULL THEN RETURN false; END IF;
   SELECT lower(trim(email)) INTO v_email FROM auth.users WHERE id = v_user_id;
-  IF EXISTS (SELECT 1 FROM public.employees e
-             WHERE e.company_id=_company_id AND e.is_active=true AND e.role::text='owner'
-               AND (e.user_id=v_user_id OR (v_email IS NOT NULL AND v_email<>''
-                    AND lower(trim(COALESCE(e.email,'')))=v_email)))
-     OR EXISTS (SELECT 1 FROM public.companies c WHERE c.id=_company_id
-                  AND v_email IS NOT NULL AND v_email<>''
-                  AND lower(trim(COALESCE(c.owner_email,'')))=v_email)
+  IF public.is_company_owner(_company_id)
      OR EXISTS (SELECT 1 FROM public.company_partners p
                 WHERE p.company_id=_company_id AND p.active IS NOT FALSE
                   AND COALESCE(p.partner_kind,'partner')='owner'
@@ -74,13 +68,7 @@ BEGIN
   SELECT id, role, is_active INTO v_employee FROM public.employees
   WHERE company_id=p_company_id AND user_id=v_user_id
   ORDER BY CASE WHEN role::text='owner' THEN 0 ELSE 1 END LIMIT 1;
-  SELECT EXISTS (SELECT 1 FROM public.companies WHERE id=p_company_id
-                   AND v_email IS NOT NULL AND v_email<>''
-                   AND lower(trim(COALESCE(owner_email,'')))=v_email)
-      OR EXISTS (SELECT 1 FROM public.employees e WHERE e.company_id=p_company_id
-                   AND e.is_active=true AND e.role::text='owner'
-                   AND v_email IS NOT NULL AND v_email<>''
-                   AND lower(trim(COALESCE(e.email,'')))=v_email)
+  SELECT public.is_company_owner(p_company_id)
       OR EXISTS (SELECT 1 FROM public.company_partners p WHERE p.company_id=p_company_id
                    AND p.active IS NOT FALSE AND COALESCE(p.partner_kind,'partner')='owner'
                    AND (p.user_id=v_user_id OR (v_email IS NOT NULL AND v_email<>''
@@ -137,27 +125,32 @@ DROP POLICY IF EXISTS employee_permissions_select_own_company ON public.employee
 CREATE POLICY employee_permissions_select_own_company ON public.employee_permissions
 FOR SELECT TO authenticated USING (
   EXISTS (SELECT 1 FROM public.employees e WHERE e.id=employee_permissions.employee_id
-            AND (e.user_id=auth.uid()
+            AND e.company_id=public.get_current_company_id()
+            AND (e.user_id=auth.uid() OR public.is_company_owner(e.company_id)
                  OR public.user_has_company_permission(e.company_id,'employees.manage_permissions')))
 );
 DROP POLICY IF EXISTS employee_permissions_insert_company ON public.employee_permissions;
 CREATE POLICY employee_permissions_insert_company ON public.employee_permissions
 FOR INSERT TO authenticated WITH CHECK (
   EXISTS (SELECT 1 FROM public.employees e WHERE e.id=employee_permissions.employee_id
-            AND public.user_has_company_permission(e.company_id,'employees.manage_permissions'))
+            AND e.company_id=public.get_current_company_id()
+            AND (public.is_company_owner(e.company_id) OR public.user_has_company_permission(e.company_id,'employees.manage_permissions')))
 );
 DROP POLICY IF EXISTS employee_permissions_update_company ON public.employee_permissions;
 CREATE POLICY employee_permissions_update_company ON public.employee_permissions
 FOR UPDATE TO authenticated
 USING (EXISTS (SELECT 1 FROM public.employees e WHERE e.id=employee_permissions.employee_id
-                 AND public.user_has_company_permission(e.company_id,'employees.manage_permissions')))
+                 AND e.company_id=public.get_current_company_id()
+                 AND (public.is_company_owner(e.company_id) OR public.user_has_company_permission(e.company_id,'employees.manage_permissions'))))
 WITH CHECK (EXISTS (SELECT 1 FROM public.employees e WHERE e.id=employee_permissions.employee_id
-                 AND public.user_has_company_permission(e.company_id,'employees.manage_permissions')));
+                 AND e.company_id=public.get_current_company_id()
+                 AND (public.is_company_owner(e.company_id) OR public.user_has_company_permission(e.company_id,'employees.manage_permissions'))));
 DROP POLICY IF EXISTS employee_permissions_delete_company ON public.employee_permissions;
 CREATE POLICY employee_permissions_delete_company ON public.employee_permissions
 FOR DELETE TO authenticated USING (
   EXISTS (SELECT 1 FROM public.employees e WHERE e.id=employee_permissions.employee_id
-            AND public.user_has_company_permission(e.company_id,'employees.manage_permissions'))
+            AND e.company_id=public.get_current_company_id()
+            AND (public.is_company_owner(e.company_id) OR public.user_has_company_permission(e.company_id,'employees.manage_permissions')))
 );
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.employee_permissions TO authenticated;
 
