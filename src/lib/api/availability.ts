@@ -65,6 +65,11 @@ export const getAvailability = async (params: { data: GetAvailabilityParams }) =
   const { company_id, service_id, employee_id, date, ignore_min_advance } = params.data;
 
   try {
+    // Cliente ve so indisponivel generico, sem motivo interno da empresa.
+    const { data: gate } = await supabase.rpc('public_booking_gate', { _company_id: company_id });
+    if (gate && gate.allowed === false) {
+      return { slots: [], reason: 'booking_unavailable', error: gate.message ?? undefined };
+    }
     const rpcResult = await callAvailabilityRpc({
       company_id,
       service_id,
@@ -116,6 +121,7 @@ export const AVAILABILITY_REASON_LABELS: Record<string, string> = {
   edge_error: 'Erro ao consultar disponibilidade.',
   error: 'Erro ao consultar disponibilidade.',
   no_slots: 'Sem horários disponíveis nesta data.',
+  booking_unavailable: 'Horários indisponíveis no momento.',
   autonomous_unavailable: 'O profissional não atende neste dia (sem disponibilidade cadastrada).',
   night_shift: 'Profissional em plantão noturno neste dia, sem atendimento ao público.',
 };

@@ -518,6 +518,13 @@ const getEmployeeBusy: Handler = async (ctx, req, { id }) => {
 // DISPONIBILIDADE — 100% SSOT (RPCs existentes)
 // =============================================================================
 
+
+// Cliente vê só indisponível genérico, sem motivo interno da empresa.
+const bookingGate = async (ctx: any) => {
+  const { data } = await ctx.sb.rpc("public_booking_gate", { _company_id: ctx.companyId });
+  return data && data.allowed === false ? data : null;
+};
+
 // Dias disponíveis num intervalo (default: próximos 30 dias).
 const availabilityDates: Handler = async (ctx, req) => {
   const url = new URL(req.url);
@@ -527,6 +534,8 @@ const availabilityDates: Handler = async (ctx, req) => {
   const from = url.searchParams.get("date_init") ?? url.searchParams.get("from");
   const to = url.searchParams.get("date_end") ?? url.searchParams.get("to");
   if (!employee_id || !service_id) return err("employee_id and service_id are required", 400);
+  const gate = await bookingGate(ctx);
+  if (gate) return json({ data: [], reason: gate.reason, message: gate.message });
 
   const today = new Date();
   const fromD = from ?? today.toISOString().slice(0, 10);
@@ -550,6 +559,8 @@ const availabilitySlots: Handler = async (ctx, req) => {
   const service_id = url.searchParams.get("service_id");
   const date = normalizeDate(url.searchParams.get("date"));
   if (!employee_id || !service_id || !date) return err("employee_id, service_id, date required", 400);
+  const gate = await bookingGate(ctx);
+  if (gate) return json({ slots: [], reason: gate.reason, message: gate.message });
   const { data, error } = await ctx.sb.rpc("get_available_slots", {
     p_company: ctx.companyId,
     p_employee: employee_id,
@@ -569,6 +580,8 @@ const availabilityNext: Handler = async (ctx, req) => {
   const employee_id = url.searchParams.get("employee_id");
   const service_id = url.searchParams.get("service_id");
   if (!employee_id || !service_id) return err("employee_id, service_id required", 400);
+  const gate = await bookingGate(ctx);
+  if (gate) return json({ date: null, time: null, reason: gate.reason, message: gate.message });
   const start = new Date();
   const end = new Date(start.getTime() + 60 * 86400_000);
   const { data, error } = await ctx.sb.rpc("list_available_dates", {

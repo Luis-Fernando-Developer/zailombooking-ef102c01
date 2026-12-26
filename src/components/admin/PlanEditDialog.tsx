@@ -24,6 +24,7 @@ export interface PlanLimitRow {
   email_package_size?: number;
   email_package_price_cents?: number;
   email_overage_cents_per_email?: number;
+  grace_days?: number;
 }
 
 interface Props {
@@ -56,6 +57,7 @@ const LABEL: Record<string, string> = {
   email_overage_cents_per_email: "Excedente por e-mail (centavos)",
   max_integrations: "Integracoes",
   max_whatsapp_instances: "Instancias WhatsApp",
+  grace_days: "Carencia apos vencimento (dias)",
 };
 
 export function PlanEditDialog({ plan, open, onOpenChange, onSaved }: Props) {
@@ -94,6 +96,7 @@ export function PlanEditDialog({ plan, open, onOpenChange, onSaved }: Props) {
         email_package_size: form.email_package_size ?? 1000,
         email_package_price_cents: form.email_package_price_cents ?? 1990,
         email_overage_cents_per_email: form.email_overage_cents_per_email ?? 3,
+        grace_days: Math.min(30, Math.max(0, form.grace_days ?? 5)),
       })
       .eq("plan_id", form.plan_id);
     setSaving(false);
@@ -146,6 +149,14 @@ export function PlanEditDialog({ plan, open, onOpenChange, onSaved }: Props) {
                 </div>
               );
             })}
+          </div>
+
+          <div className="p-3 rounded-lg border border-primary/10 bg-black/10">
+            <Label>{LABEL.grace_days}</Label>
+            <p className="text-xs text-muted-foreground mb-2">Dias operando apos vencer a mensalidade antes de suspender criacao e envios. Leitura, exportacao e pagamento nao bloqueiam.</p>
+            <Input type="number" min={0} max={30} className="w-28"
+              value={form.grace_days ?? 5}
+              onChange={(e) => setNum("grace_days", e.target.value)} />
           </div>
 
           <div className="p-3 rounded-lg border border-primary/10 bg-black/10 flex items-center justify-between">

@@ -29,10 +29,10 @@ export function PlanOverageBanner({ companyId }: { companyId?: string }) {
     (async () => {
       const results = await Promise.all(RESOURCES.map((r) => check(r)));
       const over = results.filter(
-        (r): r is PlanLimitCheck => !!r && !r.unlimited && r.limit !== null && r.current > r.limit
+        (r): r is PlanLimitCheck => !!r && !r.unlimited && r.limit !== null && r.current >= r.limit
       );
       setOverages(over);
-      const g = over.find((o) => o.grace_until)?.grace_until ?? null;
+      const g = results.find((o) => o?.grace_until)?.grace_until ?? null;
       setGraceUntil(g);
     })();
   }, [companyId, check]);
@@ -49,7 +49,7 @@ export function PlanOverageBanner({ companyId }: { companyId?: string }) {
         <AlertTriangle className="w-5 h-5 text-destructive mt-0.5 shrink-0" />
         <div className="flex-1">
           <p className="font-semibold text-destructive">
-            Você está acima do limite do seu plano
+            Limite do plano atingido
           </p>
           <ul className="text-sm text-muted-foreground mt-1 space-y-0.5">
             {overages.map((o) => (
@@ -60,7 +60,7 @@ export function PlanOverageBanner({ companyId }: { companyId?: string }) {
           </ul>
           {daysLeft !== null ? (
             <p className="text-sm mt-2">
-              Período de carência: <strong>{daysLeft} dia(s) restantes</strong>. Após esse prazo, os itens excedentes mais recentes serão desativados automaticamente.
+              Carência da mensalidade: <strong>{daysLeft} dia(s) restantes</strong>. Depois disso, criação e envios suspendem até regularizar; leitura, exportação e pagamento continuam.
             </p>
           ) : (
             <p className="text-sm mt-2">
