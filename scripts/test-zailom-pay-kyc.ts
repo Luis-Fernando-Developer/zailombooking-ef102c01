@@ -2,8 +2,12 @@
 // Rodar: bun run scripts/test-zailom-pay-kyc.ts
 import assert from "node:assert/strict";
 import {
+  computeFreeBalance,
   computeZailomPaySplit,
+  getZailomPayBalance,
   isKycApproved,
+  isKycApprovedReal,
+  recipientDataLocked,
   normalizeKycStatus,
   recipientGateError,
   validateRecipientInput,
@@ -137,7 +141,7 @@ check("config do Pay limpa aspas/espacos/sufixo e valida formato da chave", () =
   const env = (m: Record<string, string>) => (n: string) => m[n];
   assert.deepEqual(
     zailomPayConfigFromEnv(env({ ZAILOM_PAY_API_URL: ' "https://api-pay.zailom.com/api/v1/" ', ZAILOM_PAY_API_KEY: ` ${key}\n` })),
-    { apiUrl: "https://api-pay.zailom.com", apiKey: key },
+    { apiUrl: "https://api-pay.zailom.com", apiKey: key, environment: "sandbox" },
   );
   assert.equal(
     zailomPayConfigFromEnv(env({ ZAILOM_PAY_API_URL: "api-pay.zailom.com", ZAILOM_PAY_API_KEY: key }))?.apiUrl,
@@ -170,6 +174,67 @@ check("config do Pay limpa aspas/espacos/sufixo e valida formato da chave", () =
   );
   passed++;
   console.log("ok - 404 do proxy vira erro de rota nao publicada");
+}
+
+check("aprovado real: simulado/manual/outro ambiente nao vale", () => {
+  assert.equal(isKycApprovedReal({ status: "approved", simulated: false, storedEnvironment: "production", currentEnvironment: "production" }), true);
+  assert.equal(isKycApprovedReal({ status: "approved", simulated: true, storedEnvironment: "sandbox", currentEnvironment: "sandbox" }), false);
+  assert.equal(isKycApprovedReal({ status: "approved", simulated: false, storedEnvironment: "sandbox", currentEnvironment: "production" }), false);
+  assert.equal(isKycApprovedReal({ status: "approved", simulated: false, storedEnvironment: null, currentEnvironment: "production" }), false);
+});
+
+check("dados travam apos envio/aprovacao; antes e recusado editavel", () => {
+  assert.equal(recipientDataLocked({ participantId: null, status: "not_registered" }), false);
+  assert.equal(recipientDataLocked({ participantId: "p1", status: "pending" }), true);
+  assert.equal(recipientDataLocked({ participantId: "p1", status: "approved" }), true);
+  assert.equal(recipientDataLocked({ participantId: "p1", status: "rejected" }), false);
+});
+
+check("livre total desconta todas as obrigacoes e limita o saque", () => {
+  const free = computeFreeBalance({
+    payAvailable: 1000,
+    totalBalance: 1200,
+    obligations: [
+      { key: "salary", label: "Salarios", amount: 400 },
+      { key: "bills", label: "Contas", amount: 300 },
+      { key: "partner", label: "Socios", amount: 200 },
+      { key: "zero", label: "Zero", amount: 0 },
+    ],
+  });
+  assert.equal(free.obligationsTotal, 900);
+  assert.equal(free.freeTotal, 300);
+  assert.equal(free.withdrawable, 300);
+  assert.equal(free.lines.length, 3);
+  const none = computeFreeBalance({ payAvailable: 100, totalBalance: 100, obligations: [{ key: "s", label: "S", amount: 150 }] });
+  assert.equal(none.freeTotal, -50);
+  assert.equal(none.withdrawable, 0);
+});
+
+{
+  const cfg = { apiUrl: "https://api-pay.zailom.com", apiKey: "zpk_test_" + "a".repeat(40) };
+  // Saldo: recebedor de outro ambiente/produto vira causa exata.
+  const notFound = async () => new Response(
+    JSON.stringify({ error: { code: "recipient_not_found", message: "Recebedor não encontrado para este produto." } }),
+    { status: 404, headers: { "Content-Type": "application/json" } },
+  );
+  await assert.rejects(
+    getZailomPayBalance(cfg, "p1", notFound as any),
+    /outro.*ambiente|produto\/ambiente/,
+  );
+  passed++;
+  console.log("ok - consultar saldo com recebedor de outro ambiente diz a causa");
+
+  const okBalance = async () => new Response(JSON.stringify({
+    available: 500, reserved: 100, gross_available: 600, pending_split: 50,
+    paid_split: 900, withdrawn: 300, kyc_status: "approved",
+    provider_balance: { withdrawable: 450 },
+  }), { status: 200, headers: { "Content-Type": "application/json" } });
+  const balance = await getZailomPayBalance(cfg, "p1", okBalance as any);
+  assert.equal(balance.available, 500);
+  assert.equal(balance.pending, 50);
+  assert.equal(balance.providerWithdrawable, 450);
+  passed++;
+  console.log("ok - saldo le campos completos do Pay");
 }
 
 console.log(`\n${passed} testes puros passaram.`);

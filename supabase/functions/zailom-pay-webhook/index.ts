@@ -26,7 +26,7 @@
 // ============================================================================
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { localExternalReference, mapZailomPayStatus, verifyZailomPaySignature, zailomPayChargeMismatch } from "../_shared/zailom-pay.ts";
+import { localExternalReference, mapZailomPayStatus, normalizeKycStatus, payEnvironment, verifyZailomPaySignature, zailomPayChargeMismatch, zailomPayConfigFromEnv } from "../_shared/zailom-pay.ts";
 import { applyZailomPayStatus } from "../_shared/zailom-pay-apply.ts";
 
 const corsHeaders = {
@@ -74,7 +74,11 @@ serve(async (req) => {
   const eventType = String(event?.type ?? "").trim();
   const charge = event?.charge ?? {};
   const chargeId = String(charge?.id ?? "").trim();
-  if (!eventId || !chargeId) {
+  // Evento de recebedor/KYC: { type: "recipient.kyc_updated",
+  // recipient: { participant_id, recipient_id, kyc_status, simulation } }
+  const recipientEvent = event?.recipient ?? null;
+  const isRecipientEvent = /^(recipient|kyc)[._]/.test(eventType) || !!recipientEvent;
+  if (!eventId || (!chargeId && !isRecipientEvent)) {
     return json({ error: "Evento sem id ou cobrança sem id." }, 400);
   }
 
@@ -91,7 +95,7 @@ serve(async (req) => {
     .insert({
       event_id: eventId,
       event_type: eventType || "unknown",
-      charge_id: chargeId,
+      charge_id: chargeId || String(recipientEvent?.participant_id ?? recipientEvent?.participantId ?? "recipient"),
       payload: event,
     })
     .select("id")
@@ -105,6 +109,66 @@ serve(async (req) => {
   }
 
   try {
+    if (isRecipientEvent) {
+      const participantId = String(
+        recipientEvent?.participant_id ?? recipientEvent?.participantId ?? "",
+      ).trim();
+      const recipientId = String(
+        recipientEvent?.recipient_id ?? recipientEvent?.recipientId ??
+          recipientEvent?.external_recipient_id ?? "",
+      ).trim();
+      const simulated = recipientEvent?.simulation === true;
+      let status = normalizeKycStatus(
+        recipientEvent?.kyc_status ?? recipientEvent?.kycStatus ?? recipientEvent?.status,
+      );
+      // Simulação nunca aprova: pendente até confirmação real.
+      if (simulated && status === "approved") status = "pending";
+      const config = zailomPayConfigFromEnv((name) => Deno.env.get(name));
+      const patch: Record<string, unknown> = {
+        zailom_pay_kyc_status: status,
+        zailom_pay_kyc_simulated: simulated,
+        zailom_pay_environment: config ? payEnvironment(config) : null,
+        zailom_pay_kyc_updated_at: new Date().toISOString(),
+      };
+      if (recipientId) patch.zailom_pay_recipient_id = recipientId;
+      let updated = 0;
+      for (const table of ["company_payment_settings", "company_partners", "employee_payment_settings"]) {
+        // Mesmo titular em vários papéis: status sincronizado em todos
+        // os cadastros com o mesmo recebedor do provedor.
+        const column = participantId ? "zailom_pay_participant_id" : "zailom_pay_recipient_id";
+        const value = participantId || recipientId;
+        if (!value) break;
+        const { data: rows, error } = await supabase.from(table)
+          .update(patch).eq(column, value).select("recipient_document");
+        if (error) throw new Error(`recipient_update_failed:${table}:${error.message}`);
+        updated += rows?.length ?? 0;
+        const documents = [...new Set((rows ?? []).map((r: any) => r.recipient_document).filter(Boolean))];
+        for (const document of documents) {
+          await supabase.from(table).update(patch).eq("recipient_document", document);
+        }
+      }
+      // Propaga também para os outros papéis do mesmo documento.
+      if (participantId || recipientId) {
+        const docs = new Set<string>();
+        for (const table of ["company_payment_settings", "company_partners", "employee_payment_settings"]) {
+          const { data: rows } = await supabase.from(table)
+            .select("recipient_document")
+            .eq(participantId ? "zailom_pay_participant_id" : "zailom_pay_recipient_id",
+              participantId || recipientId);
+          for (const r of rows ?? []) if (r.recipient_document) docs.add(r.recipient_document);
+        }
+        for (const table of ["company_payment_settings", "company_partners", "employee_payment_settings"]) {
+          for (const document of docs) {
+            await supabase.from(table).update(patch).eq("recipient_document", document);
+          }
+        }
+      }
+      await supabase.from("zailom_pay_webhook_events")
+        .update({ processed_at: new Date().toISOString(), result: `recipient_kyc:${status}:${updated}` })
+        .eq("id", eventRow.id);
+      return json({ received: true, result: `recipient_kyc:${status}` });
+    }
+
     const { data: paymentRow, error: paymentError } = await supabase
       .from("booking_payments")
       .select("id, booking_id, company_id, provider, provider_payment_id, status, amount, external_reference, metadata")

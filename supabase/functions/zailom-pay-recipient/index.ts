@@ -29,12 +29,16 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
   cancelZailomPayWithdrawal,
+  computeFreeBalance,
   createZailomPayKycLink,
   createZailomPayWithdrawal,
   getZailomPayBalance,
   isKycApproved,
+  isKycApprovedReal,
   listZailomPayWithdrawals,
   normalizeKycStatus,
+  payEnvironment,
+  recipientDataLocked,
   registerZailomPayRecipient,
   syncZailomPayRecipient,
   validateRecipientInput,
@@ -222,12 +226,34 @@ Deno.serve(async (req) => {
       }
     }
 
+    const payConfig = zailomPayConfigFromEnv((name) => Deno.env.get(name));
+    if (!payConfig) {
+      throw new ZailomPayError(
+        "O recebimento pelo Zailom Pay ainda não está configurado no servidor.",
+        503,
+        "zailom_pay_not_configured",
+      );
+    }
+
     function recipientView(settings: Record<string, any> | null, registration?: any) {
       return {
         participant_id: settings?.zailom_pay_participant_id ?? null,
         recipient_id: settings?.zailom_pay_recipient_id ?? null,
         kyc_status: settings?.zailom_pay_kyc_status ?? "not_registered",
         kyc_approved: isKycApproved(settings?.zailom_pay_kyc_status),
+        kyc_approved_real: isKycApprovedReal({
+          status: settings?.zailom_pay_kyc_status,
+          simulated: settings?.zailom_pay_kyc_simulated,
+          storedEnvironment: settings?.zailom_pay_environment,
+          currentEnvironment: payEnvironment(payConfig),
+        }),
+        kyc_simulated: settings?.zailom_pay_kyc_simulated === true,
+        environment: settings?.zailom_pay_environment ?? null,
+        current_environment: payEnvironment(payConfig),
+        data_locked: recipientDataLocked({
+          participantId: settings?.zailom_pay_participant_id,
+          status: settings?.zailom_pay_kyc_status,
+        }),
         kyc_updated_at: settings?.zailom_pay_kyc_updated_at ?? null,
         name: settings?.recipient_name ?? null,
         document: settings?.recipient_document ?? null,
@@ -240,15 +266,6 @@ Deno.serve(async (req) => {
         registration_error_code: registration?.registrationErrorCode ?? null,
         retry_scheduled: registration?.retryScheduled ?? false,
       };
-    }
-
-    const payConfig = zailomPayConfigFromEnv((name) => Deno.env.get(name));
-    if (!payConfig) {
-      throw new ZailomPayError(
-        "O recebimento pelo Zailom Pay ainda não está configurado no servidor.",
-        503,
-        "zailom_pay_not_configured",
-      );
     }
 
     // Saque da carteira da empresa é ato do dono (mesmo que ele também
@@ -271,6 +288,207 @@ Deno.serve(async (req) => {
 
     const settings = await loadSettings();
     const participantId = str(settings?.zailom_pay_participant_id);
+
+    const environment = payEnvironment(payConfig);
+    const digits = (v: unknown) => String(v ?? "").replace(/\D/g, "");
+
+    // Mesmo titular em outro papel da MESMA empresa (empresa em Config.
+    // Pagamentos, sócio em Meu investimento, autônomo): um cadastro de
+    // identidade só na Z2PAY (o Pay reaproveita o recebedor pelo
+    // documento), status sincronizado entre os papéis, mas saldo
+    // separado por carteira — participant_id próprio de cada papel.
+    async function sameHolderSiblings(document: string) {
+      const doc = digits(document);
+      if (!doc) return [] as Array<Record<string, any>>;
+      const [companyRes, partnersRes, employeesRes] = await Promise.all([
+        admin.from("company_payment_settings").select("*").eq("company_id", companyId).maybeSingle(),
+        admin.from("company_partners").select("*").eq("company_id", companyId),
+        admin.from("employee_payment_settings").select("*").eq("company_id", companyId),
+      ]);
+      const rows: Array<Record<string, any>> = [];
+      const push = (rowScope: string, row: any, id: string) => {
+        if (row && digits(row.recipient_document) === doc &&
+            !(rowScope === scope && String(id) === String(ownerFilter.value))) {
+          rows.push({ scope: rowScope, id, ...row });
+        }
+      };
+      push("company", companyRes.data, String(companyId));
+      for (const r of partnersRes.data ?? []) push("partner", r, String(r.id));
+      for (const r of employeesRes.data ?? []) push("autonomous", r, String(r.employee_id));
+      return rows;
+    }
+
+    async function propagateStatusToSiblings(document: string, patch: Record<string, unknown>) {
+      for (const sibling of await sameHolderSiblings(document)) {
+        const siblingTable = sibling.scope === "company"
+          ? "company_payment_settings"
+          : sibling.scope === "partner" ? "company_partners" : "employee_payment_settings";
+        const siblingColumn = sibling.scope === "company"
+          ? "company_id" : sibling.scope === "partner" ? "id" : "employee_id";
+        // Só status/vínculo do provedor sincronizam; dados e saldo de
+        // cada papel continuam próprios.
+        await admin.from(siblingTable).update(patch).eq(siblingColumn, sibling.id);
+      }
+    }
+
+    function sameHolderView(siblings: Array<Record<string, any>>) {
+      if (!siblings.length) return null;
+      const labels: Record<string, string> = {
+        company: "empresa (Configurações → Pagamento)",
+        partner: "sócio (Meu investimento)",
+        autonomous: "profissional autônomo (Minha carteira)",
+      };
+      return {
+        shared: true,
+        scopes: siblings.map((x) => x.scope),
+        message: `Mesmo titular já cadastrado como ${siblings.map((x) => labels[x.scope]).join(" e ")}: é um cadastro de identidade só, o status da verificação é o mesmo nos dois lugares e o saldo continua separado por carteira.`,
+      };
+    }
+
+    // Grava vínculo/status vindo do Pay. Aprovação simulada/manual nunca
+    // vira "aprovado": fica pendente com a marca de simulação, até o
+    // provedor confirmar por sync/webhook. Aprovação que o cadastro já
+    // devolve (recebedor reaproveitado) é reconfirmada por sync antes
+    // de valer.
+    async function persistRecipient(recipient: any, validated?: any) {
+      let status = normalizeKycStatus(recipient.kycStatus);
+      let simulated = recipient.simulated === true;
+      if (status === "approved" && !simulated && recipient.participantId) {
+        try {
+          const synced = await syncZailomPayRecipient(payConfig, recipient.participantId);
+          simulated = synced.simulated === true;
+          status = simulated ? "pending" : normalizeKycStatus(synced.kycStatus);
+          if (synced.recipientId) recipient.recipientId = synced.recipientId;
+        } catch {
+          // Sem reconfirmar no provedor, não declara aprovado.
+          status = "pending";
+        }
+      } else if (status === "approved" && simulated) {
+        status = "pending";
+      }
+      const patch: Record<string, unknown> = {
+        zailom_pay_participant_id: recipient.participantId,
+        zailom_pay_recipient_id: recipient.recipientId ?? null,
+        zailom_pay_kyc_status: status,
+        zailom_pay_kyc_simulated: simulated,
+        zailom_pay_environment: environment,
+        zailom_pay_kyc_updated_at: new Date().toISOString(),
+      };
+      if (validated) {
+        patch.recipient_name = validated.name;
+        patch.recipient_document = validated.document;
+        patch.recipient_email = validated.email;
+        patch.recipient_phone = validated.phone;
+        patch.recipient_type = validated.type;
+        patch[pixKeyColumn] = validated.pixKey;
+        patch[pixKeyTypeColumn] = validated.pixKeyType;
+      }
+      await saveSettings(patch);
+      const document = validated?.document ?? settings?.recipient_document;
+      if (document) {
+        await propagateStatusToSiblings(document, {
+          zailom_pay_recipient_id: patch.zailom_pay_recipient_id,
+          zailom_pay_kyc_status: status,
+          zailom_pay_kyc_simulated: simulated,
+          zailom_pay_environment: environment,
+          zailom_pay_kyc_updated_at: patch.zailom_pay_kyc_updated_at,
+        });
+      }
+      return { status, simulated };
+    }
+
+    // Depois de enviar o cadastro, gera o link real de verificação na
+    // Z2PAY (via Pay) na hora. Falha do link não desfaz o cadastro:
+    // devolve o motivo específico para a tela mostrar.
+    async function ensureKycLink(recipient: any, status: string) {
+      if (status === "approved") return { kyc_url: null, kyc_link_error: null };
+      if (recipient.kycUrl) return { kyc_url: recipient.kycUrl, kyc_link_error: null };
+      if (!recipient.participantId || !recipient.recipientId) {
+        return {
+          kyc_url: null,
+          kyc_link_error: "O cadastro foi enviado, mas ainda não foi criado na Z2PAY, então o link de verificação ainda não existe. Toque em Atualizar status em instantes.",
+        };
+      }
+      try {
+        const link = await createZailomPayKycLink(payConfig, recipient.participantId);
+        return { kyc_url: link.kycUrl, kyc_link_error: null };
+      } catch (e: any) {
+        return { kyc_url: null, kyc_link_error: e?.message ?? "Não foi possível gerar o link de verificação agora." };
+      }
+    }
+
+    // Todas as obrigações da carteira da empresa, linha a linha, sem
+    // contar duas vezes: reserva de conta/sócio já está em
+    // wallet_reserves; conta pendente ainda sem reserva entra à parte;
+    // fechamento de sócio só entra no que passar da reserva dele.
+    async function companyObligations() {
+      const [reservesRes, billsRes, partnerItemsRes, partnersRes, payoutsRes] =
+        await Promise.all([
+          admin.from("wallet_reserves").select("amount,kind").eq("company_id", companyId).eq("active", true),
+          admin.from("company_bills").select("amount,status").eq("company_id", companyId).in("status", ["pending", "reserved"]),
+          admin.from("partner_closing_items")
+            .select("amount,kind,partner_id,partner_profit_closings!inner(status)")
+            .eq("company_id", companyId).eq("payment_status", "pending")
+            .eq("partner_profit_closings.status", "confirmed"),
+          admin.from("company_partners").select("id,pro_labore_amount,works_in_operation,active").eq("company_id", companyId),
+          admin.from("autonomous_payouts").select("amount_to_employee,status").eq("company_id", companyId)
+            .in("status", ["pending", "failed"]),
+        ]);
+      if (reservesRes.error) {
+        throw new UserError("Não foi possível conferir as reservas da carteira (salários e custos). Tente novamente em instantes.", 503);
+      }
+      const sum = (rows: any[] | null, pick: (r: any) => number) =>
+        Math.round((rows ?? []).reduce((acc, r) => acc + (pick(r) || 0), 0) * 100) / 100;
+      const reserves = reservesRes.data ?? [];
+      const byKind = (kind: string) => sum(reserves.filter((r: any) => r.kind === kind), (r) => Number(r.amount));
+      const salary = byKind("salary");
+      const billReserved = byKind("bill");
+      const partnerReserved = byKind("partner");
+      const otherReserved = Math.max(0, sum(reserves, (r) => Number(r.amount)) - salary - billReserved - partnerReserved);
+      const billsPending = billsRes.error ? 0
+        : sum((billsRes.data ?? []).filter((b: any) => b.status === "pending"), (b) => Number(b.amount));
+      const partnerItems = partnerItemsRes.error ? [] : (partnerItemsRes.data ?? []);
+      const partnerPending = Math.max(0, sum(partnerItems, (i) => Number(i.amount)) - partnerReserved);
+      // Pró-labore do mês ainda sem fechamento confirmado.
+      const proLaborePendingByPartner = new Map<string, number>();
+      for (const item of partnerItems as any[]) {
+        if (item.kind === "pro_labore") {
+          proLaborePendingByPartner.set(item.partner_id,
+            (proLaborePendingByPartner.get(item.partner_id) ?? 0) + (Number(item.amount) || 0));
+        }
+      }
+      const proLabore = partnersRes.error ? 0 : sum(
+        (partnersRes.data ?? []).filter((p: any) => p.active !== false && p.works_in_operation),
+        (p) => Math.max(0, (Number(p.pro_labore_amount) || 0) - (proLaborePendingByPartner.get(p.id) ?? 0)),
+      );
+      const autonomous = payoutsRes.error ? 0 : sum(payoutsRes.data, (r) => Number(r.amount_to_employee));
+      return [
+        { key: "salary", label: "Salários dos funcionários fixos (reservado)", amount: salary },
+        { key: "bills_reserved", label: "Contas da empresa reservadas", amount: billReserved },
+        { key: "bills_pending", label: "Contas da empresa pendentes (ainda sem reserva)", amount: billsPending },
+        { key: "partner_reserved", label: "Pró-labore/lucro de sócios reservado", amount: partnerReserved },
+        { key: "partner_pending", label: "Pró-labore/lucro de sócios confirmado a pagar", amount: partnerPending },
+        { key: "pro_labore", label: "Pró-labore do mês ainda sem fechamento", amount: proLabore },
+        { key: "autonomous", label: "Parte dos profissionais autônomos a creditar", amount: autonomous },
+        { key: "other_reserved", label: "Outras reservas com destinação", amount: otherReserved },
+      ];
+    }
+
+    async function companyTotalBalance(payAvailable: number) {
+      // Saldo total registrado = Pay + banco/maquininha + espécie
+      // (wallet_balances). Sem ledger, usa só o Pay (conservador).
+      try {
+        const { data: wallet } = await admin.from("wallets").select("id")
+          .eq("company_id", companyId).eq("owner_type", "company").is("employee_id", null).maybeSingle();
+        if (!wallet?.id) return payAvailable;
+        const { data: bal } = await admin.from("wallet_balances")
+          .select("company_balance,cash_on_hand").eq("wallet_id", wallet.id).maybeSingle();
+        return Math.round((payAvailable + (Number(bal?.company_balance) || 0) +
+          (Number(bal?.cash_on_hand) || 0)) * 100) / 100;
+      } catch {
+        return payAvailable;
+      }
+    }
 
     async function registerStoredRecipient() {
       const validated = validateRecipientInput({
@@ -298,20 +516,26 @@ Deno.serve(async (req) => {
           "zailom_pay_bad_response",
         );
       }
-      await saveSettings({
-        recipient_name: validated.value.name,
-        recipient_document: validated.value.document,
-        recipient_email: validated.value.email,
-        recipient_phone: validated.value.phone,
-        recipient_type: validated.value.type,
-        [pixKeyColumn]: validated.value.pixKey,
-        [pixKeyTypeColumn]: validated.value.pixKeyType,
-        zailom_pay_participant_id: recipient.participantId,
-        zailom_pay_recipient_id: recipient.recipientId,
-        zailom_pay_kyc_status: recipient.kycStatus,
-        zailom_pay_kyc_updated_at: new Date().toISOString(),
-      });
-      return recipient;
+      const persisted = await persistRecipient(recipient, validated.value);
+      return { recipient, status: persisted.status };
+    }
+
+    function balanceView(balance: any, free: any) {
+      return {
+        available: balance.available,
+        pending: balance.pending,
+        reserved: balance.reserved,
+        gross_available: balance.grossAvailable,
+        paid_split: balance.paidSplit,
+        withdrawn: balance.withdrawn,
+        provider_withdrawable: balance.providerWithdrawable,
+        provider_balance_error: balance.providerBalanceError,
+        currency: balance.currency,
+        obligations: free?.lines ?? [],
+        obligations_total: free?.obligationsTotal ?? 0,
+        free_total: free?.freeTotal ?? balance.available,
+        withdrawable: free?.withdrawable ?? balance.available,
+      };
     }
 
     switch (action) {
@@ -326,6 +550,39 @@ Deno.serve(async (req) => {
           pixKeyType: body.pix_key_type,
         });
         if (!validated.ok) throw new UserError(validated.error);
+        // Cadastro já enviado/aprovado: dados travados no servidor.
+        // Reenviar os MESMOS dados só sincroniza e gera o link de novo;
+        // mudar qualquer dado é só pelo suporte.
+        if (recipientDataLocked({ participantId, status: settings?.zailom_pay_kyc_status })) {
+          const same = digits(settings?.recipient_document) === validated.value.document &&
+            String(settings?.recipient_name ?? "").trim().toLowerCase() === validated.value.name.toLowerCase() &&
+            String(settings?.recipient_email ?? "").trim().toLowerCase() === validated.value.email &&
+            String(settings?.[pixKeyColumn] ?? "").trim() === validated.value.pixKey;
+          if (!same) {
+            throw new UserError(
+              "Os dados do recebedor já foram enviados ao Zailom Pay e estão travados para alteração. Para corrigir nome, CPF/CNPJ, e-mail ou chave PIX, fale com o suporte.",
+              409,
+            );
+          }
+          const { recipient, status } = settings?.zailom_pay_recipient_id
+            ? await (async () => {
+                const synced = await syncZailomPayRecipient(payConfig, participantId!);
+                const persisted = await persistRecipient({
+                  ...synced,
+                  participantId,
+                  recipientId: synced.recipientId ?? settings?.zailom_pay_recipient_id,
+                });
+                return { recipient: { ...synced, participantId, recipientId: synced.recipientId ?? settings?.zailom_pay_recipient_id }, status: persisted.status };
+              })()
+            : await registerStoredRecipient();
+          const link = await ensureKycLink(recipient, status);
+          return json({
+            recipient: recipientView(await loadSettings(), recipient),
+            same_holder: sameHolderView(await sameHolderSiblings(validated.value.document)),
+            ...link,
+          });
+        }
+        const siblings = await sameHolderSiblings(validated.value.document);
         const recipient = await registerZailomPayRecipient(payConfig, {
           externalOrganizationId: scope === "company"
             ? companyId!
@@ -341,58 +598,61 @@ Deno.serve(async (req) => {
             "zailom_pay_bad_response",
           );
         }
-        await saveSettings({
-          recipient_name: validated.value.name,
-          recipient_document: validated.value.document,
-          recipient_email: validated.value.email,
-          recipient_phone: validated.value.phone,
-          recipient_type: validated.value.type,
-          [pixKeyColumn]: validated.value.pixKey,
-          [pixKeyTypeColumn]: validated.value.pixKeyType,
-          zailom_pay_participant_id: recipient.participantId,
-          zailom_pay_recipient_id: recipient.recipientId,
-          zailom_pay_kyc_status: recipient.kycStatus,
-          zailom_pay_kyc_updated_at: new Date().toISOString(),
-        });
-        // O Pay pode devolver o link de KYC já no cadastro: repassa para a
-        // tela mostrar na hora, sem persistir (link efêmero).
+        const persisted = await persistRecipient(recipient, validated.value);
+        // Link real de verificação gerado na hora (via Pay/Z2PAY) para
+        // a tela abrir automaticamente; pendente até sync/webhook.
+        const link = await ensureKycLink(recipient, persisted.status);
         return json({
           recipient: recipientView(await loadSettings(), recipient),
-          kyc_url: recipient.kycUrl,
+          same_holder: sameHolderView(siblings),
+          ...link,
         });
       }
 
       case "status": {
-        if (!participantId) return json({ recipient: recipientView(settings) });
+        if (!participantId) {
+          const siblings = settings?.recipient_document
+            ? await sameHolderSiblings(settings.recipient_document) : [];
+          return json({ recipient: recipientView(settings), same_holder: sameHolderView(siblings) });
+        }
         // Participante sem recebedor no provedor: atualizar status
-        // tenta concluir/reaproveitar o cadastro com os dados salvos,
-        // em vez de só responder "aguardando cadastro".
+        // tenta concluir/reaproveitar o cadastro com os dados salvos.
         if (!settings?.zailom_pay_recipient_id) {
-          const recipient = await registerStoredRecipient();
+          const { recipient, status } = await registerStoredRecipient();
+          const link = await ensureKycLink(recipient, status);
           return json({
             recipient: recipientView(await loadSettings(), recipient),
-            kyc_url: recipient.kycUrl,
+            same_holder: sameHolderView(await sameHolderSiblings(settings?.recipient_document ?? "")),
+            ...link,
           });
         }
         const recipient = await syncZailomPayRecipient(payConfig, participantId);
-        await saveSettings({
-          zailom_pay_recipient_id: recipient.recipientId ?? settings?.zailom_pay_recipient_id ?? null,
-          zailom_pay_kyc_status: normalizeKycStatus(recipient.kycStatus),
-          zailom_pay_kyc_updated_at: new Date().toISOString(),
+        await persistRecipient({
+          ...recipient,
+          participantId,
+          recipientId: recipient.recipientId ?? settings?.zailom_pay_recipient_id ?? null,
         });
-        return json({ recipient: recipientView(await loadSettings()) });
+        return json({
+          recipient: recipientView(await loadSettings()),
+          same_holder: sameHolderView(await sameHolderSiblings(settings?.recipient_document ?? "")),
+        });
       }
 
       case "kyc_link": {
         if (!participantId) {
           throw new UserError("Cadastre os dados do recebedor primeiro para gerar o link de verificação.");
         }
-        if (isKycApproved(settings?.zailom_pay_kyc_status)) {
+        if (isKycApprovedReal({
+          status: settings?.zailom_pay_kyc_status,
+          simulated: settings?.zailom_pay_kyc_simulated,
+          storedEnvironment: settings?.zailom_pay_environment,
+          currentEnvironment: environment,
+        })) {
           throw new UserError("A verificação de identidade já está aprovada; não precisa de novo link.");
         }
         let effectiveParticipantId = participantId;
         if (!settings?.zailom_pay_recipient_id) {
-          const recipient = await registerStoredRecipient();
+          const { recipient } = await registerStoredRecipient();
           effectiveParticipantId = recipient.participantId!;
           if (!recipient.recipientId) {
             throw new UserError(
@@ -410,12 +670,44 @@ Deno.serve(async (req) => {
 
       case "balance": {
         if (!participantId) {
-          throw new UserError("Recebedor ainda não cadastrado no Zailom Pay: não há saldo para consultar.");
+          throw new UserError("Recebedor ainda não cadastrado no Zailom Pay: não há saldo para consultar. Envie o cadastro primeiro.", 409);
         }
+        // Causa exata: erro do Pay sobe com código/mensagem específicos
+        // (requestJson), nunca genérico. Status é sincronizado junto
+        // para a tela não mostrar aprovado velho/simulado.
         const balance = await getZailomPayBalance(payConfig, participantId);
+        let freshSettings = settings;
+        try {
+          const synced = await syncZailomPayRecipient(payConfig, participantId);
+          await persistRecipient({
+            ...synced,
+            participantId,
+            recipientId: synced.recipientId ?? settings?.zailom_pay_recipient_id ?? null,
+          });
+          freshSettings = await loadSettings();
+        } catch (e: any) {
+          // Saldo veio, mas o status não confirmou: avisa o motivo sem
+          // esconder o saldo nem declarar aprovação.
+          return json({
+            balance: balanceView(balance, null),
+            recipient: recipientView(settings),
+            status_sync_error: e?.message ?? "Não foi possível sincronizar o status da verificação agora.",
+          });
+        }
+        const obligations = scope === "company" ? await companyObligations() : [];
+        const totalBalance = scope === "company"
+          ? await companyTotalBalance(balance.available) : balance.available;
+        const free = computeFreeBalance({
+          payAvailable: balance.providerWithdrawable != null
+            ? Math.min(balance.available, balance.providerWithdrawable)
+            : balance.available,
+          totalBalance,
+          obligations,
+        });
         return json({
-          balance: { available: balance.available, pending: balance.pending, currency: balance.currency },
-          recipient: recipientView(settings),
+          balance: balanceView(balance, free),
+          recipient: recipientView(freshSettings),
+          same_holder: sameHolderView(await sameHolderSiblings(freshSettings?.recipient_document ?? "")),
         });
       }
 
@@ -424,9 +716,19 @@ Deno.serve(async (req) => {
         if (!participantId) {
           throw new UserError("Cadastre o recebedor e conclua a verificação de identidade antes de sacar.");
         }
-        if (!isKycApproved(settings?.zailom_pay_kyc_status)) {
+        // Aprovação precisa ser real e deste ambiente, reconfirmada no
+        // provedor agora — simulada/manual/de outro ambiente não saca.
+        const synced = await syncZailomPayRecipient(payConfig, participantId);
+        const persisted = await persistRecipient({
+          ...synced,
+          participantId,
+          recipientId: synced.recipientId ?? settings?.zailom_pay_recipient_id ?? null,
+        });
+        if (persisted.status !== "approved" || persisted.simulated) {
           throw new UserError(
-            "Saque bloqueado: a verificação de identidade (KYC) ainda não foi aprovada no Zailom Pay. Conclua a verificação para liberar o saque.",
+            persisted.simulated
+              ? "Saque bloqueado: a aprovação registrada é simulada (ambiente de teste/manual) e não vale como verificação aprovada. Conclua a verificação real pelo link para liberar o saque."
+              : "Saque bloqueado: a verificação de identidade (KYC) ainda não foi aprovada no Zailom Pay. Conclua a verificação e atualize o status para liberar o saque.",
             422,
           );
         }
@@ -438,39 +740,35 @@ Deno.serve(async (req) => {
         if (!idempotencyKey || idempotencyKey.length > 180) {
           throw new UserError("Pedido de saque sem identificador. Recarregue a tela e tente novamente.");
         }
-        // Confere o saldo antes para recusar com motivo claro; o Pay
-        // repete a conferência e a idempotência no pedido.
         const balance = await getZailomPayBalance(payConfig, participantId);
-        // Carteira da empresa: salário de fixo, custos e demais reservas
-        // ativas (wallet_reserves) não sacam. O teto é o saldo no Pay
-        // menos as reservas; sem conseguir conferir, não saca no escuro.
-        let withdrawableCap = balance.available;
-        if (scope === "company") {
-          const { data: reserves, error: reservesError } = await admin
-            .from("wallet_reserves")
-            .select("amount")
-            .eq("company_id", companyId)
-            .eq("active", true);
-          if (reservesError) {
-            throw new UserError(
-              "Não foi possível conferir as reservas da carteira (salários e custos) antes do saque. Tente novamente em instantes.",
-              503,
-            );
-          }
-          const reservedTotal = (reserves ?? []).reduce(
-            (sum: number, r: any) => sum + (Number(r.amount) || 0),
-            0,
-          );
-          withdrawableCap = Math.max(0, Math.round((balance.available - reservedTotal) * 100) / 100);
-        }
-        const validated = validateWithdrawalAmount(body.amount, withdrawableCap);
-        if (!validated.ok && scope === "company" && withdrawableCap < balance.available) {
+        // Teto = livre após TODAS as obrigações (salários fixos,
+        // contas/reservas, sócios/pró-labore, autônomos), nunca acima
+        // do saldo liberado no Pay/Z2PAY. Sem conferir, não saca.
+        const obligations = scope === "company" ? await companyObligations() : [];
+        const totalBalance = scope === "company"
+          ? await companyTotalBalance(balance.available) : balance.available;
+        const free = computeFreeBalance({
+          payAvailable: balance.providerWithdrawable != null
+            ? Math.min(balance.available, balance.providerWithdrawable)
+            : balance.available,
+          totalBalance,
+          obligations,
+        });
+        if (free.withdrawable <= 0) {
           throw new UserError(
-            "Saque acima do disponível: parte do saldo está reservada para salários, custos e valores com destinação, e valor reservado não saca.",
+            scope === "company"
+              ? "Sem saldo livre para saque: o saldo está todo comprometido com obrigações (salários, contas, reservas e demais destinações) ou ainda não foi liberado."
+              : "Sem saldo livre para saque nesta carteira.",
             422,
           );
         }
-        if (!validated.ok) throw new UserError(validated.error, 422);
+        const validated = validateWithdrawalAmount(body.amount, free.withdrawable);
+        if (!validated.ok) {
+          throw new UserError(
+            `Saque acima do saldo livre de R$ ${free.withdrawable.toFixed(2).replace(".", ",")}: obrigações de R$ ${free.obligationsTotal.toFixed(2).replace(".", ",")} (salários, contas, reservas e demais destinações) não sacam.`,
+            422,
+          );
+        }
         const withdrawal = await createZailomPayWithdrawal(payConfig, {
           participantId,
           amount: validated.value,
@@ -525,6 +823,7 @@ Deno.serve(async (req) => {
         error: known
           ? error.message
           : "Não foi possível concluir a operação no Zailom Pay agora. Tente novamente em instantes.",
+        code: error instanceof ZailomPayError ? error.code : undefined,
       },
       known && typeof error.status === "number" ? error.status : 500,
     );

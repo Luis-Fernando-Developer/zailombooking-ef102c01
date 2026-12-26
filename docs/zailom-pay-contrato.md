@@ -271,3 +271,27 @@ Na cobrança (`POST /v1/charges`), `recipients` passa a levar também
   dígitos e precisa ser o documento do titular. Sem recebedor criado
   no provedor, a tela não oferece link de verificação; Atualizar
   status tenta concluir/reaproveitar o cadastro salvo.
+
+## Atualização 2026-12-26 — carteira: erro exato, trava, mesmo titular, livre
+
+- Consultar saldo: erro do Pay sobe com código e causa específica
+  (ex.: `recipient_not_found` = recebedor de outro produto/ambiente da
+  chave; `unauthorized`/`forbidden` = chave/escopo; 404 sem JSON = rota
+  do Pay não publicada). A tela mostra o motivo, não um genérico.
+- Saque: campo e botão desabilitados sem saldo livre ou sem KYC
+  aprovado real (confirmado por sync/webhook, neste ambiente; aprovação
+  simulada/manual ou de sandbox reaproveitada em produção não vale).
+- Dados do recebedor travam depois do envio (pendente/em análise/
+  aprovado) na tela, na Edge Function e no banco (migration 2350);
+  alteração só pelo suporte. Antes de enviar — e se recusado — editável.
+- Mesmo titular em empresa (Config. Pagamento) e sócio (Meu
+  investimento): um cadastro de identidade na Z2PAY (o Pay reaproveita
+  pelo documento), status sincronizado entre os papéis, saldo separado
+  por carteira.
+- Ao enviar o cadastro, o Booking pede o link real de verificação ao
+  Pay (`POST /recipients/{id}/kyc-link`, que chama a Z2PAY) e abre na
+  hora; fica pendente até sync/webhook (`recipient.kyc_updated`).
+- Livre total após obrigações = saldo total registrado − salários dos
+  fixos, contas da empresa (reservadas e pendentes), reservas,
+  pró-labore/lucro de sócios, parte dos autônomos e taxas, linha a
+  linha na tela. Saque nunca passa do livre nem do liberado no Pay.

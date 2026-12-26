@@ -227,16 +227,22 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
             <div className="flex justify-between"><span>Saldo da empresa (banco/maquininha)</span><span>{BRL(b.company_balance ?? 0)}</span></div>
             <div className="flex justify-between"><span>Caixa em espécie</span><span>{BRL(b.cash_on_hand ?? 0)}</span></div>
             <div className="flex justify-between font-medium"><span>Saldo total registrado</span><span>{BRL(data.totalBalance)}</span></div>
-            <div className="flex justify-between"><span>Parte dos autônomos (carteira deles)</span><span>− {BRL(data.participantsToSend.reduce((s, p) => s + p.total, 0))}</span></div>
-            <div className="flex justify-between"><span>Taxas a pagar para a Zailom</span><span>− {BRL(data.fees.zailom)}</span></div>
-            <div className="flex justify-between"><span>Reservado</span><span>− {BRL(b.reserved)}</span></div>
+            {data.obligationLines.map((line) => (
+              <div key={line.key} className="flex justify-between text-muted-foreground">
+                <span>{line.label}</span><span>− {BRL(line.amount)}</span>
+              </div>
+            ))}
+            {data.obligations > 0 && (
+              <div className="flex justify-between font-medium"><span>Total de obrigações</span><span>− {BRL(data.obligations)}</span></div>
+            )}
             <div className="flex justify-between border-t pt-2 font-bold text-base"><span>Valor líquido</span><span className={data.net < 0 ? "text-destructive" : ""}>{BRL(data.net)}</span></div>
             <div className="flex justify-between"><span>Livre total após obrigações</span><span className="font-semibold">{BRL(data.companyFreeBalance)}</span></div>
             <div className="flex justify-between"><span>Disponível para saque pelo Pay</span><span className="font-semibold">{BRL(data.withdrawable)}</span></div>
             <p className="text-xs text-muted-foreground">
-              O disponível para saque já desconta tudo o que tem destinação: parte dos autônomos,
-              taxas, salários dos fixos e custos reservados. Valor reservado não saca; quando as
-              destinações consomem o saldo, o disponível trava em R$ 0.
+              O livre total é o saldo total registrado menos todas as obrigações acima: salários
+              dos fixos, contas da empresa (reservadas e pendentes), reservas, pró-labore/lucro
+              de sócios, parte dos autônomos e taxas. O saque pelo Pay nunca passa do livre nem
+              do saldo liberado no Pay; sem saldo livre, o saque fica desabilitado.
             </p>
           </CardContent>
         </Card>

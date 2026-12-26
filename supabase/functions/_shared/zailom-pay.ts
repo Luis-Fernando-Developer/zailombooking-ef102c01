@@ -26,6 +26,8 @@
 export interface ZailomPayConfig {
   apiUrl: string;
   apiKey: string;
+  /** Derivado do prefixo da chave: zpk_test_ = sandbox, zpk_live_ = produção. */
+  environment?: "sandbox" | "production";
 }
 
 export function zailomPayConfigFromEnv(
@@ -69,7 +71,7 @@ export function zailomPayConfigFromEnv(
       "zailom_pay_insecure_url",
     );
   }
-  return { apiUrl, apiKey };
+  return { apiUrl, apiKey, environment: apiKey.startsWith("zpk_live_") ? "production" : "sandbox" };
 }
 
 export class ZailomPayError extends Error {
@@ -243,6 +245,15 @@ async function requestJson(
       withdrawal_not_allowed: "O saque não está liberado para este recebedor agora.",
       pix_key_holder_mismatch: "A chave PIX de saque precisa ser do mesmo titular do cadastro aprovado.",
       charge_not_found: "A cobrança não foi encontrada no Zailom Pay. Nenhum pagamento foi confirmado.",
+      recipient_not_found: "Este recebedor não existe no Zailom Pay para o produto/ambiente da chave configurada (ex.: cadastro feito com chave de teste e consulta com chave de produção, ou o contrário). Confira o ambiente da chave ZAILOM_PAY_API_KEY e cadastre o recebedor neste ambiente.",
+      recipient_not_created: "O cadastro ainda não foi criado na Z2PAY pelo Zailom Pay, então ainda não há link de verificação nem saldo. Confira nome, CPF/CNPJ, e-mail e chave PIX do mesmo titular e atualize o cadastro.",
+      unauthorized: "A chave do Zailom Pay configurada no servidor foi recusada (inválida, revogada ou expirada). Confira o segredo ZAILOM_PAY_API_KEY no painel do Pay.",
+      forbidden: "A chave do Zailom Pay configurada no servidor não tem a permissão necessária para esta operação (escopos de recebedores/saques). Gere uma chave com recipients:read/write e payouts:read/write.",
+      insufficient_provider_balance: "A Z2PAY ainda não liberou saldo suficiente para este saque (liquidação pendente), mesmo havendo divisão registrada.",
+      invalid_idempotency_key: "Pedido de saque sem identificador válido. Recarregue a tela e tente novamente.",
+      recipient_document_approved: "Este cadastro já foi aprovado com outro CPF/CNPJ. A troca de documento de recebedor aprovado só pelo suporte, com novo cadastro e nova verificação.",
+      recipient_document_conflict: "Não foi possível vincular este CPF/CNPJ agora porque ele já está em outro cadastro. Atualize o status e tente novamente; se persistir, fale com o suporte.",
+      pix_key_invalid: "A chave PIX de saque é inválida ou não é do mesmo titular do CPF/CNPJ cadastrado.", 
     };
     const payMessage = typeof payload?.error === "string"
       ? payload.error
@@ -551,6 +562,64 @@ export function isKycApproved(status: unknown): boolean {
     String(status ?? "").trim() !== "";
 }
 
+export function payEnvironment(config: ZailomPayConfig): "sandbox" | "production" {
+  return config.environment ??
+    (config.apiKey.startsWith("zpk_live_") ? "production" : "sandbox");
+}
+
+/**
+ * Aprovação REAL: status aprovado confirmado pelo provedor (sync/webhook),
+ * nunca simulação/manual e nunca aprovação de outro ambiente reaproveitada
+ * (cadastro aprovado no sandbox não libera saque em produção).
+ * environment gravado nulo = aprovação antiga ainda não reconfirmada.
+ */
+export function isKycApprovedReal(input: {
+  status: unknown;
+  simulated?: boolean | null;
+  storedEnvironment?: string | null;
+  currentEnvironment: "sandbox" | "production";
+}): boolean {
+  return isKycApproved(input.status) && input.simulated !== true &&
+    input.storedEnvironment === input.currentEnvironment;
+}
+
+/**
+ * Dados do recebedor travados depois que o cadastro foi enviado ao Pay
+ * (pendente/em análise/precisa de ação/aprovado/suspenso): alteração só
+ * pelo suporte. Antes de enviar — e se foi recusado — continua editável
+ * para corrigir e reenviar.
+ */
+export function recipientDataLocked(input: {
+  participantId: unknown;
+  status: unknown;
+}): boolean {
+  if (!String(input.participantId ?? "").trim()) return false;
+  return ["pending", "under_review", "action_required", "approved", "suspended"]
+    .includes(normalizeKycStatus(input.status)) &&
+    String(input.status ?? "").trim().toLowerCase() !== "not_registered";
+}
+
+export interface ObligationLine { key: string; label: string; amount: number }
+
+/**
+ * Livre total após obrigações: saldo total registrado menos TODAS as
+ * obrigações (salários, contas, reservas, sócios, autônomos, taxas).
+ * Saque pelo Pay nunca passa do saldo no Pay nem do livre total.
+ */
+export function computeFreeBalance(input: {
+  payAvailable: number;
+  totalBalance: number;
+  obligations: ObligationLine[];
+}): { obligationsTotal: number; freeTotal: number; withdrawable: number; lines: ObligationLine[] } {
+  const lines = input.obligations
+    .map((l) => ({ ...l, amount: round2(Math.max(0, Number(l.amount) || 0)) }))
+    .filter((l) => l.amount > 0);
+  const obligationsTotal = round2(lines.reduce((sum, l) => sum + l.amount, 0));
+  const freeTotal = round2((Number(input.totalBalance) || 0) - obligationsTotal);
+  const withdrawable = round2(Math.max(0, Math.min(Number(input.payAvailable) || 0, freeTotal)));
+  return { obligationsTotal, freeTotal, withdrawable, lines };
+}
+
 export interface RecipientGateSide {
   /** Parte da divisão em reais; só quem tem parte > 0 precisa de KYC. */
   amount: number;
@@ -708,6 +777,8 @@ export interface ZailomPayRecipient {
   registrationStatus: string | null;
   registrationErrorCode: string | null;
   retryScheduled: boolean;
+  /** Aprovação simulada (sandbox/manual): nunca conta como aprovada real. */
+  simulated: boolean;
   kycUrl: string | null;
   raw: Record<string, unknown>;
 }
@@ -725,6 +796,8 @@ function normalizeRecipient(payload: Record<string, any>): ZailomPayRecipient {
     registrationErrorCode: str(r?.errorCode) ?? str(r?.error_code) ??
       str(payload?.errorCode) ?? str(payload?.error_code),
     retryScheduled: payload?.retryScheduled === true,
+    simulated: payload?.simulation === true || r?.simulation === true ||
+      r?.kycSimulation === true || r?.kyc_simulation === true,
     kycUrl: str(r?.kycUrl) ?? str(r?.kyc_url) ?? str(payload?.kycUrl),
     raw: r ?? {},
   };
@@ -806,6 +879,7 @@ export async function syncZailomPayRecipient(
     const recipient = normalizeRecipient(payload);
     if (!recipient.participantId) recipient.participantId = participantId;
     if (mapped) recipient.kycStatus = normalizeKycStatus(mapped);
+    if (payload?.simulation === true) recipient.simulated = true;
     return recipient;
   }
   return getZailomPayRecipient(config, participantId, fetchImpl, timeoutMs);
@@ -844,6 +918,13 @@ export async function createZailomPayKycLink(
 export interface ZailomPayBalance {
   available: number;
   pending: number;
+  reserved: number;
+  grossAvailable: number;
+  paidSplit: number;
+  withdrawn: number;
+  kycStatus: string | null;
+  providerWithdrawable: number | null;
+  providerBalanceError: string | null;
   currency: string;
   raw: Record<string, unknown>;
 }
@@ -864,14 +945,24 @@ export async function getZailomPayBalance(
   const b = (payload?.balance ?? payload?.data ?? payload) as Record<string, any>;
   const num = (...vals: unknown[]) => {
     for (const v of vals) {
+      if (v == null || v === "") continue;
       const n = Number(v);
       if (Number.isFinite(n)) return round2(n);
     }
     return 0;
   };
+  const provider = (b?.provider_balance ?? b?.providerBalance ?? null) as Record<string, any> | null;
   return {
     available: num(b?.available, b?.availableBalance, b?.available_balance, b?.balance),
-    pending: num(b?.pending, b?.pendingBalance, b?.pending_balance),
+    pending: num(b?.pending, b?.pending_split, b?.pendingBalance, b?.pending_balance),
+    reserved: num(b?.reserved),
+    grossAvailable: num(b?.gross_available, b?.grossAvailable, b?.available),
+    paidSplit: num(b?.paid_split, b?.paidSplit),
+    withdrawn: num(b?.withdrawn),
+    kycStatus: typeof b?.kyc_status === "string" ? b.kyc_status : null,
+    providerWithdrawable: provider ? num(provider.withdrawable) : null,
+    providerBalanceError: typeof b?.provider_balance_error === "string"
+      ? b.provider_balance_error : null,
     currency: typeof b?.currency === "string" ? b.currency : "BRL",
     raw: b ?? {},
   };

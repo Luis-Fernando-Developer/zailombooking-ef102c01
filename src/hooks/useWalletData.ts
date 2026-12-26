@@ -115,6 +115,8 @@ export interface WalletData {
   participantsToSend: ParticipantDue[];
   participantsToReceive: ParticipantDue[];
   obligations: number;
+  /** Linhas de obrigações explicadas (salários, contas, reservas...). */
+  obligationLines: { key: string; label: string; amount: number }[];
   /** Pró-labore/lucro de sócios confirmado e ainda não pago (2316). */
   partnerObligations: number;
   net: number;
@@ -169,6 +171,9 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
   const [payouts, setPayouts] = useState<PayoutRow[]>([]);
   const [feeRule, setFeeRule] = useState<any>(null);
   const [reservesTotal, setReservesTotal] = useState(0);
+  const [reservesByKind, setReservesByKind] = useState<Record<string, number>>({});
+  const [billsPending, setBillsPending] = useState(0);
+  const [proLaboreObligation, setProLaboreObligation] = useState(0);
   const [partnerObligations, setPartnerObligations] = useState(0);
   const [allTimeGross, setAllTimeGross] = useState(0);
   const [reloadKey, setReloadKey] = useState(0);
@@ -393,15 +398,15 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
         try {
           const { data: reserves } = await (supabase as any)
             .from("wallet_reserves")
-            .select("amount,wallet_id")
+            .select("amount,wallet_id,kind")
             .eq("company_id", c.id)
             .eq("active", true);
           const rows: any[] = reserves || [];
-          setReservesTotal(
-            rows
-              .filter((r) => (mode === "company" ? true : walletId ? r.wallet_id === walletId : false))
-              .reduce((s, r) => s + num(r.amount), 0)
-          );
+          const mine = rows.filter((r) => (mode === "company" ? true : walletId ? r.wallet_id === walletId : false));
+          setReservesTotal(mine.reduce((s, r) => s + num(r.amount), 0));
+          const byKind: Record<string, number> = {};
+          for (const r of mine) byKind[r.kind || "other"] = (byKind[r.kind || "other"] || 0) + num(r.amount);
+          setReservesByKind(byKind);
         } catch {
           setReservesTotal(0);
         }
@@ -413,16 +418,39 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
           try {
             const { data: partnerItems } = await (supabase as any)
               .from("partner_closing_items")
-              .select("amount, partner_profit_closings!inner(status)")
+              .select("amount, kind, partner_profit_closings!inner(status)")
               .eq("company_id", c.id)
               .eq("payment_status", "pending")
               .eq("partner_profit_closings.status", "confirmed");
             setPartnerObligations(((partnerItems || []) as any[]).reduce((sum, i) => sum + num(i.amount), 0));
+            // Contas pendentes ainda sem reserva também são obrigação:
+            // livre total não pode ignorar conta só porque ninguém
+            // clicou em reservar.
+            const { data: bills } = await (supabase as any)
+              .from("company_bills").select("amount,status")
+              .eq("company_id", c.id).eq("status", "pending");
+            setBillsPending(((bills || []) as any[]).reduce((sum, b) => sum + num(b.amount), 0));
+            // Pró-labore do mês sem fechamento confirmado.
+            const { data: partners } = await (supabase as any)
+              .from("company_partners")
+              .select("pro_labore_amount,works_in_operation,active")
+              .eq("company_id", c.id);
+            const confirmedProLabore = ((partnerItems || []) as any[])
+              .filter((i) => i.kind === "pro_labore")
+              .reduce((sum, i) => sum + num(i.amount), 0);
+            const monthlyProLabore = ((partners || []) as any[])
+              .filter((x) => x.active !== false && x.works_in_operation)
+              .reduce((sum, x) => sum + num(x.pro_labore_amount), 0);
+            setProLaboreObligation(Math.max(0, monthlyProLabore - confirmedProLabore));
           } catch {
             setPartnerObligations(0);
+            setBillsPending(0);
+            setProLaboreObligation(0);
           }
         } else {
           setPartnerObligations(0);
+          setBillsPending(0);
+          setProLaboreObligation(0);
         }
 
         // --- Fallback derivado (sem ledger): mesmos números, calculados
@@ -580,7 +608,22 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
     // Reserva efetiva: com ledger, vem da view; sem ledger, das reservas
     // lidas de wallet_reserves (o retorno do hook aplica a mesma regra).
     const effectiveReserved = ledgerAvailable ? balances.reserved : reservesTotal;
-    const obligations = toSendTotal + zailomTotal + effectiveReserved + (mode === "company" ? partnerObligations : 0);
+    // Fechamento de sócio já reservado está dentro de effectiveReserved:
+    // só entra de novo o que passar da reserva (sem contar duas vezes).
+    const partnerExtra = mode === "company"
+      ? Math.max(0, partnerObligations - (reservesByKind.partner || 0)) : 0;
+    const obligationLines = [
+      { key: "autonomous", label: "Parte dos profissionais autônomos (carteira deles)", amount: toSendTotal },
+      { key: "fees", label: "Taxas a pagar para a Zailom", amount: zailomTotal },
+      { key: "salary", label: "Salários dos funcionários fixos (reservado)", amount: reservesByKind.salary || 0 },
+      { key: "bills_reserved", label: "Contas da empresa reservadas", amount: reservesByKind.bill || 0 },
+      { key: "bills_pending", label: "Contas da empresa pendentes (ainda sem reserva)", amount: mode === "company" ? billsPending : 0 },
+      { key: "partner_reserved", label: "Pró-labore/lucro de sócios reservado", amount: reservesByKind.partner || 0 },
+      { key: "partner_pending", label: "Pró-labore/lucro de sócios confirmado a pagar", amount: partnerExtra },
+      { key: "pro_labore", label: "Pró-labore do mês ainda sem fechamento", amount: mode === "company" ? proLaboreObligation : 0 },
+      { key: "other_reserved", label: "Outras reservas com destinação", amount: Math.max(0, effectiveReserved - (reservesByKind.salary || 0) - (reservesByKind.bill || 0) - (reservesByKind.partner || 0)) },
+    ].filter((l) => l.amount > 0);
+    const obligations = obligationLines.reduce((sum, l) => sum + l.amount, 0);
     const net = balances.available - obligations;
     const withdrawable = Math.max(0, net);
     const totalBalance = balances.available + (balances.company_balance || 0) + (balances.cash_on_hand || 0);
@@ -606,13 +649,14 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
       participantsToSend: groupPayoutParticipants(toSendPending),
       participantsToReceive: groupPayoutParticipants(toReceivePending),
       obligations,
+      obligationLines,
       partnerObligations: mode === "company" ? partnerObligations : 0,
       net,
       withdrawable,
       totalBalance,
       companyFreeBalance,
     };
-  }, [statement, payouts, mode, employee?.id, range.from, range.to, balances, feeRule, allTimeGross, sharePct, ledgerAvailable, reservesTotal, partnerObligations]);
+  }, [statement, payouts, mode, employee?.id, range.from, range.to, balances, feeRule, allTimeGross, sharePct, ledgerAvailable, reservesTotal, reservesByKind, partnerObligations, billsPending, proLaboreObligation]);
 
 
   return {
@@ -642,6 +686,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
     participantsToSend: computed.participantsToSend,
     participantsToReceive: computed.participantsToReceive,
     obligations: computed.obligations,
+    obligationLines: computed.obligationLines,
     partnerObligations: computed.partnerObligations,
     net: computed.net,
     withdrawable: computed.withdrawable,

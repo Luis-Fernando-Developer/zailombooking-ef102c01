@@ -124,7 +124,12 @@ export function ZailomPayRecipientPanel({
     pix_key: "",
     pix_key_type: "",
   });
-  const [balance, setBalance] = useState<{ available: number; pending: number } | null>(null);
+  const [balance, setBalance] = useState<any | null>(null);
+  const [balanceError, setBalanceError] = useState<string | null>(null);
+  const [approvedReal, setApprovedReal] = useState(false);
+  const [simulated, setSimulated] = useState(false);
+  const [environment, setEnvironment] = useState<string | null>(null);
+  const [sameHolderMessage, setSameHolderMessage] = useState<string | null>(null);
   const [withdrawals, setWithdrawals] = useState<any[]>([]);
   const [withdrawAmount, setWithdrawAmount] = useState("");
   // Um identificador por pedido de saque: repetir o mesmo pedido (retry)
@@ -140,8 +145,15 @@ export function ZailomPayRecipientPanel({
   const ownerId = scope === "company" ? companyId : scope === "partner" ? partnerId : employeeId;
   const pixColumn = scope === "company" ? "zailom_pay_pix_key" : "pix_key";
   const pixTypeColumn = scope === "company" ? "zailom_pay_pix_key_type" : "pix_key_type";
-  const approved = kycStatus === "approved";
+  const approved = kycStatus === "approved" && approvedReal;
+  const dataLocked = !!participantId &&
+    ["pending", "under_review", "action_required", "approved", "suspended"].includes(kycStatus);
+  const freeWithdrawable = balance?.withdrawable != null
+    ? Number(balance.withdrawable)
+    : maxWithdrawAmount;
   const withdrawAllowed = canWithdraw ?? canManage;
+  const canWithdrawNow = withdrawAllowed && approved &&
+    freeWithdrawable != null && freeWithdrawable > 0 && !busy;
   const meta = KYC_META[kycStatus] ?? KYC_META.pending;
   const documentDigits = form.document.replace(/\D/g, "");
   const recipientType = documentDigits.length === 14 ? "company" : "individual";
@@ -149,17 +161,34 @@ export function ZailomPayRecipientPanel({
   const load = useCallback(async () => {
     if (!ownerId) return;
     setLoading(true);
-    const { data, error } = await (supabase as any)
+    let { data, error } = await (supabase as any)
       .from(table)
       .select(
-        `zailom_pay_participant_id, zailom_pay_recipient_id, zailom_pay_kyc_status, recipient_name, recipient_document, recipient_email, recipient_phone, ${pixColumn}, ${pixTypeColumn}`,
+        `zailom_pay_participant_id, zailom_pay_recipient_id, zailom_pay_kyc_status, zailom_pay_kyc_simulated, zailom_pay_environment, recipient_name, recipient_document, recipient_email, recipient_phone, ${pixColumn}, ${pixTypeColumn}`,
       )
       .eq(ownerColumn, ownerId)
       .maybeSingle();
+    if (error) {
+      // Migration 2350 ainda não aplicada: lê sem as colunas novas.
+      const retry = await (supabase as any)
+        .from(table)
+        .select(
+          `zailom_pay_participant_id, zailom_pay_recipient_id, zailom_pay_kyc_status, recipient_name, recipient_document, recipient_email, recipient_phone, ${pixColumn}, ${pixTypeColumn}`,
+        )
+        .eq(ownerColumn, ownerId)
+        .maybeSingle();
+      data = retry.data;
+      error = retry.error;
+    }
     if (!error && data) {
       setParticipantId(data.zailom_pay_participant_id || null);
       setRecipientId(data.zailom_pay_recipient_id || null);
       setKycStatus(data.zailom_pay_kyc_status || "not_registered");
+      setSimulated(data.zailom_pay_kyc_simulated === true);
+      setEnvironment(data.zailom_pay_environment || null);
+      // Aprovado gravado sem ambiente/simulação conferidos ainda não é
+      // aprovado real: o sync ao abrir a tela confirma (efeito abaixo).
+      setApprovedReal(false);
       setForm({
         name: data.recipient_name || prefillName || "",
         document: data.recipient_document || "",
@@ -196,7 +225,10 @@ export function ZailomPayRecipientPanel({
         const response = (error as any)?.context;
         if (response && typeof response.json === "function") {
           const payload = await response.json();
-          if (payload?.error) message = String(payload.error);
+          if (payload?.error) {
+            message = String(payload.error) +
+              (payload?.code ? ` (código: ${payload.code})` : "");
+          }
         }
       } catch { /* mantém a mensagem original */ }
       throw new Error(message);
@@ -217,8 +249,35 @@ export function ZailomPayRecipientPanel({
     }
   }
 
-  const register = () =>
-    run("register", async () => {
+  function applyRecipient(data: any) {
+    if (data?.recipient) {
+      setParticipantId(data.recipient.participant_id ?? participantId);
+      setRecipientId(data.recipient.recipient_id ?? recipientId);
+      setKycStatus(data.recipient.kyc_status ?? kycStatus);
+      setApprovedReal(data.recipient.kyc_approved_real === true);
+      setSimulated(data.recipient.kyc_simulated === true);
+      setEnvironment(data.recipient.environment ?? data.recipient.current_environment ?? null);
+    }
+    if (data?.same_holder?.message) setSameHolderMessage(data.same_holder.message);
+  }
+
+  // Ao abrir com cadastro enviado, sincroniza o status no provedor:
+  // empresa e sócio do mesmo titular mostram o mesmo status, e
+  // aprovado velho/simulado não passa como aprovado real.
+  const syncedRef = useRef(false);
+  useEffect(() => {
+    if (loading || syncedRef.current || !participantId) return;
+    syncedRef.current = true;
+    invoke("status").then(applyRecipient).catch(() => { /* erro aparece ao atualizar manualmente */ });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, participantId]);
+
+  const register = () => {
+    // Abre a aba já no clique para o navegador não bloquear o link de
+    // verificação que volta do cadastro.
+    const popup = window.open("", "_blank");
+    let opened = false;
+    return run("register", async () => {
       const data = await invoke("register", {
         name: form.name,
         document: form.document,
@@ -228,29 +287,44 @@ export function ZailomPayRecipientPanel({
         pix_key: form.pix_key,
         pix_key_type: form.pix_key_type || null,
       });
-      setParticipantId(data.recipient?.participant_id ?? null);
-      setRecipientId(data.recipient?.recipient_id ?? null);
-      setKycStatus(data.recipient?.kyc_status ?? "pending");
+      applyRecipient(data);
       if (!data.recipient?.recipient_id) {
         toast({
           title: "Cadastro ainda não criado no Zailom Pay",
           description: "Confira nome, CPF/CNPJ, e-mail e chave PIX do mesmo titular. O sistema tentará novamente; depois toque em Atualizar status.",
           variant: "destructive",
         });
+      } else if (data.recipient?.kyc_approved_real) {
+        toast({ title: "Cadastro aprovado", description: "Verificação já aprovada para este titular." });
       } else {
-        toast({ title: "Cadastro enviado ao Zailom Pay" });
+        toast({
+          title: "Cadastro enviado — verificação pendente",
+          description: data.kyc_url
+            ? "Abrimos a página de verificação da Z2PAY. A aprovação só vale quando o provedor confirmar."
+            : data.kyc_link_error || "Toque em Abrir verificação de identidade.",
+        });
       }
-      if (data.kyc_url) window.open(data.kyc_url, "_blank", "noopener,noreferrer");
+      if (data.kyc_url) {
+        opened = true;
+        if (popup) popup.location.href = data.kyc_url;
+        else window.open(data.kyc_url, "_blank", "noopener,noreferrer");
+      } else if (popup) popup.close();
       await load();
-    });
+      applyRecipient(data);
+    }).then(() => { if (popup && !opened) popup.close(); });
+  };
 
   const refreshStatus = () =>
     run("status", async () => {
       const data = await invoke("status");
-      setParticipantId(data.recipient?.participant_id ?? participantId);
-      setRecipientId(data.recipient?.recipient_id ?? recipientId);
-      setKycStatus(data.recipient?.kyc_status ?? kycStatus);
-      toast({ title: "Status atualizado" });
+      applyRecipient(data);
+      if (data.kyc_url) window.open(data.kyc_url, "_blank", "noopener,noreferrer");
+      toast({
+        title: "Status atualizado",
+        description: data.recipient?.kyc_approved_real
+          ? "Verificação aprovada."
+          : "Ainda pendente de aprovação do provedor.",
+      });
     });
 
   const openKycLink = () =>
@@ -261,9 +335,21 @@ export function ZailomPayRecipientPanel({
 
   const loadBalance = () =>
     run("balance", async () => {
-      const [bal, list] = await Promise.all([invoke("balance"), invoke("withdrawals")]);
-      setBalance(bal.balance);
-      setWithdrawals(list.withdrawals ?? []);
+      setBalanceError(null);
+      try {
+        const bal = await invoke("balance");
+        setBalance(bal.balance);
+        applyRecipient(bal);
+        if (bal.status_sync_error) setBalanceError(bal.status_sync_error);
+      } catch (e: any) {
+        // Motivo exato na tela, não só um aviso genérico.
+        setBalanceError(e.message);
+        throw e;
+      }
+      try {
+        const list = await invoke("withdrawals");
+        setWithdrawals(list.withdrawals ?? []);
+      } catch { /* lista de saques não esconde o saldo consultado */ }
     });
 
   const withdraw = () =>
@@ -272,9 +358,9 @@ export function ZailomPayRecipientPanel({
       if (!Number.isFinite(amount) || amount <= 0) {
         throw new Error("Informe um valor de saque maior que zero.");
       }
-      if (maxWithdrawAmount != null && amount > maxWithdrawAmount) {
+      if (freeWithdrawable != null && amount > freeWithdrawable) {
         throw new Error(
-          `Saque acima do disponível: ${brl(maxWithdrawAmount)} já descontadas as reservas (salários, custos e valores com destinação). Valor reservado não saca.`,
+          `Saque acima do saldo livre: ${brl(Math.max(0, freeWithdrawable))} já descontadas todas as obrigações (salários, contas, reservas e demais destinações).`,
         );
       }
       if (!withdrawKeyRef.current) {
@@ -290,18 +376,20 @@ export function ZailomPayRecipientPanel({
         title: "Saque pedido",
         description: `${brl(Number(data.withdrawal?.amount ?? amount))} para a chave PIX cadastrada.`,
       });
-      const [bal, list] = await Promise.all([invoke("balance"), invoke("withdrawals")]);
-      setBalance(bal.balance);
-      setWithdrawals(list.withdrawals ?? []);
+      const bal = await invoke("balance").catch(() => null);
+      if (bal) { setBalance(bal.balance); applyRecipient(bal); }
+      const list = await invoke("withdrawals").catch(() => null);
+      if (list) setWithdrawals(list.withdrawals ?? []);
     });
 
   const cancelWithdrawal = (id: string) =>
     run(`cancel-${id}`, async () => {
       await invoke("cancel_withdrawal", { withdrawal_id: id });
       toast({ title: "Saque cancelado" });
-      const [bal, list] = await Promise.all([invoke("balance"), invoke("withdrawals")]);
-      setBalance(bal.balance);
-      setWithdrawals(list.withdrawals ?? []);
+      const bal = await invoke("balance").catch(() => null);
+      if (bal) { setBalance(bal.balance); applyRecipient(bal); }
+      const list = await invoke("withdrawals").catch(() => null);
+      if (list) setWithdrawals(list.withdrawals ?? []);
     });
 
   if (loading) {
@@ -316,13 +404,36 @@ export function ZailomPayRecipientPanel({
       <div className="flex flex-wrap items-center gap-2">
         <ShieldCheck className="w-4 h-4 text-muted-foreground" />
         <span className="text-sm font-medium">Cadastro de recebedor e verificação (KYC)</span>
-        <Badge variant={meta.variant} className="text-[10px]">{meta.label}</Badge>
+        <Badge variant={meta.variant} className="text-[10px]">
+          {kycStatus === "approved" && !approvedReal ? "Aprovação não confirmada" : meta.label}
+        </Badge>
       </div>
       <p className="text-xs text-muted-foreground">
         {participantId && !recipientId && !approved ? "Cadastro ainda não criado no provedor: confira os dados do titular e toque em Atualizar cadastro. O link de verificação só existe depois que o recebedor é criado." : meta.help} O cliente paga pelo Zailom Pay, a divisão cai no saldo de quem tem cadastro
         aprovado e o saque sai por PIX para chave do mesmo titular. Dados bancários adicionais,
         quando exigidos, são concluídos na página de verificação.
       </p>
+
+      {sameHolderMessage && (
+        <p className="text-xs rounded-md border bg-muted/40 p-2">{sameHolderMessage}</p>
+      )}
+      {simulated && (
+        <p className="text-xs text-destructive">
+          Aprovação simulada/de teste registrada não vale como aprovada: conclua a verificação
+          real pelo link. O status só muda quando o provedor confirmar.
+        </p>
+      )}
+      {environment === "sandbox" && approved && (
+        <p className="text-xs text-muted-foreground">
+          Ambiente de teste (sandbox): aprovação e saque aqui são de teste, não de produção.
+        </p>
+      )}
+      {dataLocked && showRegistration && (
+        <p className="text-xs rounded-md border bg-muted/40 p-2">
+          Cadastro já enviado: os dados estão travados para alteração. Para corrigir nome,
+          CPF/CNPJ, e-mail, telefone ou chave PIX, fale com o suporte.
+        </p>
+      )}
 
       {scope === "company" && showRegistration && (
         <p className="text-xs text-muted-foreground">
@@ -336,12 +447,12 @@ export function ZailomPayRecipientPanel({
       <div className="grid gap-3 sm:grid-cols-2">
         <div>
           <Label>{recipientType === "company" ? "Razão social" : "Nome civil completo do titular"}</Label>
-          <Input value={form.name} onChange={set("name")} disabled={!canManage || !!busy}
+          <Input value={form.name} onChange={set("name")} disabled={!canManage || !!busy || dataLocked}
             placeholder={scope === "company" ? "Nome da empresa ou do titular" : "Seu nome completo"} className="mt-1" />
         </div>
         <div>
           <Label>CPF ou CNPJ do titular</Label>
-          <Input value={form.document} onChange={set("document")} disabled={!canManage || !!busy}
+          <Input value={form.document} onChange={set("document")} disabled={!canManage || !!busy || dataLocked}
             inputMode="numeric" placeholder="Somente números ou com máscara" className="mt-1" />
           <p className="text-xs text-muted-foreground mt-1">
             {documentDigits.length === 14
@@ -353,12 +464,12 @@ export function ZailomPayRecipientPanel({
         </div>
         <div>
           <Label>E-mail do titular</Label>
-          <Input value={form.email} onChange={set("email")} disabled={!canManage || !!busy}
+          <Input value={form.email} onChange={set("email")} disabled={!canManage || !!busy || dataLocked}
             type="email" placeholder="email@exemplo.com" className="mt-1" />
         </div>
         <div>
           <Label>Telefone (opcional)</Label>
-          <Input value={form.phone} onChange={set("phone")} disabled={!canManage || !!busy}
+          <Input value={form.phone} onChange={set("phone")} disabled={!canManage || !!busy || dataLocked}
             inputMode="tel" placeholder="DDD + número" className="mt-1" />
         </div>
         <div>
@@ -372,14 +483,14 @@ export function ZailomPayRecipientPanel({
                   ? "cnpj"
                   : form.pix_key_type;
               setForm({ ...form, pix_key: value, pix_key_type });
-            }} disabled={!canManage || !!busy}
+            }} disabled={!canManage || !!busy || dataLocked}
             placeholder="CPF, CNPJ, e-mail, telefone ou aleatória" className="mt-1" />
         </div>
         <div>
           <Label>Tipo da chave PIX</Label>
           <Select value={form.pix_key_type || undefined}
             onValueChange={(v) => setForm({ ...form, pix_key_type: v })}
-            disabled={!canManage || !!busy}>
+            disabled={!canManage || !!busy || dataLocked}>
             <SelectTrigger className="mt-1"><SelectValue placeholder="Selecione (opcional)" /></SelectTrigger>
             <SelectContent>
               {PIX_KEY_TYPES.map((t) => (
@@ -393,10 +504,12 @@ export function ZailomPayRecipientPanel({
 
       {canManage && showRegistration && (
         <div className="flex flex-wrap gap-2">
-          <Button onClick={register} disabled={!!busy}>
-            {busy === "register" && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
-            {busy === "register" ? "Enviando..." : participantId ? "Atualizar cadastro no Zailom Pay" : "Cadastrar no Zailom Pay"}
-          </Button>
+          {!dataLocked && (
+            <Button onClick={register} disabled={!!busy}>
+              {busy === "register" && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
+              {busy === "register" ? "Enviando..." : participantId ? "Atualizar cadastro no Zailom Pay" : "Cadastrar no Zailom Pay"}
+            </Button>
+          )}
           {participantId && recipientId && !approved && (
             <Button variant="outline" onClick={openKycLink} disabled={!!busy}>
               {busy === "kyc_link" ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <ExternalLink className="w-4 h-4 mr-2" />}
@@ -440,35 +553,73 @@ export function ZailomPayRecipientPanel({
             Envie o cadastro acima para ter saldo e saque. Sem cadastro aprovado, o pagamento
             online dos clientes fica bloqueado.
           </p>
-        ) : !approved ? (
-          <p className="text-xs text-muted-foreground">
-            {recipientId ? "Saque bloqueado até a verificação de identidade ser aprovada. Conclua a verificação e toque em Atualizar status." : "Saque bloqueado: o cadastro ainda não foi criado no provedor. Confira os dados e atualize o cadastro."}
-          </p>
         ) : (
           <>
+            {!approved && (
+              <p className="text-xs text-muted-foreground">
+                {recipientId
+                  ? "Saque bloqueado até a verificação de identidade ser aprovada de verdade pelo provedor. Você já pode consultar o saldo; o campo e o botão de saque ficam desabilitados."
+                  : "Saque bloqueado: o cadastro ainda não foi criado no provedor. Atualize o status para concluir o envio."}
+              </p>
+            )}
             <div className="flex flex-wrap items-end gap-2">
               <div>
                 <Label>Valor do saque (R$)</Label>
                 <Input value={withdrawAmount} inputMode="decimal"
                   onChange={(e) => { setWithdrawAmount(e.target.value); withdrawKeyRef.current = null; }}
-                  placeholder="0,00" className="mt-1 w-36" disabled={!canManage || !!busy} />
+                  placeholder="0,00" className="mt-1 w-36" disabled={!canWithdrawNow} />
               </div>
               <Button variant="outline" onClick={loadBalance} disabled={!!busy}>
                 {busy === "balance" ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <RefreshCw className="w-4 h-4 mr-2" />}
                 Consultar saldo
               </Button>
               {withdrawAllowed && (
-                <Button onClick={withdraw} disabled={!!busy || (maxWithdrawAmount != null && maxWithdrawAmount <= 0)}>
+                <Button onClick={withdraw} disabled={!canWithdrawNow}>
                   {busy === "withdraw" && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
                   {busy === "withdraw" ? "Pedindo saque..." : "Pedir saque PIX"}
                 </Button>
               )}
             </div>
+            {balanceError && (
+              <p className="text-xs text-destructive rounded-md border border-destructive/40 bg-destructive/5 p-2">
+                Não foi possível consultar o saldo: {balanceError}
+              </p>
+            )}
+            {balance && (
+              <div className="space-y-1 text-sm">
+                <div className="flex justify-between"><span>Saldo no Zailom Pay</span><span>{brl(balance.available)}</span></div>
+                {balance.pending > 0 && (
+                  <div className="flex justify-between text-muted-foreground"><span>A liberar (divisões pendentes)</span><span>{brl(balance.pending)}</span></div>
+                )}
+                {(balance.obligations ?? []).map((line: any) => (
+                  <div key={line.key} className="flex justify-between text-muted-foreground">
+                    <span>{line.label}</span><span>− {brl(line.amount)}</span>
+                  </div>
+                ))}
+                {balance.obligations_total > 0 && (
+                  <div className="flex justify-between"><span>Total de obrigações</span><span>− {brl(balance.obligations_total)}</span></div>
+                )}
+                <div className="flex justify-between border-t pt-1 font-semibold">
+                  <span>Livre total após obrigações</span>
+                  <span className={balance.free_total < 0 ? "text-destructive" : ""}>{brl(balance.free_total)}</span>
+                </div>
+                <div className="flex justify-between font-semibold">
+                  <span>Disponível para saque agora</span><span>{brl(Math.max(0, balance.withdrawable))}</span>
+                </div>
+                {balance.free_total < 0 && (
+                  <p className="text-xs text-destructive">
+                    As obrigações passam do saldo: nada fica livre para saque até entrar mais saldo
+                    ou as obrigações serem pagas.
+                  </p>
+                )}
+              </div>
+            )}
             <p className="text-xs text-muted-foreground">
               PIX é só a saída: o cliente paga pelo Zailom Pay, a divisão credita esta carteira e
               o saque vai para a chave PIX cadastrada, do mesmo titular do CPF/CNPJ aprovado.
-              {maxWithdrawAmount != null &&
-                ` Disponível para saque agora: ${brl(Math.max(0, maxWithdrawAmount))}, já descontadas as reservas.`}
+              {!balance && " Consulte o saldo para ver o livre após obrigações e liberar o saque."}
+              {balance && approved && freeWithdrawable != null && freeWithdrawable <= 0 &&
+                " Sem saldo livre agora: campo e botão de saque ficam desabilitados."}
               {scope === "company" && !withdrawAllowed &&
                 " O saque da carteira da empresa é feito pelo dono."}
             </p>
