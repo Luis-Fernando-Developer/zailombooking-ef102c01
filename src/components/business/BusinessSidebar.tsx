@@ -86,7 +86,7 @@ const menuItems: MenuItem[] = [
   { title: "Solicitações", url: "/admin/solicitacoes", icon: Inbox, permission: "reallocation.view" },
   { title: "Notificações", url: "/admin/notificacoes", icon: Bell, permission: "dashboard.view" },
   { title: "Bate-papo", url: "/admin/bate-papo", icon: MessageSquare, permission: "chat.view" },
-  { title: "Marketing", url: "/admin/marketing", icon: Megaphone, permission: "marketing.view" },
+  { title: "Marketing", url: "/admin/marketing", icon: Megaphone, permission: "marketing.view", children:[{title:"Visão geral",url:"/admin/marketing",icon:Megaphone,permission:"marketing.view"},{title:"Leads",url:"/admin/marketing/leads",icon:Users,permission:"marketing.view"}] },
   {
     title: "Automações",
     url: "/admin/automacoes/disparos",

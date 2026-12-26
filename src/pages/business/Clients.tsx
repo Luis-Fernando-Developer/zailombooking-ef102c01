@@ -24,6 +24,7 @@ export default function BusinessClients() {
   const [saving, setSaving] = useState(false);
   const [accessLoadingId, setAccessLoadingId] = useState<string | null>(null);
   const [deletingClientId, setDeletingClientId] = useState<string | null>(null);
+  const [deletionRequests,setDeletionRequests]=useState<any[]>([]);
   const [form, setForm] = useState({ name: "", email: "", phone: "", cpf: "" });
 
   useEffect(() => { load(); }, [slug]);
@@ -47,6 +48,7 @@ export default function BusinessClients() {
         .order("name", { ascending: true });
       if (error) throw error;
       setClients(data || []);
+      const {data:reqs}=await supabase.from("data_deletion_requests").select("*").eq("company_id",c.id).order("due_at"); setDeletionRequests(reqs||[]);
     } catch (error: any) {
       toast({ title: "Erro ao carregar clientes", description: error.message, variant: "destructive" });
     } finally {
@@ -157,6 +159,7 @@ export default function BusinessClients() {
     }
   }
 
+  async function processDeletion(r:any,action:string){let note="";if(action==="reject"){note=window.prompt("Motivo da recusa (mínimo 10 caracteres):")||"";if(note.trim().length<10)return}if(action==="complete"&&!window.confirm("Anonimizar os dados pessoais deste cliente? Histórico legal/financeiro será preservado sem identificação."))return;const {error}=await supabase.rpc("process_data_deletion",{p_request_id:r.id,p_action:action,p_note:note||null});if(error){toast({title:"Não foi possível processar",description:error.message,variant:"destructive"});return}toast({title:"Solicitação atualizada"});await load()}
   async function requestClientAccess(client: any) {
     if (!client.email) {
       toast({ title: "E-mail necessário", description: "Cadastre um e-mail para que o cliente possa receber o link de primeiro acesso.", variant: "destructive" });
@@ -199,6 +202,7 @@ export default function BusinessClients() {
           <div><h1 className="text-3xl font-bold text-gradient">Clientes</h1><p className="text-muted-foreground">Gerencie os clientes vinculados a esta empresa.</p></div>
           {canCreate && <Button variant="neon" onClick={openNew}><Plus className="w-4 h-4 mr-2" />Novo cliente</Button>}
         </div>
+        {deletionRequests.length>0&&<Card className="border-destructive/30"><CardHeader><CardTitle>Solicitações de exclusão de dados (LGPD)</CardTitle></CardHeader><CardContent className="space-y-3">{deletionRequests.map(r=><div key={r.id} className="rounded-lg border p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><div><p className="font-semibold">{r.requester_name||"Cliente"}</p><p className="text-sm text-muted-foreground">Status: {r.status} · prazo {new Date(r.due_at).toLocaleDateString("pt-BR")}{new Date(r.due_at)<new Date()&&["pending","in_review"].includes(r.status)?" · VENCIDA":""}</p>{r.processing_note&&<p className="text-sm">{r.processing_note}</p>}</div>{["pending","in_review"].includes(r.status)&&<div className="flex flex-wrap gap-2"><Button variant="outline" onClick={()=>processDeletion(r,"in_review")}>Em análise</Button><Button variant="destructive" onClick={()=>processDeletion(r,"complete")}>Anonimizar dados</Button><Button variant="outline" onClick={()=>processDeletion(r,"reject")}>Recusar</Button></div>}</div>)}</CardContent></Card>}
         <Card className="border-primary/20">
           <CardHeader><CardTitle>Lista de clientes</CardTitle></CardHeader>
           <CardContent className="space-y-4">

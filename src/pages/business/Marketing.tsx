@@ -4,16 +4,17 @@ import type { User } from "@supabase/supabase-js";
 import { BusinessLayout } from "@/components/business/BusinessLayout";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { supabase } from "@/lib/supabaseClient";
-import { Image, Megaphone, CheckSquare, History } from "lucide-react";
+import { Image, Megaphone, CheckSquare, History, Users } from "lucide-react";
 import { MaterialsTab } from "@/components/business/marketing/MaterialsTab";
 import { CampaignsTab } from "@/components/business/marketing/CampaignsTab";
 import { ApprovalsTab } from "@/components/business/marketing/ApprovalsTab";
+import { LeadsTab } from "@/components/business/marketing/LeadsTab";
 import { HistoryTab } from "@/components/business/marketing/HistoryTab";
 import { usePermissions } from "@/hooks/use-permissions";
 
 
 export default function BusinessMarketing() {
-  const { slug } = useParams<{ slug: string }>();
+  const { slug } = useParams<{ slug: string }>(); const wantsLeads=window.location.pathname.endsWith("/marketing/leads");
   const [loading, setLoading] = useState(true);
   const [company, setCompany] = useState<{ id: string; name: string; slug: string } | null>(null);
   const [role, setRole] = useState<string>('guest');
@@ -49,11 +50,12 @@ export default function BusinessMarketing() {
   const canEdit = hasPermission('marketing.create') || hasPermission('marketing.edit');
   const canApprove = hasPermission('marketing.approve');
 
+  const canSeeLeads = role==='owner' || hasPermission('marketing.view');
   const canSeeMaterials = hasPermission('marketing.view_materials');
   const canSeeCampaigns = hasPermission('marketing.view_campaigns');
   const canSeeApprovals = hasPermission('marketing.view_approvals');
   const canSeeHistory = hasPermission('marketing.view_history');
-  const visibleTabs = [canSeeMaterials, canSeeCampaigns, canSeeApprovals, canSeeHistory].filter(Boolean).length;
+  const visibleTabs = [canSeeLeads,canSeeMaterials, canSeeCampaigns, canSeeApprovals, canSeeHistory].filter(Boolean).length;
 
   if (visibleTabs === 0) {
     return (
@@ -68,7 +70,7 @@ export default function BusinessMarketing() {
     );
   }
 
-  const defaultTab = canSeeMaterials
+  const defaultTab = wantsLeads&&canSeeLeads?'leads':canSeeMaterials
     ? 'materials'
     : canSeeCampaigns
     ? 'campaigns'
@@ -86,12 +88,14 @@ export default function BusinessMarketing() {
 
         <Tabs defaultValue={defaultTab} className="w-full">
           <TabsList className="grid w-full" style={{ gridTemplateColumns: `repeat(${visibleTabs}, minmax(0, 1fr))` }}>
+            {canSeeLeads && <TabsTrigger value="leads" className="flex items-center gap-2"><Users className="w-4 h-4" />Leads</TabsTrigger>}
             {canSeeMaterials && <TabsTrigger value="materials" className="flex items-center gap-2"><Image className="w-4 h-4" />Materiais</TabsTrigger>}
             {canSeeCampaigns && <TabsTrigger value="campaigns" className="flex items-center gap-2"><Megaphone className="w-4 h-4" />Campanhas</TabsTrigger>}
             {canSeeApprovals && <TabsTrigger value="approvals" className="flex items-center gap-2"><CheckSquare className="w-4 h-4" />Aprovações</TabsTrigger>}
             {canSeeHistory && <TabsTrigger value="history" className="flex items-center gap-2"><History className="w-4 h-4" />Histórico</TabsTrigger>}
           </TabsList>
 
+          {canSeeLeads && <TabsContent value="leads" className="mt-6"><LeadsTab companyId={company.id} /></TabsContent>}
           {canSeeMaterials && <TabsContent value="materials" className="mt-6"><MaterialsTab companyId={company.id} canEdit={canEdit} /></TabsContent>}
           {canSeeCampaigns && <TabsContent value="campaigns" className="mt-6"><CampaignsTab companyId={company.id} canEdit={canEdit} /></TabsContent>}
           {canSeeApprovals && <TabsContent value="approvals" className="mt-6"><ApprovalsTab companyId={company.id} role={role} canApprove={canApprove} /></TabsContent>}

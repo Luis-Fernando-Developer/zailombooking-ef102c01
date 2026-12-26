@@ -219,42 +219,16 @@ export default function ClientProfile() {
     }
   };
 
+  const [deletionRequest,setDeletionRequest]=useState<any>(null);
+  useEffect(()=>{if(!client?.id)return;supabase.from('data_deletion_requests').select('*').eq('client_id',client.id).order('created_at',{ascending:false}).limit(1).maybeSingle().then(({data})=>setDeletionRequest(data));},[client?.id]);
   const handleDeleteData = async () => {
-    if (!client) return;
-    setIsDeleting(true);
-
+    if (!client) return; setIsDeleting(true);
     try {
-      const { error } = await supabase
-        .from('clients')
-        .update({
-          phone: null,
-          cpf: null,
-          is_active: false
-        })
-        .eq('id', client.id);
-
-      if (error) throw error;
-
-      toast({
-        title: "Solicitação registrada",
-        description: "Seus dados pessoais foram marcados para exclusão. Você não receberá mais comunicações de marketing."
-      });
-
-      setShowDeleteDialog(false);
-      
-      // Sign out and redirect
-      await supabase.auth.signOut();
-      navigate(`/${slug}`);
-    } catch (error) {
-      console.error("Error deleting data:", error);
-      toast({
-        title: "Erro",
-        description: "Não foi possível processar a solicitação.",
-        variant: "destructive"
-      });
-    } finally {
-      setIsDeleting(false);
-    }
+      const { data, error } = await supabase.rpc('request_client_data_deletion',{p_client_id:client.id,p_reason:null});
+      if (error) throw error; setDeletionRequest(data); setShowDeleteDialog(false);
+      toast({title:"Solicitação enviada à empresa",description:`Prazo de atendimento: ${new Date(data.due_at).toLocaleDateString('pt-BR')}. Registros legais/financeiros podem ser mantidos anonimizados.`});
+    } catch(error:any){toast({title:"Erro",description:error.message||"Não foi possível enviar a solicitação.",variant:"destructive"});}
+    finally{setIsDeleting(false);}
   };
 
   if (isLoading) {
@@ -367,7 +341,7 @@ export default function ClientProfile() {
                     size="sm"
                     onClick={() => setShowDeleteDialog(true)}
                   >
-                    <Trash2 className="w-4 h-4 mr-2" /> Excluir Meus Dados
+                    <Trash2 className="w-4 h-4 mr-2" /> Solicitar exclusão dos meus dados
                   </Button>
                 </div>
               </div>
@@ -486,12 +460,13 @@ export default function ClientProfile() {
       </main>
       </div>
 
+      {deletionRequest&&<p className="text-sm text-muted-foreground">Exclusão de dados: <strong>{({pending:"aguardando empresa",in_review:"em análise",completed:"concluída",rejected:"recusada"} as any)[deletionRequest.status]||deletionRequest.status}</strong> · prazo {new Date(deletionRequest.due_at).toLocaleDateString("pt-BR")}{deletionRequest.processing_note?` · ${deletionRequest.processing_note}`:""}</p>}
       <Dialog open={showDeleteDialog} onOpenChange={setShowDeleteDialog}>
         <DialogContent className="bg-card border-primary/20">
           <DialogHeader>
             <DialogTitle className="text-destructive">Confirmar exclusão de dados</DialogTitle>
             <DialogDescription>
-              Esta ação irá remover seus dados pessoais e encerrar sua sessão atual.
+              A empresa receberá a solicitação e terá até 15 dias para excluir/anonimizar seus dados. Registros exigidos por obrigação legal ou financeira serão preservados sem identificação.
             </DialogDescription>
           </DialogHeader>
           <div className="flex gap-2 mt-4">
@@ -499,7 +474,7 @@ export default function ClientProfile() {
               Cancelar
             </Button>
             <Button variant="destructive" onClick={handleDeleteData} disabled={isDeleting} className="flex-1">
-              {isDeleting ? "Processando..." : "Confirmar exclusão"}
+              {isDeleting ? "Enviando..." : "Enviar solicitação"}
             </Button>
           </div>
         </DialogContent>

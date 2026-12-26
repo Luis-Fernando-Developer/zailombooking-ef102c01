@@ -8,6 +8,7 @@ import { RequireBusinessAuth } from "@/components/business/RequireBusinessAuth";
 import { RequireRole } from "@/components/business/RequireRole";
 import { RequireSuperAdmin } from "@/components/admin/RequireSuperAdmin";
 import LandingPage from "./pages/LandingPage";
+import Policies from "./pages/Policies";
 import ApiDocs, { ENDPOINTS as API_ENDPOINTS } from "./pages/ApiDocs";
 import ApiDocsSwagger from "./pages/ApiDocsSwagger";
 import ApiAiIntegration from "./pages/ApiAiIntegration";
@@ -116,6 +117,7 @@ const App = () => (
             <Route path="/api-docs/ai-integration/markdown" element={<ApiAiMarkdown />} />
             <Route path="/api-docs/swagger" element={<ApiDocsSwagger endpoints={API_ENDPOINTS} />} />
             <Route path="/api-reference" element={<ApiDocs />} />
+            <Route path="/politicas/:type" element={<Policies />} />
             <Route path="/signup" element={<SignUp />} />
             <Route path="/signup/aguardando/:companyId" element={<SignupPending />} />
             <Route path="/login" element={<CompanyLoginEntry />} />
@@ -195,6 +197,7 @@ const App = () => (
             <Route path="/:slug/admin/solicitacoes" element={<RequireBusinessAuth><BusinessSolicitacoes /></RequireBusinessAuth>} />
             <Route path="/:slug/admin/notificacoes" element={<RequireBusinessAuth><BusinessNotifications /></RequireBusinessAuth>} />
             <Route path="/:slug/admin/bate-papo" element={<RequireBusinessAuth><RequireRole allow={['owner','manager','supervisor','rh','marketing']}><BusinessChat /></RequireRole></RequireBusinessAuth>} />
+            <Route path="/:slug/admin/marketing/leads" element={<RequireBusinessAuth><RequireRole allow={['owner','manager','rh','marketing','designer']}><BusinessMarketing /></RequireRole></RequireBusinessAuth>} />
             <Route path="/:slug/admin/marketing" element={<RequireBusinessAuth><RequireRole allow={['owner','manager','rh','marketing','designer']}><BusinessMarketing /></RequireRole></RequireBusinessAuth>} />
             <Route path="/:slug" element={<CompanyLandingPage />} />
             <Route path="/:slug/agendar" element={<ClientBooking />} />

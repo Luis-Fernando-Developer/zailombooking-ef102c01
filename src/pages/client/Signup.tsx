@@ -12,6 +12,8 @@ import { useToast } from "@/hooks/use-toast";
 import { useSearchParams } from "react-router-dom";
 import { z } from "zod";
 import { formatCPF, cleanCPF, validateCPF } from "@/lib/cpfValidation";
+import { PolicyAcceptance } from "@/components/legal/PolicyAcceptance";
+import { POLICY_VERSION } from "@/lib/policies";
 
 const signupSchema = z.object({
   firstName: z.string().trim().min(1, "Nome é obrigatório").max(50, "Nome deve ter no máximo 50 caracteres"),
@@ -37,6 +39,7 @@ export default function ClientSignup() {
   });
 
   const [isLoading, setIsLoading] = useState(false);
+  const [acceptedPolicies,setAcceptedPolicies]=useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -65,6 +68,7 @@ export default function ClientSignup() {
       };
 
       const validatedData = signupSchema.parse(dataToValidate);
+      if(!acceptedPolicies) throw new Error("Aceite as políticas para continuar.");
 
       // Buscar a empresa atual
       const { data: companyData, error: companyError } = await supabase
@@ -82,6 +86,7 @@ export default function ClientSignup() {
         return;
       }
 
+      const {error:policyError}=await supabase.rpc("record_policy_acceptance",{p_audience:"client",p_company_id:companyData.id,p_email:validatedData.email,p_version:POLICY_VERSION}); if(policyError) throw policyError;
       const cleanedCpf = cleanCPF(validatedData.cpf || "");
       const fullName = `${validatedData.firstName} ${validatedData.lastName}`;
 
@@ -380,6 +385,7 @@ export default function ClientSignup() {
             </div>
 
 
+            <PolicyAcceptance checked={acceptedPolicies} onChange={setAcceptedPolicies} audience="cliente" />
             <Button
               type="submit"
               variant="neon"

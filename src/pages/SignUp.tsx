@@ -10,6 +10,8 @@ import { PhoneInput } from "@/components/ui/phone-input";
 import { Building2, User, Mail, FileText, Check, X, CreditCard, Zap, Crown, Rocket, Gem } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { supabase } from "@/lib/supabaseClient";
+import { PolicyAcceptance } from "@/components/legal/PolicyAcceptance";
+import { POLICY_VERSION } from "@/lib/policies";
 
 function validateCpfCnpj(value: string): { valid: boolean; kind: "CPF" | "CNPJ" } {
   const digits = value.replace(/\D/g, "");
@@ -111,6 +113,7 @@ export default function SignUp() {
   const [urlAvailable, setUrlAvailable] = useState<boolean | null>(null);
   const [isCheckingUrl, setIsCheckingUrl] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [acceptedPolicies,setAcceptedPolicies]=useState(false);
   const { toast } = useToast();
 
   useEffect(() => {
@@ -254,6 +257,7 @@ export default function SignUp() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if(!acceptedPolicies){toast({title:"Aceite as políticas",description:"Leia e aceite Termos, Privacidade/LGPD e Cancelamento para continuar.",variant:"destructive"});return;}
     setIsLoading(true);
     if (couponCode.trim() && !couponPreview) {
       toast({ title: "Valide seu cupom", description: "Clique em Aplicar para confirmar o desconto antes de continuar.", variant: "destructive" });
@@ -390,6 +394,7 @@ export default function SignUp() {
       }
 
 
+      if(result.company_id) await supabase.rpc("record_policy_acceptance",{p_audience:"company",p_company_id:result.company_id,p_email:formData.ownerMail,p_version:POLICY_VERSION});
       toast({ title: "Cadastro criado!", description: "Conclua o pagamento para liberar o acesso." });
       // Redirect to pending payment page
       window.location.href = `/signup/aguardando/${result.company_id}`;
@@ -737,6 +742,7 @@ export default function SignUp() {
                 </Card>
               )}
 
+              <PolicyAcceptance checked={acceptedPolicies} onChange={setAcceptedPolicies} audience="empresa" />
               <Button type="submit" variant="neon" className="w-full" disabled={isLoading || !urlAvailable || !selectedPlanId} size="lg">
                 {isLoading ? "Cadastrando..." : "Cadastrar Estabelecimento"}
               </Button>
