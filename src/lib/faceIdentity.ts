@@ -76,8 +76,8 @@ export function isCentered(obs: FaceObservation): boolean {
 /**
  * O passo do desafio foi cumprido nesta observação?
  * baseline = observação do passo "center" (para aproximar/piscar,
- * que são relativos). Vídeo espelhado: virar para a esquerda da
- * pessoa desloca o nariz para a direita da imagem e vice-versa.
+ * que são relativos). Vídeo SEM espelho: virar para a esquerda da
+ * pessoa desloca o nariz para a esquerda da imagem.
  */
 export function livenessStepDone(
   step: LivenessStep,
@@ -88,9 +88,9 @@ export function livenessStepDone(
     case "center":
       return isCentered(obs);
     case "turn_left":
-      return obs.yaw >= 0.34;
-    case "turn_right":
       return obs.yaw <= -0.34;
+    case "turn_right":
+      return obs.yaw >= 0.34;
     case "blink":
       return baseline !== null && baseline.eyeAspect > 0.16 && obs.eyeAspect < baseline.eyeAspect * 0.62;
     case "approach":
@@ -233,4 +233,57 @@ export async function cpfSearchHash(companyId: string, cpfDigits: string): Promi
   return Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
+}
+
+export interface AdmissionPhotoAnalysis {
+  descriptor: number[] | null;
+  issues: string[];
+  score: number;
+}
+
+/** Análise da foto de admissão: um rosto, de frente, centrado, com
+ * tamanho/luz/nitidez suficientes para o ponto reconhecer depois. */
+export async function analyzeAdmissionPhoto(file: File | Blob): Promise<AdmissionPhotoAnalysis> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error("image_load_failed"));
+      img.src = url;
+    });
+    const issues: string[] = [];
+    if (Math.min(img.naturalWidth, img.naturalHeight) < 480) {
+      issues.push("Foto pequena demais: tire de novo, mais perto.");
+    }
+    // Luz e nitidez (variância do cinza) numa miniatura.
+    const c = document.createElement("canvas");
+    c.width = 160; c.height = Math.max(1, Math.round(160 * img.naturalHeight / img.naturalWidth));
+    const ctx = c.getContext("2d");
+    if (ctx) {
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      const px = ctx.getImageData(0, 0, c.width, c.height).data;
+      let sum = 0, sum2 = 0, n = 0;
+      for (let i = 0; i < px.length; i += 16) {
+        const g = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+        sum += g; sum2 += g * g; n++;
+      }
+      const mean = sum / n, sd = Math.sqrt(Math.max(0, sum2 / n - mean * mean));
+      if (mean < 55) issues.push("Foto escura: melhore a luz no rosto.");
+      if (mean > 225) issues.push("Foto estourada de luz: afaste da luz forte.");
+      if (sd < 18) issues.push("Foto sem nitidez/contraste: limpe a lente e segure firme.");
+    }
+    const detected = await detectFace(img, true).catch(() => null);
+    if (!detected || detected.descriptor.length !== 128) {
+      return { descriptor: null, issues: [...issues, "Rosto não reconhecido: foto de frente, só esta pessoa no quadro."], score: 0 };
+    }
+    const o = detected.observation;
+    if (detected.score < 0.6) issues.push("Rosto pouco nítido para o ponto: tire de novo com boa luz.");
+    if (Math.abs(o.centerX - 0.5) > 0.18 || Math.abs(o.centerY - 0.5) > 0.22)
+      issues.push("Centralize o rosto no quadro.");
+    if (o.widthRatio < 0.25) issues.push("Rosto pequeno: aproxime a câmera.");
+    if (o.widthRatio > 0.8) issues.push("Rosto perto demais: afaste um pouco.");
+    if (Math.abs(o.yaw) > 0.25) issues.push("Olhe de frente para a câmera, sem virar o rosto.");
+    return { descriptor: issues.length ? null : detected.descriptor, issues, score: detected.score };
+  } finally { URL.revokeObjectURL(url); }
 }

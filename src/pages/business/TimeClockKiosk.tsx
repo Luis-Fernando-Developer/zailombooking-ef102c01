@@ -1049,7 +1049,7 @@ export default function TimeClockKiosk() {
                   ref={videoRef}
                   playsInline
                   muted
-                  className="aspect-[3/4] w-full -scale-x-100 object-cover"
+                  className="aspect-[3/4] w-full object-cover"
                 />
                 <div
                   aria-hidden

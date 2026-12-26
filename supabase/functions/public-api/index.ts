@@ -443,6 +443,7 @@ const getServiceEmployees: Handler = async (ctx, _req, { id }) => {
     .select("id, name, avatar_url, role")
     .eq("company_id", ctx.companyId)
     .eq("is_active", true)
+    .neq("admission_status", "pending_admission")
     .eq("performs_client_service", true)
     .in("id", ids);
   if (error) return err(error.message, 500);
@@ -460,7 +461,8 @@ const listEmployees: Handler = async (ctx, req) => {
     .from("employees")
     .select("id, name, avatar_url, role, is_active, performs_client_service")
     .eq("company_id", ctx.companyId)
-    .eq("is_active", true);
+    .eq("is_active", true)
+    .neq("admission_status", "pending_admission");
   if (serviceId) {
     const { data: links } = await ctx.sb
       .from("employee_services")
@@ -917,6 +919,7 @@ const createBookingHold: Handler = async (ctx, req) => {
     .eq("company_id", ctx.companyId)
     .eq("id", employee_id)
     .eq("is_active", true)
+    .neq("admission_status", "pending_admission")
     .maybeSingle();
   if (employeeError) return err(employeeError.message, 500);
   if (!employee) return err("Employee not found", 404);

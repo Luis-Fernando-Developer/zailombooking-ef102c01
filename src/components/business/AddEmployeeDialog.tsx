@@ -98,7 +98,7 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
     performs_client_service: true,
     services: [] as string[],
     system_profile_id: "",
-    admission_date: "",
+    admission_date: "", contract_type: "indeterminate", contract_end_date: "", contract_duration_months: "",
     dependents_count: "0",
     uses_transport_voucher: true,
     fgts_balance_reported: "",
@@ -290,6 +290,10 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
           admission_date: formData.employee_type === "fixo"
             ? formData.admission_date || new Date().toLocaleDateString("en-CA")
             : null,
+          admission_status: formData.employee_type === "fixo" ? "pending_admission" : "admitted",
+          contract_type: formData.employee_type === "fixo" ? formData.contract_type : null,
+          contract_end_date: formData.contract_end_date || null,
+          contract_duration_months: formData.contract_duration_months ? Number(formData.contract_duration_months) : null,
           dependents_count: Number(formData.dependents_count) || 0,
           uses_transport_voucher: formData.uses_transport_voucher,
           fgts_balance_reported: formData.fgts_balance_reported ? Number(formData.fgts_balance_reported) : null,
@@ -381,7 +385,7 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
         performs_client_service: true,
         services: [],
         system_profile_id: "",
-        admission_date: "",
+        admission_date: "", contract_type: "indeterminate", contract_end_date: "", contract_duration_months: "",
         dependents_count: "0",
         uses_transport_voucher: true,
         fgts_balance_reported: "",
@@ -538,8 +542,38 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
                 <Label>Data de admissão</Label>
                 <Input type="date" value={formData.admission_date}
                   onChange={(e) => setFormData((prev) => ({ ...prev, admission_date: e.target.value }))} />
-                <p className="text-xs text-muted-foreground">Usada em folha, férias e 13º. Se deixar vazia, vale a data do cadastro.</p>
+                <p className="text-xs text-muted-foreground">Usada em folha, férias e 13º. Cadastro não é contratação: só trabalha após finalizar a admissão.</p>
               </div>
+              <div className="space-y-1">
+                <Label>Tipo de contrato *</Label>
+                <Select value={formData.contract_type} onValueChange={(v) => setFormData((p) => ({ ...p, contract_type: v }))}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="indeterminate">Prazo indeterminado</SelectItem>
+                    <SelectItem value="fixed_term">Prazo determinado</SelectItem>
+                    <SelectItem value="temporary">Temporário</SelectItem>
+                    <SelectItem value="apprentice">Aprendiz</SelectItem>
+                    <SelectItem value="internship">Estágio</SelectItem>
+                    <SelectItem value="intermittent">Intermitente</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              {formData.contract_type !== "indeterminate" && formData.contract_type !== "intermittent" && (
+                <>
+                  <div className="space-y-1">
+                    <Label>Duração (meses)</Label>
+                    <Input type="number" min="1" value={formData.contract_duration_months}
+                      onChange={(e) => setFormData((p) => ({ ...p, contract_duration_months: e.target.value }))} />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Data de término</Label>
+                    <Input type="date" value={formData.contract_end_date}
+                      onChange={(e) => setFormData((p) => ({ ...p, contract_end_date: e.target.value }))} />
+                    <p className="text-xs text-muted-foreground">Informe meses ou término; ao finalizar, um completa o outro.</p>
+                  </div>
+                </>
+              )}
+
               <div className="space-y-1">
                 <Label>Dependentes (Imposto de Renda)</Label>
                 <Input type="number" min="0" max="30" value={formData.dependents_count}

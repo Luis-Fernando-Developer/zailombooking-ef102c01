@@ -210,7 +210,7 @@ Deno.serve(async (req) => {
           const { data } = await supabase.from("employees")
             .select("id, name, avatar_url, admission_photo_path")
             .eq("company_id", device.company_id).eq("employee_type", "fixo")
-            .neq("is_active", false).in("id", ids).limit(6);
+            .neq("is_active", false).neq("admission_status", "pending_admission").in("id", ids).limit(6);
           employees = data ?? [];
         }
       } else {
@@ -218,7 +218,7 @@ Deno.serve(async (req) => {
         const { data, error } = await supabase.from("employees")
           .select("id, name, avatar_url, admission_photo_path")
           .eq("company_id", device.company_id).eq("employee_type", "fixo")
-          .neq("is_active", false).ilike("name", `%${escaped}%`)
+          .neq("is_active", false).neq("admission_status", "pending_admission").ilike("name", `%${escaped}%`)
           .order("name").limit(6);
         if (error) throw error;
         employees = data ?? [];
@@ -234,9 +234,9 @@ Deno.serve(async (req) => {
       const employeeId = String(body.employee_id ?? "");
       const pin = String(body.pin ?? "");
       const { data: employee } = await supabase.from("employees")
-        .select("id, company_id, employee_type, is_active").eq("id", employeeId).maybeSingle();
+        .select("id, company_id, employee_type, is_active, admission_status").eq("id", employeeId).maybeSingle();
       if (!employee || employee.company_id !== device.company_id ||
-          employee.employee_type !== "fixo" || employee.is_active === false) {
+          employee.employee_type !== "fixo" || employee.is_active === false || employee.admission_status === "pending_admission") {
         return json({ ok: false, error: "employee_not_found" }, 404);
       }
       const { data: pinResult, error: pinError } = await supabase.rpc(
@@ -275,7 +275,7 @@ Deno.serve(async (req) => {
 
       const { data: employee, error: employeeError } = await supabase
         .from("employees")
-        .select("id, company_id, employee_type, is_active")
+        .select("id, company_id, employee_type, is_active, admission_status")
         .eq("id", employeeId)
         .maybeSingle();
       if (employeeError) throw employeeError;
@@ -283,7 +283,7 @@ Deno.serve(async (req) => {
         !employee ||
         employee.company_id !== device.company_id ||
         employee.employee_type !== "fixo" ||
-        employee.is_active === false
+        employee.is_active === false || employee.admission_status === "pending_admission"
       ) {
         return json({ ok: false, error: "employee_not_found" }, 404);
       }
@@ -408,7 +408,7 @@ Deno.serve(async (req) => {
 
       const { data: employee, error: employeeError } = await supabase
         .from("employees")
-        .select("id, company_id, name, employee_type, is_active")
+        .select("id, company_id, name, employee_type, is_active, admission_status")
         .eq("id", employeeId)
         .maybeSingle();
       if (employeeError) throw employeeError;
@@ -416,7 +416,7 @@ Deno.serve(async (req) => {
         !employee ||
         employee.company_id !== device.company_id ||
         employee.employee_type !== "fixo" ||
-        employee.is_active === false
+        employee.is_active === false || employee.admission_status === "pending_admission"
       ) {
         return json({ ok: false, error: "employee_not_found" }, 404);
       }

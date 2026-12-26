@@ -47,7 +47,7 @@ interface Employee {
   org_position_id?: string | null;
   org_function_id?: string | null;
   base_salary_override?: number | null; overtime_hour_value_override?: number | null;
-  admission_date?: string | null; dependents_count?: number | null;
+  admission_date?: string | null; admission_status?: string | null; contract_type?: string | null; contract_end_date?: string | null; contract_duration_months?: number | null; registration_number?: number | null; dependents_count?: number | null;
   uses_transport_voucher?: boolean | null; fgts_balance_reported?: number | null;
   whatsapp_notice_phone?: string | null; whatsapp_notice_opt_in_at?: string | null;
   whatsapp_notice_prefs?: Record<string, boolean> | null;
@@ -76,7 +76,7 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
   const [hrChain, setHrChain] = useState<HrChainValue>(EMPTY_HR_CHAIN);
   const [whatsappNotice, setWhatsappNotice] = useState<EmployeeWhatsappNoticeValue>(EMPTY_EMPLOYEE_WHATSAPP);
   const [salaryData, setSalaryData] = useState<SalaryData | null>(null);
-  const [formData, setFormData] = useState({ first_name: "", second_name: "", last_name: "", nickname: "", email: "", phone: "", role: "employee" as string, employee_type: "fixo" as string, is_active: true, services: [] as string[], system_profile_id: "", performs_client_service: true, admission_date: "", dependents_count: "0", uses_transport_voucher: true, fgts_balance_reported: "" });
+  const [formData, setFormData] = useState({ first_name: "", second_name: "", last_name: "", nickname: "", email: "", phone: "", role: "employee" as string, employee_type: "fixo" as string, is_active: true, services: [] as string[], system_profile_id: "", performs_client_service: true, admission_date: "", contract_type: "indeterminate", contract_end_date: "", contract_duration_months: "", dependents_count: "0", uses_transport_voucher: true, fgts_balance_reported: "" });
 
   // Inicializa só ao abrir (ou trocar de colaborador). A página passa um
   // objeto employee novo a cada render; sem esta trava o efeito rodava de
@@ -98,7 +98,7 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
         overtimeHourValueOverride: moneyInput(employee.overtime_hour_value_override),
       });
       setWhatsappNotice({ phone: employee.whatsapp_notice_phone || "", optIn: !!employee.whatsapp_notice_opt_in_at, prefs: { ...DEFAULT_EMPLOYEE_WHATSAPP_PREFS, ...(employee.whatsapp_notice_prefs ?? {}) } });
-      setFormData({ first_name: employee.first_name ?? fallback.first_name, second_name: employee.second_name ?? fallback.second_name, last_name: employee.last_name ?? fallback.last_name, nickname: employee.nickname ?? "", email: employee.email, phone: employee.phone || "", role: employee.role as any, employee_type: employee.employee_type as any, is_active: employee.is_active, services: [], system_profile_id: employee.system_profile_id || "", performs_client_service: employee.performs_client_service ?? true, admission_date: employee.admission_date || "", dependents_count: String(employee.dependents_count ?? 0), uses_transport_voucher: employee.uses_transport_voucher ?? true, fgts_balance_reported: employee.fgts_balance_reported != null ? String(employee.fgts_balance_reported) : "" });
+      setFormData({ first_name: employee.first_name ?? fallback.first_name, second_name: employee.second_name ?? fallback.second_name, last_name: employee.last_name ?? fallback.last_name, nickname: employee.nickname ?? "", email: employee.email, phone: employee.phone || "", role: employee.role as any, employee_type: employee.employee_type as any, is_active: employee.is_active, services: [], system_profile_id: employee.system_profile_id || "", performs_client_service: employee.performs_client_service ?? true, admission_date: employee.admission_date || "", contract_type: employee.contract_type || "indeterminate", contract_end_date: employee.contract_end_date || "", contract_duration_months: employee.contract_duration_months ? String(employee.contract_duration_months) : "", dependents_count: String(employee.dependents_count ?? 0), uses_transport_voucher: employee.uses_transport_voucher ?? true, fgts_balance_reported: employee.fgts_balance_reported != null ? String(employee.fgts_balance_reported) : "" });
       fetchServices(); fetchEmployeeServices(); fetchSystemProfiles(); fetchPermissions(); fetchEmployeePermissions();
       loadSalaryData(companyId).then(setSalaryData).catch(() => setSalaryData(null));
     }
@@ -171,6 +171,9 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
           admission_date: formData.employee_type === "fixo"
             ? formData.admission_date || new Date().toLocaleDateString("en-CA")
             : null,
+          contract_type: formData.employee_type === "fixo" ? formData.contract_type : null,
+          contract_end_date: formData.contract_end_date || null,
+          contract_duration_months: formData.contract_duration_months ? Number(formData.contract_duration_months) : null,
           dependents_count: Number(formData.dependents_count) || 0,
           uses_transport_voucher: formData.uses_transport_voucher,
           fgts_balance_reported: formData.fgts_balance_reported ? Number(formData.fgts_balance_reported) : null,
@@ -315,12 +318,32 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
                 />
               </div>
             </div>
-            {employee && formData.employee_type === "fixo" && (
+            {employee && formData.employee_type === "fixo" && (<>
               <EmployeeAdmissionPhoto
                 employeeId={employee.id}
                 employeeName={employee.name}
                 companyId={companyId}
+                nickname={employee.nickname}
+                registrationNumber={employee.registration_number}
+                admissionDate={formData.admission_date || employee.admission_date}
               />
+              {employee.admission_status === "pending_admission" ? (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm">
+                  <p className="font-medium">Em admissão — ainda não contratado</p>
+                  <p className="text-muted-foreground">Não entra em escala, ponto nem agendamento até finalizar. Exige CPF válido, foto aprovada, data e contrato salvos.</p>
+                  <Button type="button" className="mt-2" disabled={loading} onClick={async () => {
+                    const { data, error } = await supabase.rpc("hr_finalize_employee_admission", { p_employee_id: employee.id });
+                    if (error || !data?.ok) {
+                      toast({ title: "Admissão incompleta", description: data?.missing?.length ? `Falta: ${data.missing.join(", ")}. Salve as alterações e tente de novo.` : (error?.message || "Confira CPF, foto e contrato."), variant: "destructive" });
+                      return;
+                    }
+                    toast({ title: "Admissão finalizada", description: "Colaborador liberado para escala, ponto e agendamento." });
+                    onEmployeeUpdated(); onOpenChange(false);
+                  }}>Finalizar admissão</Button>
+                </div>
+              ) : (
+                <p className="rounded-lg border p-3 text-sm">Admissão finalizada: liberado para escala, ponto e agendamento.</p>
+              )}</>
             )}
             <div className="flex space-x-2 items-center">
               <Contact className="w-6 h-6 text-muted-foreground" />
@@ -402,8 +425,38 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
                 <Label>Data de admissão</Label>
                 <Input type="date" value={formData.admission_date}
                   onChange={(e) => setFormData((prev) => ({ ...prev, admission_date: e.target.value }))} />
-                <p className="text-xs text-muted-foreground">Usada em folha, férias e 13º. Se deixar vazia, vale a data do cadastro.</p>
+                <p className="text-xs text-muted-foreground">Usada em folha, férias e 13º. Cadastro não é contratação: só trabalha após finalizar a admissão.</p>
               </div>
+              <div className="space-y-1">
+                <Label>Tipo de contrato *</Label>
+                <Select value={formData.contract_type} onValueChange={(v) => setFormData((p) => ({ ...p, contract_type: v }))}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="indeterminate">Prazo indeterminado</SelectItem>
+                    <SelectItem value="fixed_term">Prazo determinado</SelectItem>
+                    <SelectItem value="temporary">Temporário</SelectItem>
+                    <SelectItem value="apprentice">Aprendiz</SelectItem>
+                    <SelectItem value="internship">Estágio</SelectItem>
+                    <SelectItem value="intermittent">Intermitente</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              {formData.contract_type !== "indeterminate" && formData.contract_type !== "intermittent" && (
+                <>
+                  <div className="space-y-1">
+                    <Label>Duração (meses)</Label>
+                    <Input type="number" min="1" value={formData.contract_duration_months}
+                      onChange={(e) => setFormData((p) => ({ ...p, contract_duration_months: e.target.value }))} />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Data de término</Label>
+                    <Input type="date" value={formData.contract_end_date}
+                      onChange={(e) => setFormData((p) => ({ ...p, contract_end_date: e.target.value }))} />
+                    <p className="text-xs text-muted-foreground">Informe meses ou término; ao finalizar, um completa o outro.</p>
+                  </div>
+                </>
+              )}
+
               <div className="space-y-1">
                 <Label>Dependentes (Imposto de Renda)</Label>
                 <Input type="number" min="0" max="30" value={formData.dependents_count}
