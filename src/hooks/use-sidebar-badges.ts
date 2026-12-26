@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
 
 export type BadgeSeverity = "red" | "yellow";
@@ -18,6 +18,27 @@ async function countQuery(p: any): Promise<number> {
  * - Vermelho: demanda IMEDIATA do usuário (notificações, mensagens, reagendamento).
  * - Amarelo: demanda APROVAÇÃO/atenção do gestor (solicitações pendentes).
  */
+/** Mensagens não lidas do bate-papo (geral + diretas para mim), pela mesma
+ * regra da tela de chat: depois do last_read_at de cada conversa. */
+async function chatUnread(companyId: string, userId: string): Promise<number> {
+  const [{ data: reads }, { data: msgs }] = await Promise.all([
+    supabase.from("chat_reads").select("thread_key, last_read_at")
+      .eq("company_id", companyId).eq("user_id", userId),
+    supabase.from("chat_messages")
+      .select("channel_type, sender_user_id, recipient_user_id, created_at")
+      .eq("company_id", companyId).neq("sender_user_id", userId)
+      .or(`channel_type.eq.general,recipient_user_id.eq.${userId}`)
+      .order("created_at", { ascending: false }).limit(500),
+  ]);
+  const readMap: Record<string, string> = {};
+  (reads ?? []).forEach((r: any) => { readMap[r.thread_key] = r.last_read_at; });
+  return (msgs ?? []).filter((m: any) => {
+    const key = m.channel_type === "general" ? "general" : m.sender_user_id;
+    const lr = readMap[key];
+    return !lr || m.created_at > lr;
+  }).length;
+}
+
 export function useSidebarBadges(companyId?: string, userId?: string): SidebarBadges {
   const [badges, setBadges] = useState<SidebarBadges>({});
 
@@ -25,7 +46,7 @@ export function useSidebarBadges(companyId?: string, userId?: string): SidebarBa
     if (!companyId) return;
     const today = new Date().toISOString().slice(0, 10);
 
-    const [agendamentos, solicitacoes, ausencias, horarios, realocacao, notificacoes] = await Promise.all([
+    const [agendamentos, solicitacoes, ausencias, horarios, realocacao, notificacoes, batePapo] = await Promise.all([
       countQuery(
         supabase
           .from("bookings")
@@ -74,6 +95,7 @@ export function useSidebarBadges(companyId?: string, userId?: string): SidebarBa
               .eq("is_read", false)
           )
         : Promise.resolve(0),
+      userId ? chatUnread(companyId, userId) : Promise.resolve(0),
     ]);
 
     const next: SidebarBadges = {};
@@ -86,6 +108,7 @@ export function useSidebarBadges(companyId?: string, userId?: string): SidebarBa
     put("Horários", horarios, "yellow");
     put("Realocação", realocacao, "red");
     put("Notificações", notificacoes, "red");
+    put("Bate-papo", batePapo, "red");
     setBadges(next);
   }, [companyId, userId]);
 
@@ -93,37 +116,25 @@ export function useSidebarBadges(companyId?: string, userId?: string): SidebarBa
     refresh();
   }, [refresh]);
 
+  // Tempo real SÓ dos badges: agendamentos, solicitações, notificações e
+  // bate-papo. Nada aqui recarrega a página; só as contagens do menu.
+  const timer = useRef<number | null>(null);
   useEffect(() => {
     if (!companyId) return;
+    const schedule = () => {
+      if (timer.current) window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => refresh(), 300);
+    };
     const ch = supabase
       .channel(`sidebar-badges-${companyId}`)
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "bookings", filter: `company_id=eq.${companyId}` },
-        () => refresh()
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "requests", filter: `tenant_id=eq.${companyId}` },
-        () => refresh()
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "schedules", filter: `tenant_id=eq.${companyId}` },
-        () => refresh()
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "company_notifications", filter: `company_id=eq.${companyId}` },
-        () => refresh()
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "employee_absences", filter: `company_id=eq.${companyId}` },
-        () => refresh()
-      )
+      .on("postgres_changes", { event: "*", schema: "public", table: "bookings", filter: `company_id=eq.${companyId}` }, schedule)
+      .on("postgres_changes", { event: "*", schema: "public", table: "requests", filter: `tenant_id=eq.${companyId}` }, schedule)
+      .on("postgres_changes", { event: "*", schema: "public", table: "company_notifications", filter: `company_id=eq.${companyId}` }, schedule)
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "chat_messages", filter: `company_id=eq.${companyId}` }, schedule)
+      .on("postgres_changes", { event: "*", schema: "public", table: "chat_reads", filter: `company_id=eq.${companyId}` }, schedule)
       .subscribe();
     return () => {
+      if (timer.current) window.clearTimeout(timer.current);
       supabase.removeChannel(ch);
     };
   }, [companyId, refresh]);

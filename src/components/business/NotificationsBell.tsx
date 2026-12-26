@@ -75,9 +75,9 @@ export function NotificationsBell({ companyId, companySlug }: Props) {
   const [detail, setDetail] = useState<PlatformNotif | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (silent = false) => {
     if (!companyId) return;
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const [cn, vn, pn] = await Promise.all([
         supabase
@@ -110,7 +110,7 @@ export function NotificationsBell({ companyId, companySlug }: Props) {
         ((pn.data ?? []) as any[]).map((p) => ({ ...p, is_read: viewed.has(p.id) }))
       );
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [companyId, userId]);
 
@@ -130,7 +130,17 @@ export function NotificationsBell({ companyId, companySlug }: Props) {
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "company_notifications", filter: `company_id=eq.${companyId}` },
-        () => load()
+        () => load(true)
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "platform_notifications" },
+        () => load(true)
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "notification_views", filter: `company_id=eq.${companyId}` },
+        () => load(true)
       )
       .subscribe();
     return () => { supabase.removeChannel(ch); };

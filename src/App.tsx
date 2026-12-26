@@ -86,15 +86,16 @@ import ConfirmOwnerCompany from "./pages/business/ConfirmOwnerCompany";
 import NotFound from "./pages/NotFound";
 import { CompanyAwareRouter } from "@/components/CompanyAwareRouter";
 
-// Voltar para a aba não recarrega a tela: dado fresco por 1 min e refetch
-// de foco só do que venceu, em silêncio (sem apagar o que está na tela).
+// Voltar de outra janela/site NÃO recarrega informações da página.
+// Tempo real fica só nos badges (sino, Agendamentos, Solicitações,
+// Notificações e Bate-papo), via subscriptions próprias deles.
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       staleTime: 60_000,
       gcTime: 10 * 60_000,
-      refetchOnWindowFocus: true,
-      refetchOnReconnect: true,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
     },
   },
 });
