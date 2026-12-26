@@ -36,22 +36,6 @@ function moneyInput(value: number | null | undefined): string {
 
 interface Service { id: string; name: string; }
 interface Permission { id: string; code: string; name: string; description: string | null; module: string; sort_order: number; }
-interface PermissionPreset { id: string; code: string; name: string; description: string | null; sort_order: number; }
-interface Employee {
-  id: string; name: string; first_name?: string | null; second_name?: string | null; last_name?: string | null; nickname?: string | null;
-  email: string; phone?: string; role: string; employee_type: string; is_active: boolean; avatar_url?: string;
-  system_profile_id?: string | null; base_occupation_id?: string | null; internal_job_title?: string | null;
-  termination_effective_date?: string | null; termination_reason?: string | null;
-  performs_client_service?: boolean | null;
-  org_group_id?: string | null;
-  org_position_id?: string | null;
-  org_function_id?: string | null;
-  base_salary_override?: number | null; overtime_hour_value_override?: number | null;
-  admission_date?: string | null; admission_status?: string | null; contract_type?: string | null; contract_end_date?: string | null; contract_duration_months?: number | null; registration_number?: number | null; dependents_count?: number | null;
-  uses_transport_voucher?: boolean | null; fgts_balance_reported?: number | null;
-  whatsapp_notice_phone?: string | null; whatsapp_notice_opt_in_at?: string | null;
-  whatsapp_notice_prefs?: Record<string, boolean> | null;
-}
 interface SystemProfile { id: string; code: string; name: string; }
 
 const MODULE_LABELS: Record<string, string> = {
@@ -68,10 +52,8 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
   const [employeeServices, setEmployeeServices] = useState<string[]>([]);
   const [systemProfiles, setSystemProfiles] = useState<SystemProfile[]>([]);
   const [permissionsCatalog, setPermissionsCatalog] = useState<Permission[]>([]);
-  const [permissionPresets, setPermissionPresets] = useState<PermissionPreset[]>([]);
   const [selectedPermissions, setSelectedPermissions] = useState<string[]>([]);
   const initialPermissionsRef = useRef<string[]>([]);
-  const [selectedPreset, setSelectedPreset] = useState("");
   const { toast } = useToast();
   const [hrChain, setHrChain] = useState<HrChainValue>(EMPTY_HR_CHAIN);
   const [whatsappNotice, setWhatsappNotice] = useState<EmployeeWhatsappNoticeValue>(EMPTY_EMPLOYEE_WHATSAPP);
@@ -109,16 +91,14 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
   const fetchEmployeeServices = async () => { if (!employee) return; try { const { data } = await supabase.from('employee_services').select('service_id').eq('employee_id', employee.id); const serviceIds = data?.map(es => es.service_id) || []; setEmployeeServices(serviceIds); setFormData(prev => ({ ...prev, services: serviceIds })); } catch (error) { console.error('Error fetching employee services:', error); } };
   const fetchPermissions = async () => {
     try {
-      const [{ data: permissions, error: permissionsError }, { data: presets, error: presetsError }] = await Promise.all([
+      const [{ data: permissions, error: permissionsError }] = await Promise.all([
         supabase.from('permissions').select('id, code, name, description, module, sort_order').eq('is_active', true).order('module').order('sort_order'),
-        supabase.from('permission_presets').select('id, code, name, description, sort_order').eq('is_active', true).order('sort_order'),
       ]);
-      if (permissionsError) throw permissionsError; if (presetsError) throw presetsError;
-      setPermissionsCatalog(permissions || []); setPermissionPresets(presets || []);
+      if (permissionsError) throw permissionsError; 
+      setPermissionsCatalog(permissions || []);
     } catch (error) { console.error('Error fetching permission catalog:', error); toast({ title: "Erro ao carregar permissões", description: "Não foi possível carregar o catálogo de permissões.", variant: "destructive" }); }
   };
   const fetchEmployeePermissions = async () => { if (!employee) return; try { const { data, error } = await supabase.from('employee_permissions').select('permission_id').eq('employee_id', employee.id); if (error) throw error; const ids = (data || []).map(item => item.permission_id); initialPermissionsRef.current = ids; setSelectedPermissions(ids); } catch (error) { console.error('Error fetching employee permissions:', error); toast({ title: "Erro ao carregar permissões", description: "Não foi possível carregar as permissões atuais do colaborador.", variant: "destructive" }); } };
-  const handlePresetChange = async (presetId: string) => { setSelectedPreset(presetId); if (!presetId) { setSelectedPermissions([]); return; } const { data, error } = await supabase.from('permission_preset_items').select('permission_id').eq('preset_id', presetId); if (error) { console.error('Error fetching preset permissions:', error); toast({ title: "Erro ao carregar preset", description: "Não foi possível carregar as permissões do preset.", variant: "destructive" }); return; } setSelectedPermissions((data || []).map(item => item.permission_id)); };
   const togglePermission = (permissionId: string, checked: boolean) => { setSelectedPermissions(prev => checked ? (prev.includes(permissionId) ? prev : [...prev, permissionId]) : prev.filter(id => id !== permissionId)); setSelectedPreset(""); };
   const groupedPermissions = permissionsCatalog.reduce<Record<string, Permission[]>>((groups, permission) => { if (!groups[permission.module]) groups[permission.module] = []; groups[permission.module].push(permission); return groups; }, {});
   const getModuleState = (permissions: Permission[]): boolean | "indeterminate" => { const selectedCount = permissions.filter(permission => selectedPermissions.includes(permission.id)).length; if (selectedCount === 0) return false; if (selectedCount === permissions.length) return true; return "indeterminate"; };
@@ -161,7 +141,7 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
           whatsapp_notice_opt_in_at: whatsappNotice.optIn && normalizeWhatsappPhone(whatsappNotice.phone)
             ? (employee.whatsapp_notice_opt_in_at || new Date().toISOString()) : null,
           whatsapp_notice_prefs: whatsappNotice.prefs,
-          role: formData.role,
+          role: formData.role === "owner" ? "owner" : "employee",
           employee_type: formData.employee_type,
           // is_active não é mais editado aqui: ativo/desligado é
           // consequência do fluxo de desligamento (seção Contrato).
@@ -489,21 +469,6 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
                   Defina manualmente o que este colaborador pode acessar. A função não altera estas
                   permissões automaticamente.
                 </p>
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="permission_preset">Preset de permissões</Label>
-                <Select value={selectedPreset} onValueChange={handlePresetChange}>
-                  <SelectTrigger id="permission_preset">
-                    <SelectValue placeholder="Selecione um preset" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {permissionPresets.map((preset) => (
-                      <SelectItem key={preset.id} value={preset.id}>
-                        {preset.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
               </div>
               <div className="space-y-3 max-h-64 overflow-y-auto rounded-md border p-3">
                 {Object.entries(groupedPermissions).map(([module, permissions]) => {

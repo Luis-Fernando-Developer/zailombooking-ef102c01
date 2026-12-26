@@ -39,13 +39,6 @@ interface Permission {
   module: string;
   sort_order: number;
 }
-interface PermissionPreset {
-  id: string;
-  code: string;
-  name: string;
-  description: string | null;
-  sort_order: number;
-}
 
 
 const MODULE_LABELS: Record<string, string> = {
@@ -77,9 +70,7 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
   const [services, setServices] = useState<Service[]>([]);
   const [systemProfiles, setSystemProfiles] = useState<SystemProfile[]>([]);
   const [permissionsCatalog, setPermissionsCatalog] = useState<Permission[]>([]);
-  const [permissionPresets, setPermissionPresets] = useState<PermissionPreset[]>([]);
   const [selectedPermissions, setSelectedPermissions] = useState<string[]>([]);
-  const [selectedPreset, setSelectedPreset] = useState("");
   const [hrChain, setHrChain] = useState<HrChainValue>(EMPTY_HR_CHAIN);
   const { toast } = useToast();
   const { guard } = usePlanLimits(companyId);
@@ -138,25 +129,20 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
 
   const fetchPermissions = async () => {
     try {
-      const [{ data: permissions, error: permissionsError }, { data: presets, error: presetsError }] = await Promise.all([
+      const [{ data: permissions, error: permissionsError }] = await Promise.all([
         supabase
           .from('permissions')
           .select('id, code, name, description, module, sort_order')
           .eq('is_active', true)
           .order('module')
           .order('sort_order'),
-        supabase
-          .from('permission_presets')
-          .select('id, code, name, description, sort_order')
-          .eq('is_active', true)
-          .order('sort_order'),
       ]);
 
       if (permissionsError) throw permissionsError;
-      if (presetsError) throw presetsError;
+      
 
       setPermissionsCatalog(permissions || []);
-      setPermissionPresets(presets || []);
+      
     } catch (error) {
       console.error('Error fetching permission catalog:', error);
       toast({
@@ -167,39 +153,12 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
     }
   };
 
-  const handlePresetChange = async (presetId: string) => {
-    setSelectedPreset(presetId);
-
-    if (!presetId) {
-      setSelectedPermissions([]);
-      return;
-    }
-
-    const { data, error } = await supabase
-      .from('permission_preset_items')
-      .select('permission_id')
-      .eq('preset_id', presetId);
-
-    if (error) {
-      console.error('Error fetching preset permissions:', error);
-      toast({
-        title: "Erro ao carregar preset",
-        description: "Não foi possível carregar as permissões do preset.",
-        variant: "destructive",
-      });
-      return;
-    }
-
-    setSelectedPermissions((data || []).map(item => item.permission_id));
-  };
-
   const togglePermission = (permissionId: string, checked: boolean) => {
     setSelectedPermissions(prev =>
       checked
         ? prev.includes(permissionId) ? prev : [...prev, permissionId]
         : prev.filter(id => id !== permissionId)
     );
-    setSelectedPreset("");
   };
 
   const groupedPermissions = permissionsCatalog.reduce<Record<string, Permission[]>>((groups, permission) => {
@@ -232,7 +191,7 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
     }
 
     if (selectedPermissions.length === 0) {
-      toast({ title: "Selecione as permissões", description: "Escolha um preset ou marque ao menos uma permissão para este colaborador.", variant: "destructive" });
+      toast({ title: "Selecione as permissões", description: "Marque ao menos uma permissão para este colaborador.", variant: "destructive" });
       return;
     }
 
@@ -275,7 +234,7 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
           nickname: formData.nickname || null,
           email: normalizedEmail,
           phone: formData.phone,
-          role: formData.role,
+          role: formData.role === "owner" ? "owner" : "employee",
           employee_type: formData.employee_type,
           is_active: formData.is_active,
           performs_client_service: formData.performs_client_service,
@@ -391,8 +350,7 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
         fgts_balance_reported: "",
       });
       setSelectedPermissions([]);
-      setSelectedPreset("");
-      setHrChain(EMPTY_HR_CHAIN);
+        setHrChain(EMPTY_HR_CHAIN);
 
       setOpen(false);
       onEmployeeAdded();
@@ -595,20 +553,7 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
 
 
           <div className="space-y-2 rounded-lg border p-3">
-            <Label htmlFor="permission_preset">Preset de Permissões</Label>
-            <Select value={selectedPreset} onValueChange={handlePresetChange}>
-              <SelectTrigger id="permission_preset">
-                <SelectValue placeholder="Selecione um preset (opcional)" />
-              </SelectTrigger>
-              <SelectContent>
-                {permissionPresets.map((preset) => (
-                  <SelectItem key={preset.id} value={preset.id}>{preset.name}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <p className="text-xs text-muted-foreground">
-              O preset apenas preenche as permissões. Você pode ajustar qualquer item manualmente.
-            </p>
+            <Label>Permissões individuais</Label>
             <div className="flex items-center justify-between rounded-md bg-muted px-2 py-1.5 text-xs">
               <span>Permissões selecionadas</span>
               <span className="font-semibold">{selectedPermissions.length}</span>

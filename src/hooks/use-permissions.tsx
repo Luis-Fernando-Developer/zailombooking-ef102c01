@@ -2,9 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import { User } from '@supabase/supabase-js';
 
-export type UserRole =
-  | 'owner' | 'admin' | 'manager' | 'supervisor' | 'receptionist'
-  | 'employee' | 'rh' | 'marketing' | 'designer';
+export type UserRole = 'owner' | 'employee';
 
 export interface PermissionLevel {
   canManageEmployees: boolean; canViewEmployees: boolean;
@@ -102,7 +100,7 @@ export function usePermissions(companyId?: string, user?: User | null) {
         setPermissions(null); return;
       }
       const codes = new Set(result.permissions ?? []);
-      setUserRole(result.role as UserRole);
+      setUserRole(result.role === 'owner' ? 'owner' : 'employee');
       setEmployeeId(result.employee_id ?? null);
       setPermissionCodes(codes);
       setPermissions(buildPermissionLevel(codes));

@@ -101,7 +101,7 @@ export default function BusinessEmployees() {
       if (!effectiveEmployee) return;
       setCurrentEmployee(effectiveEmployee as CurrentEmployee);
 
-      if (isOwner || ['owner', 'admin'].includes(effectiveEmployee.role)) {
+      if (isOwner || effectiveEmployee.role === 'owner') {
         setCanManagePermissions(true);
       } else {
         const { data: permissionRows } = await supabase.from('employee_permissions').select('permission_id, permissions!inner(code, is_active)').eq('employee_id', currentEmployeeData.id);
@@ -145,17 +145,7 @@ export default function BusinessEmployees() {
     } finally { setLinkingOwner(false); }
   };
 
-  const getRoleBadge = (role: string) => {
-    const roleNames = {
-      owner: { label: "Proprietário", variant: "default" as const },
-      admin: { label: "Administrador", variant: "secondary" as const },
-      manager: { label: "Gerente", variant: "outline" as const },
-      receptionist: { label: "Recepcionista", variant: "outline" as const },
-      employee: { label: "Funcionário", variant: "outline" as const },
-    };
-    const roleInfo = roleNames[role as keyof typeof roleNames] || { label: role, variant: "outline" as const };
-    return <Badge variant={roleInfo.variant}>{roleInfo.label}</Badge>;
-  };
+  const getRoleBadge = (role: string) => role === "owner" ? <Badge>Proprietário</Badge> : null;
 
   const getInitials = (name: string) => name.split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2);
 
@@ -211,7 +201,7 @@ export default function BusinessEmployees() {
 
   const isSelf = (employee: Employee) => employee.id === currentEmployee.id;
   const canEditOtherEmployees = canManagePermissions;
-  const canAddEmployees = ['owner', 'admin'].includes(currentEmployee.role);
+  const canAddEmployees = currentEmployee.role === 'owner';
 
   return (
     <BusinessLayout companySlug={company.slug} companyName={company.name} companyId={company.id} userRole={currentEmployee.role} currentUser={currentUser}>
