@@ -249,6 +249,10 @@ Deno.serve(async (req) => {
         }),
         kyc_simulated: settings?.zailom_pay_kyc_simulated === true,
         environment: settings?.zailom_pay_environment ?? null,
+        test_approval: settings?.zailom_pay_kyc_status === "approved" &&
+          settings?.zailom_pay_kyc_simulated !== true &&
+          settings?.zailom_pay_environment === "sandbox" &&
+          payEnvironment(payConfig) === "sandbox",
         current_environment: payEnvironment(payConfig),
         data_locked: recipientDataLocked({
           participantId: settings?.zailom_pay_participant_id,
@@ -353,25 +357,40 @@ Deno.serve(async (req) => {
     async function persistRecipient(recipient: any, validated?: any) {
       let status = normalizeKycStatus(recipient.kycStatus);
       let simulated = recipient.simulated === true;
-      if (status === "approved" && !simulated && recipient.participantId) {
+      // Prova explícita do Pay neste ambiente. Sandbox: aprovação
+      // automática de teste (sem documento), válida só no sandbox.
+      // Produção: só com verificação real. Aprovado gravado sem prova
+      // (ambiente nulo/divergente) NÃO vale: sincroniza e, sem prova,
+      // volta para pendente para gerar o link de documento.
+      let proofEnvironment: string | null =
+        recipient.kycApproved === true ? (recipient.environment ?? environment) : null;
+      if (status === "approved" && !simulated && recipient.participantId &&
+          !(recipient.kycApproved === true && proofEnvironment === environment)) {
         try {
           const synced = await syncZailomPayRecipient(payConfig, recipient.participantId);
           simulated = synced.simulated === true;
-          status = simulated ? "pending" : normalizeKycStatus(synced.kycStatus);
+          proofEnvironment = synced.kycApproved === true
+            ? (synced.environment ?? environment) : null;
+          status = simulated || proofEnvironment !== environment
+            ? "pending" : normalizeKycStatus(synced.kycStatus);
           if (synced.recipientId) recipient.recipientId = synced.recipientId;
+          if (synced.kycUrl) recipient.kycUrl = synced.kycUrl;
         } catch {
           // Sem reconfirmar no provedor, não declara aprovado.
           status = "pending";
+          proofEnvironment = null;
         }
       } else if (status === "approved" && simulated) {
         status = "pending";
+        proofEnvironment = null;
       }
+      const storedEnvironment = status === "approved" ? proofEnvironment : environment;
       const patch: Record<string, unknown> = {
         zailom_pay_participant_id: recipient.participantId,
         zailom_pay_recipient_id: recipient.recipientId ?? null,
         zailom_pay_kyc_status: status,
         zailom_pay_kyc_simulated: simulated,
-        zailom_pay_environment: environment,
+        zailom_pay_environment: storedEnvironment,
         zailom_pay_kyc_updated_at: new Date().toISOString(),
       };
       if (validated) {
@@ -390,30 +409,52 @@ Deno.serve(async (req) => {
           zailom_pay_recipient_id: patch.zailom_pay_recipient_id,
           zailom_pay_kyc_status: status,
           zailom_pay_kyc_simulated: simulated,
-          zailom_pay_environment: environment,
+          zailom_pay_environment: storedEnvironment,
           zailom_pay_kyc_updated_at: patch.zailom_pay_kyc_updated_at,
         });
       }
-      return { status, simulated };
+      return { status, simulated, environment: storedEnvironment, testApproval: status === "approved" && storedEnvironment === "sandbox" };
     }
 
     // Depois de enviar o cadastro, gera o link real de verificação na
     // Z2PAY (via Pay) na hora. Falha do link não desfaz o cadastro:
     // devolve o motivo específico para a tela mostrar.
     async function ensureKycLink(recipient: any, status: string) {
-      if (status === "approved") return { kyc_url: null, kyc_link_error: null };
-      if (recipient.kycUrl) return { kyc_url: recipient.kycUrl, kyc_link_error: null };
+      if (status === "approved") {
+        return {
+          kyc_url: null, kyc_link_error: null, already_approved: true,
+          environment, test_approval: environment === "sandbox",
+        };
+      }
+      if (recipient.kycUrl) return { kyc_url: recipient.kycUrl, kyc_link_error: null, already_approved: false };
       if (!recipient.participantId || !recipient.recipientId) {
         return {
-          kyc_url: null,
+          kyc_url: null, already_approved: false,
           kyc_link_error: "O cadastro foi enviado, mas ainda não foi criado na Z2PAY, então o link de verificação ainda não existe. Toque em Atualizar status em instantes.",
         };
       }
       try {
         const link = await createZailomPayKycLink(payConfig, recipient.participantId);
-        return { kyc_url: link.kycUrl, kyc_link_error: null };
+        if (link.alreadyApproved) {
+          // Pay provou aprovação neste ambiente: grava ambiente/prova
+          // aqui (sandbox = teste) em vez de responder "já aprovado"
+          // como erro enquanto a tela bloqueava o saque.
+          const synced = await syncZailomPayRecipient(payConfig, recipient.participantId);
+          const persisted = await persistRecipient({
+            ...synced,
+            participantId: recipient.participantId,
+            recipientId: synced.recipientId ?? recipient.recipientId,
+          });
+          return {
+            kyc_url: null, kyc_link_error: null,
+            already_approved: persisted.status === "approved",
+            environment: persisted.environment,
+            test_approval: persisted.testApproval,
+          };
+        }
+        return { kyc_url: link.kycUrl, kyc_link_error: null, already_approved: false };
       } catch (e: any) {
-        return { kyc_url: null, kyc_link_error: e?.message ?? "Não foi possível gerar o link de verificação agora." };
+        return { kyc_url: null, already_approved: false, kyc_link_error: e?.message ?? "Não foi possível gerar o link de verificação agora." };
       }
     }
 
@@ -627,14 +668,18 @@ Deno.serve(async (req) => {
           });
         }
         const recipient = await syncZailomPayRecipient(payConfig, participantId);
-        await persistRecipient({
+        const persisted = await persistRecipient({
           ...recipient,
           participantId,
           recipientId: recipient.recipientId ?? settings?.zailom_pay_recipient_id ?? null,
         });
+        const link = await ensureKycLink(
+          { ...recipient, participantId, recipientId: recipient.recipientId ?? settings?.zailom_pay_recipient_id },
+          persisted.status);
         return json({
           recipient: recipientView(await loadSettings()),
           same_holder: sameHolderView(await sameHolderSiblings(settings?.recipient_document ?? "")),
+          ...link,
         });
       }
 
@@ -642,30 +687,38 @@ Deno.serve(async (req) => {
         if (!participantId) {
           throw new UserError("Cadastre os dados do recebedor primeiro para gerar o link de verificação.");
         }
-        if (isKycApprovedReal({
-          status: settings?.zailom_pay_kyc_status,
-          simulated: settings?.zailom_pay_kyc_simulated,
-          storedEnvironment: settings?.zailom_pay_environment,
-          currentEnvironment: environment,
-        })) {
-          throw new UserError("A verificação de identidade já está aprovada; não precisa de novo link.");
-        }
-        let effectiveParticipantId = participantId;
+        // Nunca decidir pelo status gravado sozinho: aprovado antigo
+        // sem ambiente/prova (ex.: só dados Booking→Pay, nenhum
+        // documento) sincroniza no Pay primeiro. Com prova sandbox,
+        // devolve aprovação de teste rotulada; sem prova, gera o link
+        // real de verificação. "Já aprovado" não é erro.
         if (!settings?.zailom_pay_recipient_id) {
-          const { recipient } = await registerStoredRecipient();
-          effectiveParticipantId = recipient.participantId!;
+          const { recipient, status } = await registerStoredRecipient();
           if (!recipient.recipientId) {
             throw new UserError(
               "O cadastro ainda não foi criado no Zailom Pay, então não há link de verificação. Confira nome, CPF/CNPJ, e-mail e chave PIX do mesmo titular e toque em Atualizar cadastro.",
               409,
             );
           }
-          if (recipient.kycUrl) {
-            return json({ kyc_url: recipient.kycUrl, expires_at: null });
-          }
+          const link = await ensureKycLink(recipient, status);
+          return json({
+            ...link, expires_at: null,
+            recipient: recipientView(await loadSettings()),
+          });
         }
-        const link = await createZailomPayKycLink(payConfig, effectiveParticipantId);
-        return json({ kyc_url: link.kycUrl, expires_at: link.expiresAt });
+        const synced = await syncZailomPayRecipient(payConfig, participantId);
+        const persisted = await persistRecipient({
+          ...synced,
+          participantId,
+          recipientId: synced.recipientId ?? settings?.zailom_pay_recipient_id ?? null,
+        });
+        const link = await ensureKycLink(
+          { ...synced, participantId, recipientId: synced.recipientId ?? settings?.zailom_pay_recipient_id },
+          persisted.status);
+        return json({
+          ...link, expires_at: null,
+          recipient: recipientView(await loadSettings()),
+        });
       }
 
       case "balance": {

@@ -129,6 +129,7 @@ export function ZailomPayRecipientPanel({
   const [approvedReal, setApprovedReal] = useState(false);
   const [simulated, setSimulated] = useState(false);
   const [environment, setEnvironment] = useState<string | null>(null);
+  const [currentEnvironment, setCurrentEnvironment] = useState<string | null>(null);
   const [sameHolderMessage, setSameHolderMessage] = useState<string | null>(null);
   const [withdrawals, setWithdrawals] = useState<any[]>([]);
   const [withdrawAmount, setWithdrawAmount] = useState("");
@@ -146,6 +147,8 @@ export function ZailomPayRecipientPanel({
   const pixColumn = scope === "company" ? "zailom_pay_pix_key" : "pix_key";
   const pixTypeColumn = scope === "company" ? "zailom_pay_pix_key_type" : "pix_key_type";
   const approved = kycStatus === "approved" && approvedReal;
+  const sandboxApproved = approved && environment === "sandbox";
+  const unconfirmedApproved = kycStatus === "approved" && !approvedReal;
   const dataLocked = !!participantId &&
     ["pending", "under_review", "action_required", "approved", "suspended"].includes(kycStatus);
   const freeWithdrawable = balance?.withdrawable != null
@@ -186,9 +189,15 @@ export function ZailomPayRecipientPanel({
       setKycStatus(data.zailom_pay_kyc_status || "not_registered");
       setSimulated(data.zailom_pay_kyc_simulated === true);
       setEnvironment(data.zailom_pay_environment || null);
-      // Aprovado gravado sem ambiente/simulação conferidos ainda não é
-      // aprovado real: o sync ao abrir a tela confirma (efeito abaixo).
-      setApprovedReal(false);
+      // Aprovado COM ambiente gravado (sandbox = teste automático sem
+      // documento) já conta neste ambiente; o sync ao abrir confirma
+      // e corrige se o ambiente atual for outro. Sem ambiente gravado
+      // é aprovação não confirmada: sincroniza/gera link, sem travar
+      // a tela num "já aprovado" contraditório.
+      setApprovedReal(
+        data.zailom_pay_kyc_status === "approved" &&
+        data.zailom_pay_kyc_simulated !== true &&
+        !!data.zailom_pay_environment);
       setForm({
         name: data.recipient_name || prefillName || "",
         document: data.recipient_document || "",
@@ -254,9 +263,17 @@ export function ZailomPayRecipientPanel({
       setParticipantId(data.recipient.participant_id ?? participantId);
       setRecipientId(data.recipient.recipient_id ?? recipientId);
       setKycStatus(data.recipient.kyc_status ?? kycStatus);
-      setApprovedReal(data.recipient.kyc_approved_real === true);
+      const env = data.recipient.environment ?? null;
+      const current = data.recipient.current_environment ?? null;
+      setEnvironment(env);
+      setCurrentEnvironment(current);
       setSimulated(data.recipient.kyc_simulated === true);
-      setEnvironment(data.recipient.environment ?? data.recipient.current_environment ?? null);
+      setApprovedReal(
+        typeof data.recipient.kyc_approved_real === "boolean"
+          ? data.recipient.kyc_approved_real
+          : (data.recipient.kyc_status ?? kycStatus) === "approved" &&
+            data.recipient.kyc_simulated !== true && !!env &&
+            (!current || env === current));
     }
     if (data?.same_holder?.message) setSameHolderMessage(data.same_holder.message);
   }
@@ -295,7 +312,13 @@ export function ZailomPayRecipientPanel({
           variant: "destructive",
         });
       } else if (data.recipient?.kyc_approved_real) {
-        toast({ title: "Cadastro aprovado", description: "Verificação já aprovada para este titular." });
+        toast({
+          title: data.recipient?.environment === "sandbox"
+            ? "Aprovado no sandbox (teste)" : "Cadastro aprovado",
+          description: data.recipient?.environment === "sandbox"
+            ? "A Z2PAY sandbox aprovou automaticamente, sem envio de documento. Vale só para testar o fluxo; produção exige verificação real."
+            : "Verificação já aprovada para este titular.",
+        });
       } else {
         toast({
           title: "Cadastro enviado — verificação pendente",
@@ -322,15 +345,33 @@ export function ZailomPayRecipientPanel({
       toast({
         title: "Status atualizado",
         description: data.recipient?.kyc_approved_real
-          ? "Verificação aprovada."
-          : "Ainda pendente de aprovação do provedor.",
+          ? data.recipient?.environment === "sandbox"
+            ? "Aprovado no sandbox (teste, sem documento). Produção exige verificação real."
+            : "Verificação aprovada."
+          : data.kyc_url
+            ? "Ainda pendente: abrimos a página de verificação para enviar os documentos."
+            : data.kyc_link_error || "Ainda pendente de aprovação do provedor.",
       });
     });
 
   const openKycLink = () =>
     run("kyc_link", async () => {
       const data = await invoke("kyc_link");
-      if (data.kyc_url) window.open(data.kyc_url, "_blank", "noopener,noreferrer");
+      applyRecipient(data);
+      if (data.kyc_url) {
+        window.open(data.kyc_url, "_blank", "noopener,noreferrer");
+        toast({ title: "Verificação aberta", description: "Envie os documentos na página da Z2PAY; a aprovação só vale quando o provedor confirmar." });
+      } else if (data.already_approved) {
+        toast({
+          title: data.test_approval || data.environment === "sandbox"
+            ? "Aprovado no sandbox (teste)" : "Verificação já aprovada",
+          description: data.test_approval || data.environment === "sandbox"
+            ? "A Z2PAY sandbox aprovou automaticamente, sem envio de documento. O fluxo de teste está liberado; produção exige verificação real com documento."
+            : "A verificação real já foi concluída neste ambiente; não precisa de novo link.",
+        });
+      } else if (data.kyc_link_error) {
+        throw new Error(data.kyc_link_error);
+      }
     });
 
   const loadBalance = () =>
@@ -405,7 +446,8 @@ export function ZailomPayRecipientPanel({
         <ShieldCheck className="w-4 h-4 text-muted-foreground" />
         <span className="text-sm font-medium">Cadastro de recebedor e verificação (KYC)</span>
         <Badge variant={meta.variant} className="text-[10px]">
-          {kycStatus === "approved" && !approvedReal ? "Aprovação não confirmada" : meta.label}
+          {sandboxApproved ? "Aprovado no sandbox (teste)"
+            : unconfirmedApproved ? "Aprovação não confirmada" : meta.label}
         </Badge>
       </div>
       <p className="text-xs text-muted-foreground">
@@ -417,15 +459,25 @@ export function ZailomPayRecipientPanel({
       {sameHolderMessage && (
         <p className="text-xs rounded-md border bg-muted/40 p-2">{sameHolderMessage}</p>
       )}
-      {simulated && (
+      {simulated && !sandboxApproved && (
         <p className="text-xs text-destructive">
-          Aprovação simulada/de teste registrada não vale como aprovada: conclua a verificação
-          real pelo link. O status só muda quando o provedor confirmar.
+          Aprovação simulada/manual registrada não vale como aprovada: conclua a verificação
+          pelo link. O status só muda quando o provedor confirmar.
         </p>
       )}
-      {environment === "sandbox" && approved && (
-        <p className="text-xs text-muted-foreground">
-          Ambiente de teste (sandbox): aprovação e saque aqui são de teste, não de produção.
+      {sandboxApproved && (
+        <p className="text-xs rounded-md border bg-muted/40 p-2">
+          Aprovado no sandbox (teste): a Z2PAY de testes aprovou automaticamente a partir dos
+          dados enviados, sem envio de documento. Isso libera testar cobrança, divisão e saque
+          de teste aqui — não é aprovação de produção, que exige a verificação real com
+          documento pelo link.
+        </p>
+      )}
+      {unconfirmedApproved && (
+        <p className="text-xs rounded-md border bg-muted/40 p-2">
+          Há uma aprovação registrada sem prova/ambiente confirmado (só dados enviados, nenhum
+          documento). Toque em Abrir verificação de identidade: o sistema confirma no provedor
+          e, se não houver prova, gera o link real de verificação.
         </p>
       )}
       {dataLocked && showRegistration && (
@@ -558,7 +610,11 @@ export function ZailomPayRecipientPanel({
             {!approved && (
               <p className="text-xs text-muted-foreground">
                 {recipientId
-                  ? "Saque bloqueado até a verificação de identidade ser aprovada de verdade pelo provedor. Você já pode consultar o saldo; o campo e o botão de saque ficam desabilitados."
+                  ? unconfirmedApproved
+                    ? "Saque aguardando confirmação da aprovação no provedor. Toque em Abrir verificação de identidade ou Atualizar status: no sandbox a aprovação de teste libera o saque de teste; sem prova, o link de documento é gerado."
+                    : currentEnvironment === "sandbox"
+                      ? "Saque de teste bloqueado até a aprovação no sandbox. Conclua a verificação pelo link ou atualize o status."
+                      : "Saque bloqueado até a verificação de identidade ser aprovada pelo provedor com documento. Você já pode consultar o saldo; o campo e o botão de saque ficam desabilitados."
                   : "Saque bloqueado: o cadastro ainda não foi criado no provedor. Atualize o status para concluir o envio."}
               </p>
             )}

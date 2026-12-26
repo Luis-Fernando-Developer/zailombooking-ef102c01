@@ -14,6 +14,8 @@ import {
   validateWithdrawalAmount,
   zailomPayConfigFromEnv,
   registerZailomPayRecipient,
+  createZailomPayKycLink,
+  syncZailomPayRecipient,
 } from "../supabase/functions/_shared/zailom-pay.ts";
 
 let passed = 0;
@@ -181,6 +183,10 @@ check("aprovado real: simulado/manual/outro ambiente nao vale", () => {
   assert.equal(isKycApprovedReal({ status: "approved", simulated: true, storedEnvironment: "sandbox", currentEnvironment: "sandbox" }), false);
   assert.equal(isKycApprovedReal({ status: "approved", simulated: false, storedEnvironment: "sandbox", currentEnvironment: "production" }), false);
   assert.equal(isKycApprovedReal({ status: "approved", simulated: false, storedEnvironment: null, currentEnvironment: "production" }), false);
+  // Sandbox: aprovação automática de teste vale NO sandbox (fluxo de
+  // teste liberado), nunca em produção.
+  assert.equal(isKycApprovedReal({ status: "approved", simulated: false, storedEnvironment: "sandbox", currentEnvironment: "sandbox" }), true);
+  assert.equal(isKycApprovedReal({ status: "approved", simulated: false, storedEnvironment: null, currentEnvironment: "sandbox" }), false);
 });
 
 check("dados travam apos envio/aprovacao; antes e recusado editavel", () => {
@@ -238,3 +244,33 @@ check("livre total desconta todas as obrigacoes e limita o saque", () => {
 }
 
 console.log(`\n${passed} testes puros passaram.`);
+
+{
+  const cfg = { apiUrl: "https://api-pay.zailom.com", apiKey: "zpk_test_" + "a".repeat(40), environment: "sandbox" as const };
+  // Sync sandbox aprovado: prova de teste explícita, não simulação.
+  const syncOk = async () => new Response(JSON.stringify({
+    synced: true, mappedStatus: "approved", kycApproved: true, kycProof: true,
+    kycEnvironment: "sandbox", environment: "sandbox", testApproval: true, simulation: false,
+    recipient: { participantId: "p1", externalRecipientId: "rec_1", kycStatus: "approved", kycApproved: true, environment: "sandbox", testApproval: true },
+  }), { status: 200, headers: { "Content-Type": "application/json" } });
+  const synced = await syncZailomPayRecipient(cfg, "p1", syncOk as any);
+  assert.equal(synced.kycStatus, "approved");
+  assert.equal(synced.kycApproved, true);
+  assert.equal(synced.environment, "sandbox");
+  assert.equal(synced.testApproval, true);
+  assert.equal(synced.simulated, false);
+  passed++;
+  console.log("ok - sync sandbox aprovado e prova de teste, nao simulacao");
+
+  // Já aprovado com prova não é erro nem link: devolve alreadyApproved.
+  const already = async () => new Response(JSON.stringify({
+    kycUrl: null, alreadyApproved: true, kycApproved: true,
+    kycEnvironment: "sandbox", environment: "sandbox", testApproval: true,
+  }), { status: 200, headers: { "Content-Type": "application/json" } });
+  const link = await createZailomPayKycLink(cfg, "p1", already as any);
+  assert.equal(link.alreadyApproved, true);
+  assert.equal(link.kycUrl, null);
+  assert.equal(link.testApproval, true);
+  passed++;
+  console.log("ok - ja aprovado sandbox nao vira erro de link");
+}

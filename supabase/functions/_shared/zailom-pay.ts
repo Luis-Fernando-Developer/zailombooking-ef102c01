@@ -777,8 +777,13 @@ export interface ZailomPayRecipient {
   registrationStatus: string | null;
   registrationErrorCode: string | null;
   retryScheduled: boolean;
-  /** Aprovação simulada (sandbox/manual): nunca conta como aprovada real. */
+  /** Aprovação simulada/manual: nunca conta como aprovada. */
   simulated: boolean;
+  /** Prova do Pay neste ambiente (sync/webhook Z2PAY). null = Pay antigo não informou. */
+  kycApproved: boolean | null;
+  /** Ambiente da prova: sandbox = aprovação automática de teste, sem documento. */
+  environment: "sandbox" | "production" | null;
+  testApproval: boolean;
   kycUrl: string | null;
   raw: Record<string, unknown>;
 }
@@ -798,6 +803,13 @@ function normalizeRecipient(payload: Record<string, any>): ZailomPayRecipient {
     retryScheduled: payload?.retryScheduled === true,
     simulated: payload?.simulation === true || r?.simulation === true ||
       r?.kycSimulation === true || r?.kyc_simulation === true,
+    kycApproved: typeof (r?.kycApproved ?? r?.kyc_approved ?? payload?.kycApproved) === "boolean"
+      ? (r?.kycApproved ?? r?.kyc_approved ?? payload?.kycApproved) : null,
+    environment: ["sandbox", "production"].includes(
+      r?.kycEnvironment ?? r?.environment ?? payload?.kycEnvironment ?? payload?.environment)
+      ? (r?.kycEnvironment ?? r?.environment ?? payload?.kycEnvironment ?? payload?.environment)
+      : null,
+    testApproval: r?.testApproval === true || payload?.testApproval === true,
     kycUrl: str(r?.kycUrl) ?? str(r?.kyc_url) ?? str(payload?.kycUrl),
     raw: r ?? {},
   };
@@ -880,6 +892,11 @@ export async function syncZailomPayRecipient(
     if (!recipient.participantId) recipient.participantId = participantId;
     if (mapped) recipient.kycStatus = normalizeKycStatus(mapped);
     if (payload?.simulation === true) recipient.simulated = true;
+    if (typeof payload?.kycApproved === "boolean") recipient.kycApproved = payload.kycApproved;
+    else if (recipient.kycStatus === "approved") recipient.kycApproved = true;
+    if (["sandbox", "production"].includes(payload?.kycEnvironment ?? payload?.environment))
+      recipient.environment = payload?.kycEnvironment ?? payload?.environment;
+    if (payload?.testApproval === true) recipient.testApproval = true;
     return recipient;
   }
   return getZailomPayRecipient(config, participantId, fetchImpl, timeoutMs);
@@ -891,7 +908,11 @@ export async function createZailomPayKycLink(
   participantId: string,
   fetchImpl: FetchLike = fetch,
   timeoutMs = 20000,
-): Promise<{ kycUrl: string; expiresAt: string | null }> {
+): Promise<{
+  kycUrl: string | null; expiresAt: string | null;
+  alreadyApproved: boolean; environment: "sandbox" | "production" | null;
+  testApproval: boolean;
+}> {
   const payload = await requestJson(
     fetchImpl,
     `${config.apiUrl}/api/v1/recipients/${encodeURIComponent(participantId)}/kyc-link`,
@@ -902,6 +923,19 @@ export async function createZailomPayKycLink(
   const data = (payload?.data ?? payload) as Record<string, any>;
   const kycUrl = typeof data?.kycUrl === "string" ? data.kycUrl
     : typeof data?.kyc_url === "string" ? data.kyc_url : "";
+  // Já aprovado com prova neste ambiente não é erro: no sandbox é a
+  // aprovação automática de teste (sem documento); em produção, a
+  // verificação real já foi concluída. Quem chama rotula e segue.
+  if (!kycUrl && (data?.alreadyApproved === true || data?.kycApproved === true)) {
+    return {
+      kycUrl: null,
+      expiresAt: null,
+      alreadyApproved: true,
+      environment: ["sandbox", "production"].includes(data?.kycEnvironment ?? data?.environment)
+        ? (data?.kycEnvironment ?? data?.environment) : null,
+      testApproval: data?.testApproval === true,
+    };
+  }
   if (!kycUrl.startsWith("https://")) {
     throw new ZailomPayError(
       "O Zailom Pay não retornou o link de verificação agora. Tente novamente em instantes.",
@@ -912,6 +946,10 @@ export async function createZailomPayKycLink(
   return {
     kycUrl,
     expiresAt: typeof data?.expiresAt === "string" ? data.expiresAt : null,
+    alreadyApproved: false,
+    environment: ["sandbox", "production"].includes(data?.kycEnvironment ?? data?.environment)
+      ? (data?.kycEnvironment ?? data?.environment) : null,
+    testApproval: false,
   };
 }
 
