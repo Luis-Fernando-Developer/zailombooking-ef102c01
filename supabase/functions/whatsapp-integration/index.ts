@@ -1319,6 +1319,7 @@ serve(async (req) => {
           results.map((r) => ({ campaign_id: campaignId, company_id, phone: r.to.replace(/\D/g, ""), status: r.ok ? "sent" : "failed", error: r.error ?? null })),
           { onConflict: "campaign_id,phone" },
         );
+        if(campaignId&&sentPhones.size){const{error:skippedError}=await  supabase.from("marketing_campaign_whatsapp_sends").upsert([...sentPhones].map((phone)=>({campaign_id:campaignId,company_id:companyId,phone,status:"skipped",error:"already_sent"})),{onConflict:"campaign_id,phone",ignoreDuplicates:true});if(skippedError)console.error("[broadcast]skipped-upsert",skippedError.message);
       }
       return json({ success: true, sent: okCount, failed: results.length - okCount, skipped: skippedCampaign, via: channel, results });
     }
