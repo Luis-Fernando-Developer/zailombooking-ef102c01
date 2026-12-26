@@ -66,6 +66,7 @@ export interface ApprovalRule {
   tenant_id: string;
   request_type: string;
   approver_roles: string[];
+  approver_permissions: string[];
   auto_apply: boolean;
 }
 
@@ -211,6 +212,13 @@ export async function addComment(request_id: string, message: string) {
   });
   if (error) throw error;
 }
+
+export const DEFAULT_APPROVER_PERMISSIONS: Record<string, string[]> = {
+  schedule_change: ["hr.manage_attendance"],
+  absence_request: ["hr.manage_absences"],
+  overtime_request: ["hr.manage_attendance"],
+  marketing_campaign: ["marketing.approve"],
+};
 
 export const REQUEST_TYPE_LABELS: Record<string, string> = {
   schedule_change: "Alteração de escala",

@@ -1220,17 +1220,23 @@ export default function HrEsocial() {
     );
   }
 
-  const settingsPendencies = validateS1000(
-    savedSettings ?? {
-      environment: "restricted", employer_document_type: null,
-      employer_document: null, legal_nature_code: null,
-      cnae_preponderant: null, fap: null, tax_classification_code: null,
-      contact_name: null, contact_cpf: null, contact_phone: null,
-      contact_email: null, certificate_status: "not_configured",
-      certificate_holder: null, certificate_expires_at: null,
-      layout_version: "S-1.3",
-    },
-  );
+  const settingsPendencies = validateS1000({
+    environment: settingsForm.environment,
+    employer_document_type: settingsForm.employer_document_type === NONE ? null : settingsForm.employer_document_type,
+    employer_document: settingsForm.employer_document.trim() || null,
+    legal_nature_code: settingsForm.legal_nature_code.trim() || null,
+    cnae_preponderant: settingsForm.cnae_preponderant.trim() || null,
+    fap: settingsForm.fap.trim() ? Number(settingsForm.fap.trim().replace(",", ".")) : null,
+    tax_classification_code: settingsForm.tax_classification_code.trim() || null,
+    contact_name: settingsForm.contact_name.trim() || null,
+    contact_cpf: settingsForm.contact_cpf.trim() || null,
+    contact_phone: settingsForm.contact_phone.trim() || null,
+    contact_email: settingsForm.contact_email.trim() || null,
+    certificate_status: settingsForm.certificate_status,
+    certificate_holder: settingsForm.certificate_holder.trim() || null,
+    certificate_expires_at: settingsForm.certificate_expires_at || null,
+    layout_version: "S-1.3",
+  } as any);
   const proxyMode = settingsForm.transmission_mode === "accountant_proxy";
   const activeSlot: CertificateSlot = proxyMode ? "proxy" : "own";
   const activeVaultCertificate = vaultCertificate(activeSlot);
@@ -1294,8 +1300,27 @@ export default function HrEsocial() {
   const resultByEventId = new Map(
     (lastTransmission?.results ?? []).map((r) => [r.event_id, r]),
   );
-  const setSetting = (key: string) => (e: React.ChangeEvent<HTMLInputElement>) =>
-    setSettingsForm((f) => ({ ...f, [key]: e.target.value }));
+  const maskDoc = (v: string) => {
+    const d = v.replace(/\D/g, "").slice(0, 14);
+    if (d.length <= 11) return d.replace(/(\d{3})(\d)/, "$1.$2").replace(/(\d{3})(\d)/, "$1.$2").replace(/(\d{3})(\d{1,2})$/, "$1-$2");
+    return d.replace(/(\d{2})(\d)/, "$1.$2").replace(/(\d{3})(\d)/, "$1.$2").replace(/(\d{3})(\d)/, "$1/$2").replace(/(\d{4})(\d{1,2})$/, "$1-$2");
+  };
+  const maskPhone = (v: string) => {
+    const d = v.replace(/\D/g, "").slice(0, 13);
+    const local = d.startsWith("55") && d.length > 11 ? d.slice(2) : d;
+    const base = local.replace(/(\d{2})(\d)/, "($1) $2").replace(/(\d{5})(\d{1,4})$/, "$1-$2").replace(/(\d{4})(\d{1,4})$/, "$1-$2");
+    return d.startsWith("55") && d.length > 11 ? `+55 ${base}` : base;
+  };
+  const setSetting = (key: string) => (e: React.ChangeEvent<HTMLInputElement>) => {
+    let value = e.target.value;
+    if (key === "employer_document" || key === "contact_cpf" || key === "proxy_document") value = maskDoc(value);
+    if (key === "contact_phone") value = maskPhone(value);
+    if (["tax_classification_code", "legal_nature_code", "cnae_preponderant"].includes(key)) value = value.replace(/\D/g, "");
+    setSettingsForm((f) => ({
+      ...f, [key]: value,
+      ...(key === "employer_document" ? { employer_document_type: value.replace(/\D/g, "").length > 11 ? "cnpj" : value.replace(/\D/g, "").length ? "cpf" : f.employer_document_type } : {}),
+    }));
+  };
   const setEmployeeField = (key: string) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setEmployeeForm((f) => ({ ...f, [key]: e.target.value }));
 
@@ -1982,18 +2007,18 @@ export default function HrEsocial() {
                           ))}
                         </div>
                       </div>
-                      <div className="flex flex-wrap items-end gap-2 pl-0 sm:pl-8">
+                      <div className="flex min-w-0 flex-wrap items-end gap-2 pl-0 sm:pl-8 [&>*]:min-w-0 [&>*]:max-w-full">
                         <Field label="Ajuste manual do código">
                           <Select value={draft.code || NONE}
                             onValueChange={(v) => setOverrideDraft((d) => ({
                               ...d,
                               [row.employee.id]: { ...draft, code: v === NONE ? "" : v },
                             }))}>
-                            <SelectTrigger className="w-64 max-w-full"><SelectValue /></SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value={NONE}>Automático pela escala</SelectItem>
+                            <SelectTrigger className="w-full min-w-0 max-w-[calc(100vw-3rem)] sm:w-64"><SelectValue className="truncate" /></SelectTrigger>
+                            <SelectContent className="max-w-[calc(100vw-2rem)]">
+                              <SelectItem value={NONE} className="whitespace-normal break-words">Automático pela escala</SelectItem>
                               {TP_JORNADA_MANUAL_CODES.map((code) => (
-                                <SelectItem key={code} value={String(code)}>
+                                <SelectItem key={code} value={String(code)} className="whitespace-normal break-words">
                                   {code} · {TP_JORNADA_LABEL[code]}
                                 </SelectItem>
                               ))}

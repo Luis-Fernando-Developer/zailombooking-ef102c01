@@ -4,7 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
-import { Save, Lock, Monitor, Smartphone, Tablet, Palette } from "lucide-react";
+import { Save, Lock, Palette } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 import { usePermissions } from "@/hooks/use-permissions";
@@ -31,7 +31,6 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
   const [customization, setCustomization] = useState<CustomizationData | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [previewDevice, setPreviewDevice] = useState<"desktop" | "tablet" | "mobile">("desktop");
   const [authUser, setAuthUser] = useState<User | null>(null);
   const previewWrapRef = useRef<HTMLDivElement>(null);
   const [previewWrapWidth, setPreviewWrapWidth] = useState(0);
@@ -146,8 +145,8 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
     }
   };
 
-  const deviceWidth = previewDevice === "desktop" ? 1280 : previewDevice === "tablet" ? 768 : 390;
-  const previewScale = previewWrapWidth ? Math.min(1, previewWrapWidth / deviceWidth) : 1;
+  const deviceWidth = previewWrapWidth || 390;
+  const previewScale = 1;
   const previewHtml = useMemo(() => {
     if (!customization) return "";
     const c: any = customization;
@@ -187,14 +186,6 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
           <Palette className="h-5 w-5 shrink-0" />
           <CardTitle className="min-w-0 break-words text-xl leading-tight sm:text-2xl">Personalização da Landing Page</CardTitle>
           {isLocked && <Badge variant="secondary"><Lock className="w-3 h-3 mr-1" /> Bloqueado</Badge>}
-        </div>
-        <div className="flex w-full items-center gap-2 sm:w-auto">
-          <div className="flex shrink-0 rounded-md bg-muted p-1">
-            <Button variant={previewDevice === "desktop" ? "secondary" : "ghost"} size="icon" onClick={() => setPreviewDevice("desktop")}><Monitor className="w-4 h-4" /></Button>
-            <Button variant={previewDevice === "tablet" ? "secondary" : "ghost"} size="icon" onClick={() => setPreviewDevice("tablet")}><Tablet className="w-4 h-4" /></Button>
-            <Button variant={previewDevice === "mobile" ? "secondary" : "ghost"} size="icon" onClick={() => setPreviewDevice("mobile")}><Smartphone className="w-4 h-4" /></Button>
-          </div>
-          <span className="text-xs text-muted-foreground">{deviceWidth}px</span>
         </div>
       </CardHeader>
       <CardContent className="min-w-0 px-4 sm:px-6">

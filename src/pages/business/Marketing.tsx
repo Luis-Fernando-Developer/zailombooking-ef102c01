@@ -80,19 +80,19 @@ export default function BusinessMarketing() {
 
   return (
     <BusinessLayout companySlug={company.slug} companyName={company.name} companyId={company.id} userRole={role}>
-      <div className="space-y-6 px-10 w-full py-8">
+      <div className="space-y-6 px-4 sm:px-10 w-full min-w-0 py-8">
         <div>
           <h1 className="text-3xl font-bold text-gradient">Marketing</h1>
           <p className="text-muted-foreground mt-2">Biblioteca de materiais, campanhas, aprovações e auditoria.</p>
         </div>
 
         <Tabs defaultValue={defaultTab} className="w-full">
-          <TabsList className="grid w-full" style={{ gridTemplateColumns: `repeat(${visibleTabs}, minmax(0, 1fr))` }}>
-            {canSeeLeads && <TabsTrigger value="leads" className="flex items-center gap-2"><Users className="w-4 h-4" />Leads</TabsTrigger>}
-            {canSeeMaterials && <TabsTrigger value="materials" className="flex items-center gap-2"><Image className="w-4 h-4" />Materiais</TabsTrigger>}
-            {canSeeCampaigns && <TabsTrigger value="campaigns" className="flex items-center gap-2"><Megaphone className="w-4 h-4" />Campanhas</TabsTrigger>}
-            {canSeeApprovals && <TabsTrigger value="approvals" className="flex items-center gap-2"><CheckSquare className="w-4 h-4" />Aprovações</TabsTrigger>}
-            {canSeeHistory && <TabsTrigger value="history" className="flex items-center gap-2"><History className="w-4 h-4" />Histórico</TabsTrigger>}
+          <TabsList className="grid h-auto w-full grid-cols-3 gap-1 sm:grid-cols-5">
+            {canSeeLeads && <TabsTrigger value="leads" className="min-w-0 gap-1 px-1 text-xs sm:gap-2 sm:px-3 sm:text-sm [&>svg]:hidden sm:[&>svg]:block"><Users className="w-4 h-4" />Leads</TabsTrigger>}
+            {canSeeMaterials && <TabsTrigger value="materials" className="min-w-0 gap-1 px-1 text-xs sm:gap-2 sm:px-3 sm:text-sm [&>svg]:hidden sm:[&>svg]:block"><Image className="w-4 h-4" />Materiais</TabsTrigger>}
+            {canSeeCampaigns && <TabsTrigger value="campaigns" className="min-w-0 gap-1 px-1 text-xs sm:gap-2 sm:px-3 sm:text-sm [&>svg]:hidden sm:[&>svg]:block"><Megaphone className="w-4 h-4" />Campanhas</TabsTrigger>}
+            {canSeeApprovals && <TabsTrigger value="approvals" className="min-w-0 gap-1 px-1 text-xs sm:gap-2 sm:px-3 sm:text-sm [&>svg]:hidden sm:[&>svg]:block"><CheckSquare className="w-4 h-4" />Aprovações</TabsTrigger>}
+            {canSeeHistory && <TabsTrigger value="history" className="min-w-0 gap-1 px-1 text-xs sm:gap-2 sm:px-3 sm:text-sm [&>svg]:hidden sm:[&>svg]:block"><History className="w-4 h-4" />Histórico</TabsTrigger>}
           </TabsList>
 
           {canSeeLeads && <TabsContent value="leads" className="mt-6"><LeadsTab companyId={company.id} /></TabsContent>}

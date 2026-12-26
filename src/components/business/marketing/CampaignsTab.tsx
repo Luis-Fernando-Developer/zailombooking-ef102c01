@@ -41,7 +41,7 @@ const PLACEMENTS = [
   { v: 'client_area', l: 'Área do Cliente' },
   { v: 'employee_area', l: 'Área do Colaborador' },
   { v: 'notifications', l: 'Notificações internas' },
-  { v: 'whatsapp', l: 'WhatsApp (em breve)' },
+  { v: 'whatsapp', l: 'WhatsApp' },
   { v: 'sms', l: 'SMS (em breve)' },
 ];
 
@@ -59,6 +59,18 @@ export function CampaignsTab({ companyId, canEdit }: { companyId: string; canEdi
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<MarketingCampaign | null>(null);
   const [selectedMaterials, setSelectedMaterials] = useState<string[]>([]);
+  const [sendingWhats, setSendingWhats] = useState<string | null>(null);
+  const sendWhatsApp = async (campaignId: string) => {
+    setSendingWhats(campaignId);
+    try {
+      const { data, error } = await supabase.functions.invoke("whatsapp-integration", { body: { company_id: companyId, action: "broadcast", campaign_id: campaignId } });
+      if (error) throw error;
+      if (data?.error) throw new Error(data.message || data.error);
+      toast({ title: "Campanha WhatsApp enviada", description: `Enviados: ${data?.sent ?? 0} • Falhas: ${data?.failed ?? 0} • Sem opt-in/ já enviados: ${data?.skipped ?? 0}` });
+      qc.invalidateQueries({ queryKey: ['mkt-campaigns', companyId] });
+    } catch (e: any) { toast({ title: "Não foi possível enviar", description: e.message, variant: "destructive" }); }
+    finally { setSendingWhats(null); }
+  };
   const [form, setForm] = useState({
     name: "", description: "", objective: "",
     start_at: "", end_at: "",
@@ -227,6 +239,11 @@ export function CampaignsTab({ companyId, canEdit }: { companyId: string; canEdi
                         <Send className="w-3 h-3 mr-1" /> Enviar p/ aprovação
                       </Button>
                     )}
+                    {!isEnded && (c.placements ?? []).includes('whatsapp') && (c.status === 'active' || c.status === 'approved') && (
+                      <Button size="sm" onClick={() => sendWhatsApp(c.id)} disabled={sendingWhats === c.id}>
+                        <Send className="w-3 h-3 mr-1" /> {sendingWhats === c.id ? 'Enviando…' : 'Enviar WhatsApp (opt-in)'}
+                      </Button>
+                    )}
                     {!isEnded && (c.status === 'active' || c.status === 'scheduled' || c.status === 'approved') && (
                       <Button size="sm" variant="destructive" onClick={() => revokeMut.mutate(c.id)}>
                         <Ban className="w-3 h-3 mr-1" /> Revogar
@@ -262,14 +279,14 @@ export function CampaignsTab({ companyId, canEdit }: { companyId: string; canEdi
               <Label>Objetivo</Label>
               <Input value={form.objective} onChange={(e) => setForm({ ...form, objective: e.target.value })} />
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div><Label>Início</Label><Input type="datetime-local" value={form.start_at} onChange={(e) => setForm({ ...form, start_at: e.target.value })} /></div>
               <div><Label>Fim</Label><Input type="datetime-local" value={form.end_at} onChange={(e) => setForm({ ...form, end_at: e.target.value })} /></div>
             </div>
 
             <div>
               <Label>Publicação</Label>
-              <div className="grid grid-cols-2 gap-2 mt-2">
+              <div className="grid grid-cols-1 gap-2 mt-2 sm:grid-cols-2">
                 {PLACEMENTS.map((p) => (
                   <label key={p.v} className="flex items-center gap-2 text-sm">
                     <Checkbox
@@ -284,6 +301,14 @@ export function CampaignsTab({ companyId, canEdit }: { companyId: string; canEdi
               </div>
             </div>
 
+            {form.placements.includes('whatsapp') && (
+              <div>
+                <Label>Mensagem do WhatsApp</Label>
+                <Textarea value={(form.placement_config as any)?.whatsapp?.message ?? ""} placeholder="Olá {{name}}! Temos uma novidade para você."
+                  onChange={(e) => setForm({ ...form, placement_config: { ...form.placement_config, whatsapp: { ...((form.placement_config as any)?.whatsapp ?? {}), message: e.target.value } } as any })} />
+                <p className="text-xs text-muted-foreground mt-1">Envia só para clientes/leads com opt-in, respeitando o limite de mensagens do plano. Use {"{{name}}"} para personalizar.</p>
+              </div>
+            )}
             {form.placements.length > 0 && (
               <div className="space-y-3 border rounded p-3 bg-muted/30">
                 <Label className="text-sm font-semibold">Personalização por publicação</Label>

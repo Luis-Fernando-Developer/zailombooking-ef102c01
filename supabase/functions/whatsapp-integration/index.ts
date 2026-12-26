@@ -1161,8 +1161,38 @@ serve(async (req) => {
 
     // ---------- BROADCAST (Disparos em massa) --------------------------------
     if (action === "broadcast") {
-      const message = String(body.message ?? "").trim();
-      const recipients: string[] = Array.isArray(body.recipients) ? body.recipients : [];
+      let message = String(body.message ?? "").trim();
+      let recipients: string[] = Array.isArray(body.recipients) ? body.recipients : [];
+      let campaignId: string | null = null;
+      let skippedCampaign = 0;
+      if (body.campaign_id) {
+        campaignId = String(body.campaign_id);
+        const { data: camp } = await supabase.from("marketing_campaigns")
+          .select("id,company_id,status,placements,placement_config,start_at,end_at,name,description")
+          .eq("id", campaignId).eq("company_id", company_id).maybeSingle();
+        if (!camp) return json({ error: "campaign_not_found", message: "Campanha não encontrada nesta empresa." }, 404);
+        if (!["approved", "active"].includes(camp.status)) return json({ error: "campaign_not_approved", message: "A campanha precisa estar aprovada para enviar WhatsApp." }, 409);
+        if (!(camp.placements ?? []).includes("whatsapp")) return json({ error: "whatsapp_not_selected", message: "Selecione WhatsApp na publicação da campanha." }, 409);
+        const nowMs = Date.now();
+        if ((camp.start_at && new Date(camp.start_at).getTime() > nowMs) || (camp.end_at && new Date(camp.end_at).getTime() < nowMs))
+          return json({ error: "campaign_out_of_window", message: "Campanha fora do período de envio." }, 409);
+        message = String(camp.placement_config?.whatsapp?.message ?? camp.description ?? camp.name ?? "").trim();
+        const [{ data: optClients }, { data: optLeads }, { data: already }] = await Promise.all([
+          supabase.from("clients").select("name,phone").eq("company_id", company_id).eq("marketing_whatsapp_opt_in", true).not("phone", "is", null),
+          supabase.from("company_leads").select("name,phone").eq("company_id", company_id).eq("consent", true).not("phone", "is", null),
+          supabase.from("marketing_campaign_whatsapp_sends").select("phone").eq("campaign_id", campaignId).eq("status", "sent"),
+        ]);
+        const sentPhones = new Set((already ?? []).map((r: any) => String(r.phone).replace(/\D/g, "")));
+        const byPhone = new Map<string, string>();
+        for (const r of [...(optClients ?? []), ...(optLeads ?? [])] as any[]) {
+          const phone = String(r.phone ?? "").replace(/\D/g, "");
+          if (phone.length >= 10 && !sentPhones.has(phone)) byPhone.set(phone, String(r.name ?? ""));
+          else skippedCampaign++;
+        }
+        recipients = [...byPhone.keys()];
+        (body as any).__campaign_names = Object.fromEntries(byPhone);
+        if (!recipients.length) return json({ success: true, sent: 0, failed: 0, skipped: skippedCampaign, message: "Nenhum cliente/lead com opt-in pendente para esta campanha." });
+      }
       if (!message) return json({ error: "message_required" }, 400);
       if (recipients.length === 0) return json({ error: "no_recipients" }, 400);
 
@@ -1222,7 +1252,8 @@ serve(async (req) => {
         const { data: reservedBroadcast } = await supabase.rpc("whatsapp_reserve_message", { p_company: company_id });
         if (reservedBroadcast !== true) { results.push({ to, ok: false, error: "message_limit_reached" }); continue; }
         try {
-          const personalized = message.replace(/\{\{\s*phone\s*\}\}/g, to);
+          const campName = (body as any).__campaign_names?.[to] ?? "";
+          const personalized = message.replace(/\{\{\s*phone\s*\}\}/g, to).replace(/\{\{\s*name\s*\}\}/g, campName);
           if (channel === "direct") {
             const { data: instRows } = await supabase.from("whatsapp_instances")
               .select("wa_instance_id, channel_preference, is_default, created_at, metadata, connected_number")
@@ -1283,7 +1314,13 @@ serve(async (req) => {
         }
       }
       const okCount = results.filter((r) => r.ok).length;
-      return json({ success: true, sent: okCount, failed: results.length - okCount, via: channel, results });
+      if (campaignId && results.length) {
+        await supabase.from("marketing_campaign_whatsapp_sends").upsert(
+          results.map((r) => ({ campaign_id: campaignId, company_id, phone: r.to.replace(/\D/g, ""), status: r.ok ? "sent" : "failed", error: r.error ?? null })),
+          { onConflict: "campaign_id,phone" },
+        );
+      }
+      return json({ success: true, sent: okCount, failed: results.length - okCount, skipped: skippedCampaign, via: channel, results });
     }
 
 

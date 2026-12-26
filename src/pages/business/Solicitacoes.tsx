@@ -31,7 +31,8 @@ export default function Solicitacoes() {
     return employee?.role || "employee";
   }, [company, user, employee]);
 
-  const canDecide = ["owner", "manager"].includes(role);
+  const [myPermissions, setMyPermissions] = useState<string[]>([]);
+  const canDecide = role === "owner" || myPermissions.length > 0;
 
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [slug]);
 
@@ -49,6 +50,10 @@ export default function Solicitacoes() {
         const { data: emp } = await supabase
           .from("employees").select("id, role").eq("company_id", c.id).eq("user_id", u.id).maybeSingle();
         setEmployee(emp as any);
+        if (emp?.id) {
+          const { data: ep } = await supabase.from("employee_permissions").select("permissions(code)").eq("employee_id", emp.id);
+          setMyPermissions(((ep ?? []) as any[]).map((r) => r.permissions?.code).filter(Boolean));
+        }
       }
 
       const list = await fetchRequests(c.id);
@@ -79,7 +84,7 @@ export default function Solicitacoes() {
       userRole={role}
       currentUser={user}
     >
-      <div className="p-6 space-y-6">
+      <div className="min-w-0 p-4 space-y-6 sm:p-6">
         <div className="flex items-center justify-between flex-wrap gap-3">
           <div>
             <h1 className="text-2xl font-bold text-gradient">Solicitações</h1>
@@ -97,10 +102,10 @@ export default function Solicitacoes() {
         </div>
 
         <Tabs defaultValue="pending">
-          <TabsList>
+          <TabsList className="flex h-auto max-w-full flex-wrap justify-start">
             <TabsTrigger value="pending"><Inbox className="w-4 h-4 mr-1" /> Pendentes ({pending.length})</TabsTrigger>
             <TabsTrigger value="history"><History className="w-4 h-4 mr-1" /> Histórico ({history.length})</TabsTrigger>
-            {role === "owner" || role === "manager" ? (
+            {role === "owner" || myPermissions.includes("employees.manage_permissions") ? (
               <TabsTrigger value="settings"><SettingsIcon className="w-4 h-4 mr-1" /> Configurações</TabsTrigger>
             ) : null}
           </TabsList>
@@ -133,7 +138,7 @@ export default function Solicitacoes() {
             </Card>
           </TabsContent>
 
-          {(role === "owner" || role === "manager") && (
+          {(role === "owner" || myPermissions.includes("employees.manage_permissions")) && (
             <TabsContent value="settings" className="mt-4">
               <Card>
                 <CardHeader>

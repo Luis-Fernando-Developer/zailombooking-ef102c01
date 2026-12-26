@@ -62,36 +62,29 @@ Deno.serve(async (req) => {
     const isOwner = (comp?.owner_email ?? '').toLowerCase() === (user.email ?? '').toLowerCase();
     const actor_role = isOwner ? 'owner' : (emp?.role ?? 'employee');
 
-    const isAbsencePermissionControlled =
-      reqRow.request_type === 'absence_request' && decision !== 'cancel';
-    const isSchedulePermissionControlled =
-      reqRow.request_type === 'schedule_change' && decision !== 'cancel';
-
-    if (isAbsencePermissionControlled || isSchedulePermissionControlled) {
-      const permissionCode = isAbsencePermissionControlled
-        ? 'hr.manage_absences'
-        : 'hr.manage_attendance';
-
-      const permission = await checkEmployeePermission(
-        supabase,
-        user.id,
-        reqRow.tenant_id,
-        permissionCode,
-      );
-      if (!permission.allowed) return permissionDeniedResponse(permission, corsHeaders);
-    }
-
     step = 'fetch_rule';
     const { data: rule } = await supabase
       .from('request_approval_rules').select('*')
       .eq('tenant_id', reqRow.tenant_id).eq('request_type', reqRow.request_type).maybeSingle();
-    const approverRoles: string[] = rule?.approver_roles ?? ['owner', 'manager'];
-
+    const defaults: Record<string, string[]> = {
+      schedule_change: ['hr.manage_attendance'],
+      absence_request: ['hr.manage_absences'],
+      overtime_request: ['hr.manage_attendance'],
+      marketing_campaign: ['marketing.approve'],
+    };
+    const approverPermissions: string[] = rule?.approver_permissions?.length
+      ? rule.approver_permissions
+      : (defaults[reqRow.request_type] ?? []);
     const canCancel = decision === 'cancel' && reqRow.created_by === user.id;
-    const isPermissionControlled = isAbsencePermissionControlled || isSchedulePermissionControlled;
-    const isApprover = approverRoles.includes(actor_role);
-    if (!canCancel && !isApprover && !isPermissionControlled) {
-      return j({ error: 'forbidden_role', actor_role, approverRoles }, 403);
+    let isApprover = isOwner;
+    if (!isApprover && decision !== 'cancel') {
+      for (const code of approverPermissions) {
+        const permission = await checkEmployeePermission(supabase, user.id, reqRow.tenant_id, code);
+        if (permission.allowed) { isApprover = true; break; }
+      }
+    }
+    if (!canCancel && !isApprover) {
+      return j({ error: 'forbidden_permission', message: 'Você não tem uma permissão de aprovação para este tipo de solicitação.', approverPermissions }, 403);
     }
 
     step = 'build_patch';
