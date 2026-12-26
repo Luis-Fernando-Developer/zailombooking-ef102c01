@@ -2153,10 +2153,14 @@ export default function ClientBooking() {
 
             if (confirmError || !newId) {
               const detail = String((confirmError as any)?.details || "");
-              const message = detail.includes("hold_expired")
+              const expired = detail.includes("hold_expired");
+              const message = expired
                 ? "O tempo para concluir a reserva acabou. O horário foi liberado. Escolha outro horário."
-                : (confirmError?.message || "O horário não está mais disponível.");
+                : "Não foi possível concluir agora. Seu horário foi liberado e continua selecionado para tentar novamente.";
 
+              // Erro de confirmação não pode consumir o slot: libera o hold
+              // antes de recarregar a disponibilidade e mantém a seleção.
+              await supabase.rpc("release_booking_slot_hold", { p_hold_id: holdId });
               toast({
                 title: "Não foi possível confirmar o agendamento",
                 description: message,
@@ -2166,6 +2170,7 @@ export default function ClientBooking() {
               setCreatedBookingId(null);
               setStep(4);
               await fetchAvailableTimes();
+              if (expired) setSelectedTime("");
               return;
             }
 
