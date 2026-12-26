@@ -28,7 +28,7 @@ import { useToast } from "@/hooks/use-toast";
 import { supabase } from "@/lib/supabaseClient";
 import { getEdgeFunctionUrl } from "@/lib/supabaseHelpers";
 import { BookingPaymentDialog } from "@/components/booking/BookingPaymentDialog";
-import { getAvailability, filterBookableProfessionals, AVAILABILITY_REASON_LABELS } from "@/lib/api/availability";
+import { getAvailability, filterBookableProfessionals, AVAILABILITY_REASON_LABELS, checkPublicBookingGate, BOOKING_UNAVAILABLE_MESSAGE } from "@/lib/api/availability";
 import { applyTheme, getInitialTheme } from "@/components/ThemeToggle";
 import { trackMarketing } from "@/lib/marketingIntegrations";
 import { getTypographyStyles, getBackgroundStyles, getCardStyles, getButtonStyles } from "@/components/business/personalization/utils";
@@ -84,6 +84,7 @@ export default function ClientBooking() {
   const [selectedTime, setSelectedTime] = useState<string>("");
   const [availableTimes, setAvailableTimes] = useState<string[]>([]);
   const [availabilityReason, setAvailabilityReason] = useState<string | null>(null);
+  const [bookingGate, setBookingGate] = useState<'checking'|'allowed'|'blocked'>('checking');
   const [couponCode, setCouponCode] = useState("");
   const [couponPreview, setCouponPreview] = useState<any>(null);
   const [isApplyingCoupon, setIsApplyingCoupon] = useState(false);
@@ -407,6 +408,7 @@ export default function ClientBooking() {
       }
 
       setCompany(companyData);
+      setBookingGate((await checkPublicBookingGate(companyData.id)) ? 'allowed' : 'blocked');
 
       const { data: customizationData } = await supabase
         .from('company_customizations')
@@ -1812,6 +1814,26 @@ export default function ClientBooking() {
     };
   };
 
+  if (bookingGate !== 'allowed') {
+    return (
+      <div className="min-h-screen bg-gradient-hero flex items-center justify-center px-4">
+        <Card className="max-w-md w-full">
+          <CardHeader>
+            <CardTitle>{company?.name || 'Agendamento Online'}</CardTitle>
+            <CardDescription>
+              {bookingGate === 'checking' ? 'Verificando disponibilidade...' : BOOKING_UNAVAILABLE_MESSAGE}
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Button variant="outline" onClick={() => navigate(`/${slug}`)}>
+              <ArrowLeft className="w-4 h-4 mr-2" /> Voltar
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-gradient-hero">
       <header className="border-b border-primary/20 bg-card/30 backdrop-blur-sm">
@@ -1879,6 +1901,11 @@ export default function ClientBooking() {
            */
           bookingData={paymentDialog.bookingData}
         
+          onBookingUnavailable={() => {
+            setPaymentDialog(prev => ({ ...prev, open: false, hasPayment: false }));
+            setAvailableDates([]); setAvailableTimes([]); setSelectedTime("");
+            setAvailabilityReason('booking_unavailable'); setBookingGate('blocked');
+          }}
           onSlotUnavailable={() => {
             setPaymentDialog(prev => ({ ...prev, open: false, hasPayment: false }));
             setSelectedTime("");
@@ -2154,7 +2181,11 @@ export default function ClientBooking() {
             if (confirmError || !newId) {
               const detail = String((confirmError as any)?.details || "");
               const expired = detail.includes("hold_expired");
-              const message = expired
+              const raw = `${detail} ${String((confirmError as any)?.message || "")}`.toLowerCase();
+              const unavailable = /assinatura|plano|limite|suspens|subscription|plan_limit|booking_unavailable/.test(raw);
+              const message = unavailable
+                ? BOOKING_UNAVAILABLE_MESSAGE
+                : expired
                 ? "O tempo para concluir a reserva acabou. O horário foi liberado. Escolha outro horário."
                 : "Não foi possível concluir agora. Seu horário foi liberado e continua selecionado para tentar novamente.";
 
@@ -2168,9 +2199,14 @@ export default function ClientBooking() {
               });
               setPaymentDialog(prev => ({ ...prev, open: false }));
               setCreatedBookingId(null);
-              setStep(4);
-              await fetchAvailableTimes();
-              if (expired) setSelectedTime("");
+              if (unavailable) {
+                setAvailableDates([]); setAvailableTimes([]); setSelectedTime("");
+                setAvailabilityReason('booking_unavailable'); setBookingGate('blocked');
+              } else {
+                setStep(4);
+                await fetchAvailableTimes();
+                if (expired) setSelectedTime("");
+              }
               return;
             }
 

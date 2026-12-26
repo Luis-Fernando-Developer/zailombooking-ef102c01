@@ -61,14 +61,23 @@ const callAvailabilityRpc = async ({
   return normalizeSlots(data as AvailabilityRow[] | null);
 };
 
+export const BOOKING_UNAVAILABLE_MESSAGE = 'Esta empresa não está realizando agendamentos online no momento.';
+
+// Fail-closed: erro/ausência do gate nunca libera datas nem horários,
+// e o cliente nunca vê motivo interno (plano/limite/assinatura).
+export const checkPublicBookingGate = async (company_id: string): Promise<boolean> => {
+  try {
+    const { data, error } = await supabase.rpc('public_booking_gate', { _company_id: company_id });
+    return !error && data?.allowed === true;
+  } catch { return false; }
+};
+
 export const getAvailability = async (params: { data: GetAvailabilityParams }) => {
   const { company_id, service_id, employee_id, date, ignore_min_advance } = params.data;
 
   try {
-    // Cliente ve so indisponivel generico, sem motivo interno da empresa.
-    const { data: gate } = await supabase.rpc('public_booking_gate', { _company_id: company_id });
-    if (gate && gate.allowed === false) {
-      return { slots: [], reason: 'booking_unavailable', error: gate.message ?? undefined };
+    if (!(await checkPublicBookingGate(company_id))) {
+      return { slots: [], reason: 'booking_unavailable', error: BOOKING_UNAVAILABLE_MESSAGE };
     }
     const rpcResult = await callAvailabilityRpc({
       company_id,
@@ -121,7 +130,7 @@ export const AVAILABILITY_REASON_LABELS: Record<string, string> = {
   edge_error: 'Erro ao consultar disponibilidade.',
   error: 'Erro ao consultar disponibilidade.',
   no_slots: 'Sem horários disponíveis nesta data.',
-  booking_unavailable: 'Não temos datas disponíveis no momento. Tente novamente mais tarde.',
+  booking_unavailable: BOOKING_UNAVAILABLE_MESSAGE,
   autonomous_unavailable: 'O profissional não atende neste dia (sem disponibilidade cadastrada).',
   night_shift: 'Profissional em plantão noturno neste dia, sem atendimento ao público.',
 };
@@ -139,6 +148,7 @@ export const filterBookableProfessionals = async <T extends { id: string }>(
   ignore_min_advance = false,
 ): Promise<T[]> => {
   if (!candidates.length || !service_id) return [];
+  if (!(await checkPublicBookingGate(company_id))) return [];
   const { from, to } = bookableWindow();
   const checked = await Promise.all(
     candidates.map(async (candidate) => {

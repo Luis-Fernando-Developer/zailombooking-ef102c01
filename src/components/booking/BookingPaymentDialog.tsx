@@ -75,6 +75,7 @@ interface Props {
   allowPayLater?: boolean;
   onPayLater?: () => void;
   onSlotUnavailable?: () => void;
+  onBookingUnavailable?: () => void;
   onPaymentCreated?: (payment: any) => void;
   bookingData?: BookingData;
   couponCode?: string | null;
@@ -84,7 +85,7 @@ const ICON: Record<string, any> = { PIX: QrCode, CREDIT_CARD: CreditCard, DEBIT_
 const LABEL: Record<string, string> = { PIX: "PIX", CREDIT_CARD: "Cartão de Crédito", DEBIT_CARD: "Cartão de Débito", BOLETO: "Boleto" };
 const KEY_TO_METHOD: Record<string, string> = { pix: "PIX", credit_card: "CREDIT_CARD", debit_card: "DEBIT_CARD", boleto: "BOLETO" };
 
-export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amount, payerInitial, onPaid, allowPayLater, onPayLater, onSlotUnavailable, onPaymentCreated, bookingData, couponCode }: Props) {
+export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amount, payerInitial, onPaid, allowPayLater, onPayLater, onSlotUnavailable, onBookingUnavailable, onPaymentCreated, bookingData, couponCode }: Props) {
   const { toast } = useToast();
   const [methods, setMethods] = useState<string[]>([]);
   const [selected, setSelected] = useState<string>("PIX");
@@ -284,6 +285,7 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
   async function generate() {
     if (loading) return;
     setLoading(true);
+    let generatedHoldId: string | null = holdId;
     try {
       if (!bookingData) throw new Error("Dados do agendamento não encontrados.");
       if (isCardMethod && !selectedCardId) {
@@ -314,9 +316,13 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
           const detail = String((holdError as any).details || "");
           const rawMessage = String(holdError.message || "");
           const slotConflict = detail.includes("slot_already_held") || rawMessage.toLowerCase().includes("acabou de ser reservado");
-          const message = slotConflict
+          const unavailable = /assinatura|plano|limite|suspens|subscription|plan_limit|booking_unavailable/i.test(`${detail} ${rawMessage}`);
+          const message = unavailable
+            ? "Esta empresa não está realizando agendamentos online no momento."
+            : slotConflict
             ? "Esse horário acabou de ser reservado por outra pessoa. Escolha outro horário."
             : rawMessage || "Não foi possível reservar este horário.";
+          if (unavailable) onBookingUnavailable?.();
           if (slotConflict) onSlotUnavailable?.();
           throw new Error(message);
         }
@@ -325,6 +331,7 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
         currentHoldId = row?.hold_id;
         if (!currentHoldId) throw new Error("O servidor não retornou o hold do horário.");
 
+        generatedHoldId = currentHoldId;
         setHoldId(currentHoldId);
         setHoldExpiresAt(row.expires_at);
       }
@@ -394,7 +401,15 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
       }
     } catch (e: any) {
       setNewCard((current) => ({ ...current, number: "", cvv: "" }));
-      toast({ title: "Erro", description: e.message, variant: "destructive" });
+      // Erro ao gerar não consome o slot: libera o hold para o horário voltar.
+      if (generatedHoldId && !bookingId) {
+        await supabase.rpc("release_booking_slot_hold", { p_hold_id: generatedHoldId }).catch(() => null);
+        setHoldId(null); setHoldExpiresAt(null); setHoldSecondsLeft(null);
+      }
+      const raw = String(e?.message || "");
+      const unavailable = /assinatura|plano|limite|suspens|subscription|plan_limit|booking_unavailable/i.test(raw);
+      if (unavailable) onBookingUnavailable?.();
+      toast({ title: "Erro", description: unavailable ? "Esta empresa não está realizando agendamentos online no momento." : raw, variant: "destructive" });
     } finally { setLoading(false); }
   }
 

@@ -23,6 +23,7 @@ const ComboServiceChip = ({ children, badgeStyles }: { children: React.ReactNode
 import { type CustomizationData, fontOptions } from "@/components/business/personalization/types";
 import { LeadCaptureForm } from "@/components/marketing/LeadCaptureForm";
 import { trackMarketing } from "@/lib/marketingIntegrations";
+import { checkPublicBookingGate, BOOKING_UNAVAILABLE_MESSAGE } from "@/lib/api/availability";
 
 interface Combo {
   id: string;
@@ -74,6 +75,8 @@ export default function CustomLandingPage() {
   const [headerCadastrarHover, setHeaderCadastrarHover] = useState(false);
   const [servicesVerMaisHover, setServicesVerMaisHover] = useState(false);
   const [servicesAgendarHover, setServicesAgendarHover] = useState(false);
+  const [bookingUnavailable, setBookingUnavailable] = useState(false);
+  const [checkingBooking, setCheckingBooking] = useState(false);
 
   useEffect(()=>{ if(customization?.extra?.integrations) trackMarketing(customization.extra.integrations,"pageview"); },[customization?.extra?.integrations]);
   const { campaigns: heroCarouselCampaigns } = useActiveCampaigns(company?.id, "hero_carousel");
@@ -493,14 +496,25 @@ export default function CustomLandingPage() {
             <div className="mt-16 text-center">
               <button
                 type="button"
-                onClick={() => navigate(`/${slug}/agendar`)}
+                disabled={checkingBooking}
+                onClick={async () => {
+                  if (!company?.id || checkingBooking) return;
+                  setCheckingBooking(true);
+                  const allowed = await checkPublicBookingGate(company.id);
+                  setCheckingBooking(false);
+                  if (!allowed) { setBookingUnavailable(true); return; }
+                  navigate(`/${slug}/agendar`);
+                }}
                 style={servicesAgendarStyle}
                 onMouseEnter={() => setServicesAgendarHover(true)}
                 onMouseLeave={() => setServicesAgendarHover(false)}
                 className="px-8 py-6 text-lg font-semibold cursor-pointer"
               >
-                {customization?.services?.buttons?.typography?.text || 'Agendar Agora'}
+                {checkingBooking ? 'Verificando...' : (customization?.services?.buttons?.typography?.text || 'Agendar Agora')}
               </button>
+              {bookingUnavailable && (
+                <p role="alert" className="mt-4 text-base font-medium">{BOOKING_UNAVAILABLE_MESSAGE}</p>
+              )}
             </div>
             </div>
           </section>
