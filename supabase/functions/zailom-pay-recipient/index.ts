@@ -166,10 +166,21 @@ Deno.serve(async (req) => {
         global: { headers: { Authorization: authorization } },
         auth: { autoRefreshToken: false, persistSession: false },
       });
-      const { data: allowed, error } = await scoped.rpc("user_has_company_permission", {
-        _company_id: companyId,
-        _permission_code: "settings.view_payments",
-      });
+      // Carteira da empresa: ver, sacar e configurar são permissões
+      // separadas; settings.view_payments/finance.manage seguem valendo.
+      const walletCodes = action === "withdraw" || action === "cancel_withdrawal"
+        ? ["wallet.company_withdraw", "finance.manage"]
+        : ["balance", "withdrawals"].includes(action)
+          ? ["wallet.company_view", "wallet.company_withdraw", "wallet.company_configure", "finance.view", "settings.view_payments"]
+          : ["wallet.company_configure", "settings.view_payments", "finance.manage"];
+      let allowed = false; let error: unknown = null;
+      for (const code of walletCodes) {
+        const res = await scoped.rpc("user_has_company_permission", {
+          _company_id: companyId, _permission_code: code,
+        });
+        if (res.error) { error = res.error; break; }
+        if (res.data) { allowed = true; break; }
+      }
       if (error || !allowed) {
         throw new UserError("Você não tem permissão para gerenciar o recebimento desta empresa.", 403);
       }

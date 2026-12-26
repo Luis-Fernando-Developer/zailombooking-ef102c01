@@ -68,7 +68,7 @@ type MenuItem = { title: string; url: string; icon: typeof LayoutDashboard; perm
 const menuItems: MenuItem[] = [
   { title: "Dashboard", url: "/admin/dashboard", icon: LayoutDashboard, permission: "dashboard.view" },
   { title: "Agendamentos", url: "/admin/agendamentos", icon: Calendar, permission: "bookings.view" },
-  { title: "Painel de chamadas", url: "/admin/painel-chamadas", icon: MonitorSpeaker, permission: "bookings.view" },
+  { title: "Painel de chamadas", url: "/admin/painel-chamadas", icon: MonitorSpeaker, permission: "queue.view_panel" },
   { title: "Clientes", url: "/admin/clientes", icon: Users, permission: "clients.view" },
   { title: "Realocação", url: "/admin/realocacao", icon: ArrowRightLeft, permission: "reallocation.view" },
   { title: "Horários", url: "/admin/horarios", icon: Clock, permission: "schedules.view_establishment" },
@@ -113,9 +113,9 @@ const menuItems: MenuItem[] = [
   },
   { title: "Relatórios", url: "/admin/relatorios", icon: BarChart3, permission: "reports.view_basic" },
   { title: "Financeiro", url: "/admin/financeiro", icon: Landmark, permission: "finance.view" },
-  { title: "Carteira da empresa", url: "/admin/carteira", icon: Wallet, permission: "finance.view" },
-  { title: "Sócios", url: "/admin/socios", icon: Handshake, permission: "finance.view" },
-  { title: "Contas da empresa", url: "/admin/contas", icon: Receipt, permission: "finance.view" },
+  { title: "Carteira da empresa", url: "/admin/carteira", icon: Wallet, permission: "wallet.company_view" },
+  { title: "Sócios", url: "/admin/socios", icon: Handshake, permission: "partners.view" },
+  { title: "Contas da empresa", url: "/admin/contas", icon: Receipt, permission: "expenses.view" },
   { title: "Minha Carteira", url: "/admin/minha-carteira", icon: WalletCards, permission: "wallet.own" },
   { title: "Meu investimento", url: "/admin/meu-investimento", icon: TrendingUp, permission: "partner.own" },
   { title: "Configurações", url: "/admin/configuracoes", icon: Settings, permission: "settings.view" },
@@ -272,6 +272,18 @@ export function BusinessSidebar({ companySlug, companyName, companyId, userRole,
     // permissão do respectivo módulo, sem exigir permissão de administração.
     // Menus agrupadores devem aparecer quando qualquer permissão interna
     // do módulo estiver liberada, e não apenas a permissão da primeira aba.
+    if (permission === 'queue.view_panel') {
+      return ['queue.view_panel','queue.call_next','bookings.view'].some(hasPermission);
+    }
+    if (permission === 'wallet.company_view') {
+      return ['wallet.company_view','wallet.company_withdraw','wallet.company_configure','finance.view'].some(hasPermission);
+    }
+    if (permission === 'partners.view') {
+      return ['partners.view','partners.manage','finance.view'].some(hasPermission);
+    }
+    if (permission === 'expenses.view') {
+      return ['expenses.view','expenses.create','expenses.pay','finance.view'].some(hasPermission);
+    }
     if (permission === 'settings.view') {
       return Array.from(permissionCodes).some((code) => code.startsWith('settings.'));
     }

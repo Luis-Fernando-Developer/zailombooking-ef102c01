@@ -42,6 +42,9 @@ const MODULE_LABELS: Record<string, string> = {
   employees: "Funcionários", services: "Serviços", bookings: "Agendamentos", clients: "Clientes", reports: "Relatórios",
   dashboard: "Dashboard", settings: "Configurações", subscription: "Assinatura", reallocation: "Realocação", chat: "Chat",
   marketing: "Marketing", chatbot: "Chatbot", whatsapp: "WhatsApp", finance: "Financeiro", schedules: "Horários", coupons: "Cupons promocionais",
+  queue: "Fila e painel de chamadas", timeclock: "Ponto", esocial: "eSocial", wallet: "Carteira da empresa",
+  payroll: "Folha e holerites", expenses: "Despesas/contas", partners: "Sócios", leads: "Leads",
+  email: "E-mail", integrations: "Integrações", privacy: "Privacidade (LGPD)", requests: "Solicitações",
 };
 
 interface EditEmployeeDialogProps { employee: Employee | null; companyId: string; open: boolean; onOpenChange: (open: boolean) => void; onEmployeeUpdated: () => void; }
