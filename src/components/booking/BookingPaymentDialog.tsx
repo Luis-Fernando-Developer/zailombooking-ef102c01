@@ -7,6 +7,9 @@ import { Input } from "@/components/ui/input";
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 import { Loader2, QrCode, CreditCard, Receipt, CheckCircle2, Copy } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
+import { SavedCardsWallet, NewCardFields, emptyNewCard } from "@/components/client/SavedCardsWallet";
+import { tokenizeCard, validateNewCard, type NewCardInput } from "@/lib/z2payTokenizer";
 
 // interface BookingData {
 //   company_id: string;
@@ -96,6 +99,12 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
   const [holdId, setHoldId] = useState<string | null>(null);
   const [holdExpiresAt, setHoldExpiresAt] = useState<string | null>(null);
   const [holdSecondsLeft, setHoldSecondsLeft] = useState<number | null>(null);
+  // Cartão: salvo selecionado ou novo (tokenizado no navegador; PAN/CVV
+  // nunca vão ao Booking). selectedCardId null = informar um novo cartão.
+  const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
+  const [newCard, setNewCard] = useState<NewCardInput>(emptyNewCard);
+  const [saveNewCard, setSaveNewCard] = useState(true);
+  const isCardMethod = selected === "CREDIT_CARD" || selected === "DEBIT_CARD";
 
   // Mantém activeBookingId em sync com prop
   useEffect(() => {
@@ -105,6 +114,9 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
   useEffect(() => {
     if (!open) return;
     setActiveBookingId(bookingId);
+    setSelectedCardId(null);
+    setNewCard({ ...emptyNewCard, holder: payerInitial.name || "", document: (payerInitial.cpf_cnpj || "").replace(/\D/g, "") });
+    setSaveNewCard(true);
     (async () => {
       const { data } = await supabase
         .from("company_payment_settings")
@@ -270,9 +282,14 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
   }
 
   async function generate() {
+    if (loading) return;
     setLoading(true);
     try {
       if (!bookingData) throw new Error("Dados do agendamento não encontrados.");
+      if (isCardMethod && !selectedCardId) {
+        const invalid = validateNewCard(newCard);
+        if (invalid) throw new Error(invalid);
+      }
 
       // Existem dois cenários diferentes:
       // 1) checkout online direto: ainda não existe booking -> criamos um hold temporário.
@@ -312,8 +329,22 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
         setHoldExpiresAt(row.expires_at);
       }
 
+      // Tokeniza direto na Z2PAY (navegador) e limpa número/CVV da tela
+      // antes de chamar o Booking, que recebe só token ou card_id salvo.
+      let card: Record<string, unknown> | null = null;
+      if (isCardMethod) {
+        if (selectedCardId) {
+          card = { card_id: selectedCardId };
+        } else {
+          const token = await tokenizeCard(companyId, newCard);
+          setNewCard(emptyNewCard);
+          card = { token, save: saveNewCard };
+        }
+      }
+
       const { data, error } = await supabase.functions.invoke("booking-create-payment", {
         body: {
+          card,
           // Se o booking já existe (ex.: Pagar no local -> Pagar agora),
           // ele é a fonte de verdade e o pagamento fica vinculado a ele.
           booking_id: bookingId || null,
@@ -362,13 +393,14 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
         toast({ title: "Pagamento não concluído", description: message, variant: "destructive" });
       }
     } catch (e: any) {
+      setNewCard((current) => ({ ...current, number: "", cvv: "" }));
       toast({ title: "Erro", description: e.message, variant: "destructive" });
     } finally { setLoading(false); }
   }
 
   return (
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-w-md max-h-[92vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Pagamento do agendamento</DialogTitle>
           <DialogDescription>
@@ -437,6 +469,30 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
                   </RadioGroup>
                 </div>
 
+
+                {isCardMethod && (
+                  <div className="space-y-3">
+                    <SavedCardsWallet
+                      companyId={companyId}
+                      mode="select"
+                      selectedCardId={selectedCardId}
+                      onSelectCard={setSelectedCardId}
+                      payerInitial={payer}
+                    />
+                    {!selectedCardId && (
+                      <div className="space-y-3 rounded-xl border p-3">
+                        <NewCardFields value={newCard} onChange={setNewCard} idPrefix="checkout-card" />
+                        <label className="flex items-center gap-2 text-sm cursor-pointer">
+                          <Checkbox checked={saveNewCard} onCheckedChange={(v) => setSaveNewCard(v === true)} />
+                          Salvar este cartão para os próximos pagamentos
+                        </label>
+                        <p className="text-xs text-muted-foreground">
+                          Os dados do cartão são validados direto pelo provedor de pagamento, no seu navegador.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="space-y-2">
                   <Label>CPF/CNPJ do pagador</Label>

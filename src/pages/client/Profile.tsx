@@ -15,7 +15,8 @@ import { ClientNotificationsBell } from "@/components/client/ClientNotifications
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 import { formatCPF, cleanCPF, validateCPF } from "@/lib/cpfValidation";
-import { User, Mail, Phone, MapPin, Shield, Trash2, Save, Camera, RefreshCw } from "lucide-react";
+import { User, Mail, Phone, MapPin, Shield, Trash2, Save, Camera, RefreshCw, CreditCard } from "lucide-react";
+import { SavedCardsWallet } from "@/components/client/SavedCardsWallet";
 
 interface Company {
   id: string;
@@ -438,6 +439,29 @@ export default function ClientProfile() {
                     </div>
                   </CardContent>
                 </Card>
+
+                {/* Saved cards */}
+                {company?.id && (
+                  <Card className="bg-card/40 backdrop-blur-sm border-primary/10 overflow-hidden">
+                    <CardHeader className="bg-primary/5 border-b border-primary/10">
+                      <CardTitle className="text-lg flex items-center gap-2">
+                        <CreditCard className="w-5 h-5 text-primary" /> Cartões salvos
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="p-6">
+                      <SavedCardsWallet
+                        companyId={company.id}
+                        mode="manage"
+                        payerInitial={{
+                          name: client?.name || formData.name,
+                          email: client?.email || formData.email || undefined,
+                          phone: client?.phone || undefined,
+                          cpf_cnpj: client?.cpf || undefined,
+                        }}
+                      />
+                    </CardContent>
+                  </Card>
+                )}
 
                 {/* Privacy */}
                 <Card className="bg-card/40 backdrop-blur-sm border-primary/10 overflow-hidden">

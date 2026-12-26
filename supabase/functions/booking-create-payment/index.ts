@@ -3,8 +3,11 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import {
   assertZailomPayChargeUsable,
   computeZailomPaySplit,
+  containsSensitiveCardData,
   createZailomPayCharge,
   getZailomPayCharge,
+  listZailomPayCustomerCards,
+  validateZailomPayCardInput,
   localExternalReference,
   mapZailomPayStatus,
   recipientGateError,
@@ -86,6 +89,12 @@ serve(async (req) => {
 
     // amount do corpo é ignorado de propósito: o valor cobrado vem sempre do
     // banco (agendamento/serviço/combo/cupom), nunca do navegador.
+    // PAN/CVV nunca entram no Booking: cartão chega só como token do
+    // Tokenizer (navegador) ou card_id salvo no Pay. Corpo com número/CVV
+    // (incl. formato antigo do Asaas) é recusado sem registrar o conteúdo.
+    if (containsSensitiveCardData(body)) {
+      throw new UserError('Os dados do cartão não devem ser enviados ao sistema. Atualize a página e tente novamente.')
+    }
     const { booking_id, method, payer, bookingData, hold_id, saved_card_id } = body
     const couponCode = String(body.coupon_code ?? '').trim().toUpperCase() || null
 
@@ -281,9 +290,6 @@ serve(async (req) => {
     if (!settings.payment_mode || settings.payment_mode === 'none') {
       throw new UserError('O pagamento online está desativado para esta empresa. Nenhum pagamento foi gerado; combine o pagamento diretamente com a empresa.')
     }
-    if (saved_card_id) {
-      throw new UserError('Cartão salvo não está disponível no pagamento pelo Zailom Pay. Escolha PIX, cartão ou boleto sem cartão salvo.')
-    }
     // accepted_methods vale no servidor, não só na tela: método desligado
     // pela empresa é recusado mesmo se o navegador pedir.
     const METHOD_SETTING_KEY: Record<string, string> = {
@@ -296,6 +302,15 @@ serve(async (req) => {
       throw new UserError('Este método de pagamento não é aceito por esta empresa. Escolha outro método.')
     }
     const selectedMethod = normalizedMethod
+    // Cartão tokenizado/salvo: external_customer_id é sempre o usuário
+    // autenticado da sessão (valor do corpo é ignorado). Chamada interna
+    // confiável (public-api) não paga com cartão do cliente.
+    const cardInput = validateZailomPayCardInput({
+      card: body.card ?? null,
+      legacySavedCardId: saved_card_id ?? null,
+      method: selectedMethod,
+      externalCustomerId: isTrustedInternalCall ? null : (authData?.user?.id ?? null),
+    })
     const targetEmployeeId = booking?.employee_id ?? (resolvedBookingData?.employee_id ? String(resolvedBookingData.employee_id) : null)
 
     const configuredOrigin = Deno.env.get('PUBLIC_APP_URL') || 'https://booking.zailom.com'
@@ -456,8 +471,17 @@ serve(async (req) => {
     // valor (+ cupom) gera a mesma referência em qualquer retry, e o Pay
     // devolve a mesma cobrança pela Idempotency-Key.
     const referenceBase = String(booking?.id ?? hold_id)
+    // Cartão diferente = tentativa diferente (recusa de um cartão não trava
+    // o outro na idempotência); mesmo cartão/token mantém a referência.
+    let cardReferenceSuffix = ''
+    if (cardInput?.card_id) {
+      cardReferenceSuffix = `-card-${cardInput.card_id.replace(/[^a-zA-Z0-9]/g, '').slice(-12).toLowerCase()}`
+    } else if (cardInput?.token) {
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(cardInput.token))
+      cardReferenceSuffix = `-tok-${Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 12)}`
+    }
     const paymentReference = `booking-${referenceBase}-${selectedMethod.toLowerCase()}-${Math.round(amount * 100)}` +
-      (couponCode ? `-${couponCode.toLowerCase()}` : '')
+      (couponCode ? `-${couponCode.toLowerCase()}` : '') + cardReferenceSuffix
     // Metadata enviada ao Pay: só identificadores, sem dados do agendamento.
     const paymentMeta = {
       booking_id: booking?.id ?? null,
@@ -564,6 +588,15 @@ serve(async (req) => {
       ])
       if (gateError) throw new UserError(gateError, 422)
 
+      // Cartão salvo precisa ser do próprio cliente autenticado e estar
+      // ativo na carteira dele no Pay — card_id de outra pessoa não cobra.
+      if (cardInput?.card_id) {
+        const ownCards = await listZailomPayCustomerCards(payConfig, cardInput.external_customer_id)
+        const own = ownCards.find((c) => c.id === cardInput.card_id)
+        if (!own) throw new UserError('Este cartão salvo não foi encontrado na sua carteira. Escolha outro cartão ou informe um novo.', 404)
+        if (own.status !== 'active') throw new UserError('Este cartão salvo não está ativo. Escolha outro cartão ou informe um novo.', 422)
+      }
+
       const charge = await createZailomPayCharge(payConfig, {
         externalReference: paymentReference,
         amount,
@@ -584,6 +617,7 @@ serve(async (req) => {
         companyPixKey,
         autonomousPixKey,
         split,
+        card: cardInput,
         returnUrl: origin,
         metadata: paymentMeta,
       })
@@ -594,7 +628,7 @@ serve(async (req) => {
         console.error(`[BOOKING_PAYMENT] Charge mismatch (${mismatch}) charge=${charge.id}`)
         throw new ZailomPayError('O Zailom Pay devolveu uma cobrança diferente da solicitada. Nenhum pagamento foi confirmado; tente novamente.', 503, 'zailom_pay_charge_mismatch')
       }
-      assertZailomPayChargeUsable(charge, selectedMethod)
+      assertZailomPayChargeUsable(charge, selectedMethod, { cardProvided: Boolean(cardInput) })
       chargeStatus = charge.status
       mappedStatus = mapZailomPayStatus(charge.status)
       paymentResult = { id: charge.id, status: charge.status, paid_at: (charge.raw as any)?.paid_at ?? null }
@@ -660,6 +694,8 @@ serve(async (req) => {
         // autônomo / taxa), para o webhook registrar o repasse igual.
         zailom_pay_split: zailomPaySplit,
         coupon_code: couponCode,
+        // Só o fato (salvo/novo+salvar), sem token nem número do cartão.
+        card: cardInput ? { saved_card: Boolean(cardInput.card_id), save_requested: cardInput.save === true } : null,
         original_amount: couponCode ? originalAmount : null,
         coupon_discount_amount: couponCode ? couponDiscountAmount : null,
       }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -7,17 +7,24 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
-import { CreditCard, Loader2, Plus, Trash2, Star } from "lucide-react";
+import { tokenizeCard, validateNewCard, type NewCardInput } from "@/lib/z2payTokenizer";
+import { CreditCard, Loader2, Plus, Trash2 } from "lucide-react";
 
-type SavedCard = {
+// Cartões salvos do cliente no Zailom Pay/Z2PAY (só dados mascarados aqui).
+// Número/CVV são tokenizados no navegador direto na Z2PAY e limpos dos
+// campos logo em seguida; ao Booking vai apenas o token.
+
+export type SavedCard = {
   id: string;
-  provider: string;
-  card_brand: string | null;
-  card_last4: string;
-  expiry_month: number | null;
-  expiry_year: number | null;
-  is_default: boolean;
+  brand: string | null;
+  last4: string;
+  holder_name: string | null;
+  exp_month: number | null;
+  exp_year: number | null;
+  status: string;
 };
+
+export type CardPayer = { name: string; email?: string; phone?: string; cpf_cnpj?: string };
 
 type Props = {
   companyId: string;
@@ -25,133 +32,173 @@ type Props = {
   selectedCardId?: string | null;
   onSelectCard?: (id: string | null) => void;
   onCardsChanged?: (cards: SavedCard[]) => void;
+  payerInitial?: CardPayer;
 };
 
-const emptyForm = {
-  holderName: "", number: "", expiryMonth: "", expiryYear: "", ccv: "",
-  name: "", email: "", cpfCnpj: "", postalCode: "", addressNumber: "", phone: "",
+export const emptyNewCard: NewCardInput = {
+  number: "", holder: "", document: "", cvv: "", expMonth: "", expYear: "",
 };
 
-export function SavedCardsWallet({ companyId, mode = "manage", selectedCardId = null, onSelectCard, onCardsChanged }: Props) {
+export function NewCardFields({ value, onChange, idPrefix }: {
+  value: NewCardInput;
+  onChange: (next: NewCardInput) => void;
+  idPrefix: string;
+}) {
+  const set = (patch: Partial<NewCardInput>) => onChange({ ...value, ...patch });
+  return (
+    <div className="space-y-3">
+      <div className="space-y-2">
+        <Label htmlFor={`${idPrefix}-holder`}>Nome impresso no cartão</Label>
+        <Input id={`${idPrefix}-holder`} autoComplete="cc-name" value={value.holder}
+          onChange={(e) => set({ holder: e.target.value })} required />
+      </div>
+      <div className="space-y-2">
+        <Label htmlFor={`${idPrefix}-number`}>Número do cartão</Label>
+        <Input id={`${idPrefix}-number`} type="text" autoComplete="cc-number" inputMode="numeric"
+          value={value.number} placeholder="0000 0000 0000 0000" required
+          onChange={(e) => set({ number: e.target.value.replace(/[^\d ]/g, "").slice(0, 23) })} />
+      </div>
+      <div className="grid grid-cols-3 gap-3">
+        <div className="space-y-2">
+          <Label htmlFor={`${idPrefix}-month`}>Mês</Label>
+          <Input id={`${idPrefix}-month`} inputMode="numeric" autoComplete="cc-exp-month" placeholder="MM" required
+            value={value.expMonth} onChange={(e) => set({ expMonth: e.target.value.replace(/\D/g, "").slice(0, 2) })} />
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor={`${idPrefix}-year`}>Ano</Label>
+          <Input id={`${idPrefix}-year`} inputMode="numeric" autoComplete="cc-exp-year" placeholder="AAAA" required
+            value={value.expYear} onChange={(e) => set({ expYear: e.target.value.replace(/\D/g, "").slice(0, 4) })} />
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor={`${idPrefix}-cvv`}>CVV</Label>
+          <Input id={`${idPrefix}-cvv`} type="password" inputMode="numeric" autoComplete="cc-csc" placeholder="•••" required
+            value={value.cvv} onChange={(e) => set({ cvv: e.target.value.replace(/\D/g, "").slice(0, 4) })} />
+        </div>
+      </div>
+      <div className="space-y-2">
+        <Label htmlFor={`${idPrefix}-document`}>CPF/CNPJ do titular</Label>
+        <Input id={`${idPrefix}-document`} inputMode="numeric" required
+          value={value.document} onChange={(e) => set({ document: e.target.value.replace(/\D/g, "").slice(0, 14) })} />
+      </div>
+    </div>
+  );
+}
+
+async function callWallet(companyId: string, action: string, extra: Record<string, unknown> = {}) {
+  const { data, error } = await supabase.functions.invoke("client-payment-methods", {
+    body: { action, company_id: companyId, ...extra },
+  });
+  if (error) {
+    const context = (error as any)?.context;
+    if (context && typeof context.json === "function") {
+      try {
+        const payload = await context.json();
+        if (payload?.error) throw new Error(String(payload.error));
+      } catch (e) {
+        if (e instanceof Error && e.message !== error.message) throw e;
+      }
+    }
+    throw new Error(error.message || "Não foi possível concluir a operação.");
+  }
+  if (data?.error) throw new Error(data.error);
+  return data;
+}
+
+export function SavedCardsWallet({ companyId, mode = "manage", selectedCardId = null, onSelectCard, onCardsChanged, payerInitial }: Props) {
   const { toast } = useToast();
   const [cards, setCards] = useState<SavedCard[]>([]);
-  const [provider, setProvider] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [removingId, setRemovingId] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
-  const [form, setForm] = useState(emptyForm);
-  const [didInitialSelection, setDidInitialSelection] = useState(false);
+  const [form, setForm] = useState<NewCardInput>(emptyNewCard);
+  const didInitialSelection = useRef(false);
+  const callbacks = useRef({ onSelectCard, onCardsChanged });
+  callbacks.current = { onSelectCard, onCardsChanged };
 
   const loadCards = useCallback(async () => {
     setLoading(true);
     try {
-      const { data, error } = await supabase.functions.invoke("client-payment-methods", {
-        body: { action: "list-cards", company_id: companyId },
-      });
-      if (error) throw error;
-      if (data?.error) throw new Error(data.error);
-      const list = Array.isArray(data?.cards) ? data.cards as SavedCard[] : [];
+      const data = await callWallet(companyId, "list-cards");
+      const list = (Array.isArray(data?.cards) ? data.cards : []) as SavedCard[];
       setCards(list);
-      setProvider(data?.provider || null);
-      onCardsChanged?.(list);
-      if (selectedCardId && !list.some((card) => card.id === selectedCardId)) onSelectCard?.(null);
-      if (mode === "select" && !didInitialSelection) {
-        const defaultCard = list.find((card) => card.is_default);
-        if (defaultCard) onSelectCard?.(defaultCard.id);
-        setDidInitialSelection(true);
+      setLoadError(null);
+      callbacks.current.onCardsChanged?.(list);
+      if (mode === "select" && !didInitialSelection.current) {
+        didInitialSelection.current = true;
+        const first = list.find((card) => card.status === "active") ?? list[0];
+        if (first) callbacks.current.onSelectCard?.(first.id);
       }
     } catch (error: any) {
-      console.error("[SavedCardsWallet] load failed", error?.message || error);
       setCards([]);
-      setProvider(null);
+      setLoadError(error?.message || "Não foi possível carregar seus cartões.");
     } finally {
       setLoading(false);
     }
-  }, [companyId, mode, onCardsChanged, onSelectCard, selectedCardId, didInitialSelection]);
+  }, [companyId, mode]);
 
   useEffect(() => { void loadCards(); }, [loadCards]);
 
-  const callAction = async (action: string, extra: Record<string, unknown> = {}) => {
-    const { data, error } = await supabase.functions.invoke("client-payment-methods", {
-      body: { action, company_id: companyId, ...extra },
-    });
-    if (error) {
-      const context = (error as any)?.context;
-      if (context && typeof context.json === "function") {
-        try { const payload = await context.json(); if (payload?.error) throw new Error(String(payload.error)); } catch (e) { if (e instanceof Error && e.message !== error.message) throw e; }
-      }
-      throw new Error(error.message || "Não foi possível concluir a operação.");
+  useEffect(() => {
+    if (selectedCardId && cards.length && !cards.some((card) => card.id === selectedCardId)) {
+      callbacks.current.onSelectCard?.(null);
     }
-    if (data?.error) throw new Error(data.error);
-    return data;
-  };
+  }, [cards, selectedCardId]);
 
   const saveCard = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (saving) return;
+    const invalid = validateNewCard(form);
+    if (invalid) {
+      toast({ title: "Confira os dados do cartão", description: invalid, variant: "destructive" });
+      return;
+    }
     setSaving(true);
     try {
-      const cardNumber = form.number.replace(/\D/g, "");
-      const cpfCnpj = form.cpfCnpj.replace(/\D/g, "");
-      const postalCode = form.postalCode.replace(/\D/g, "");
-      const phone = form.phone.replace(/\D/g, "");
-      if (cardNumber.length < 13 || cardNumber.length > 19) throw new Error("Confira o número do cartão.");
-      if (!/^\d{1,2}$/.test(form.expiryMonth) || Number(form.expiryMonth) < 1 || Number(form.expiryMonth) > 12) throw new Error("Confira o mês de validade.");
-      if (!/^\d{4}$/.test(form.expiryYear) || Number(form.expiryYear) < new Date().getFullYear()) throw new Error("Confira o ano de validade com quatro dígitos.");
-      if (!/^\d{3,4}$/.test(form.ccv)) throw new Error("Confira o código de segurança.");
-      if (!form.holderName.trim() || !form.name.trim() || !form.email.trim() || cpfCnpj.length < 11 || postalCode.length !== 8 || !form.addressNumber.trim()) {
-        throw new Error("Preencha os dados do titular, CPF/CNPJ, CEP e número do endereço.");
-      }
-      const saveResult = await callAction("save-card", {
-        method_data: {
-          creditCard: {
-            holderName: form.holderName.trim(),
-            number: cardNumber,
-            expiryMonth: form.expiryMonth.padStart(2, "0"),
-            expiryYear: form.expiryYear,
-            ccv: form.ccv,
-          },
-          creditCardHolderInfo: {
-            name: form.name.trim(),
-            email: form.email.trim(),
-            cpfCnpj,
-            postalCode,
-            addressNumber: form.addressNumber.trim(),
-            phone: phone || undefined,
-            mobilePhone: phone || undefined,
-          },
+      const token = await tokenizeCard(companyId, form);
+      // Número/CVV fora da tela antes de qualquer chamada ao Booking.
+      setForm(emptyNewCard);
+      const data = await callWallet(companyId, "save-card", {
+        token,
+        payer: {
+          name: payerInitial?.name || form.holder.trim(),
+          email: payerInitial?.email || undefined,
+          phone: payerInitial?.phone || undefined,
+          document: form.document.replace(/\D/g, ""),
         },
       });
-      setForm(emptyForm);
       setDialogOpen(false);
-      if (saveResult?.card?.id) onSelectCard?.(saveResult.card.id);
+      if (data?.card?.id) onSelectCard?.(data.card.id);
       toast({ title: "Cartão salvo", description: "O cartão foi salvo com segurança na sua carteira." });
       await loadCards();
     } catch (error: any) {
+      setForm((current) => ({ ...current, number: "", cvv: "" }));
       toast({ title: "Não foi possível salvar o cartão", description: error?.message || "Tente novamente.", variant: "destructive" });
     } finally {
       setSaving(false);
     }
   };
 
-  const setDefault = async (id: string) => {
+  const removeCard = async (card: SavedCard) => {
+    if (removingId) return;
+    if (!window.confirm(`Remover o cartão ${card.brand || ""} •••• ${card.last4} da sua carteira?`)) return;
+    setRemovingId(card.id);
     try {
-      await callAction("set-default", { card_id: id });
+      await callWallet(companyId, "delete-card", { card_id: card.id });
+      if (selectedCardId === card.id) onSelectCard?.(null);
+      toast({ title: "Cartão removido da carteira" });
       await loadCards();
-      toast({ title: "Cartão padrão atualizado" });
     } catch (error: any) {
-      toast({ title: "Erro", description: error?.message || "Não foi possível alterar o cartão padrão.", variant: "destructive" });
+      toast({ title: "Erro", description: error?.message || "Não foi possível remover o cartão.", variant: "destructive" });
+    } finally {
+      setRemovingId(null);
     }
   };
 
-  const removeCard = async (id: string) => {
-    try {
-      await callAction("delete-card", { card_id: id });
-      if (selectedCardId === id) onSelectCard?.(null);
-      await loadCards();
-      toast({ title: "Cartão removido da carteira" });
-    } catch (error: any) {
-      toast({ title: "Erro", description: error?.message || "Não foi possível remover o cartão.", variant: "destructive" });
-    }
+  const openDialog = () => {
+    setForm({ ...emptyNewCard, holder: payerInitial?.name || "", document: (payerInitial?.cpf_cnpj || "").replace(/\D/g, "") });
+    setDialogOpen(true);
   };
 
   return (
@@ -159,108 +206,96 @@ export function SavedCardsWallet({ companyId, mode = "manage", selectedCardId = 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-muted-foreground">
           {mode === "manage"
-            ? "Sua carteira guarda apenas uma referência segura e os dados mascarados do cartão."
-            : "Selecione um cartão salvo ou adicione um novo cartão."}
+            ? "Sua carteira guarda apenas os dados mascarados do cartão."
+            : "Selecione um cartão salvo ou use um novo cartão."}
         </p>
-        {provider === "asaas" && (
-          <Button type="button" size="sm" variant={mode === "manage" ? "default" : "outline"} onClick={() => setDialogOpen(true)}>
-            <Plus className="mr-2 h-4 w-4" /> Adicionar cartão
-          </Button>
-        )}
+        <Button type="button" size="sm" variant={mode === "manage" ? "default" : "outline"} onClick={openDialog}>
+          <Plus className="mr-2 h-4 w-4" /> Adicionar cartão
+        </Button>
       </div>
+
       {loading ? (
-        <div className="flex items-center justify-center py-6 text-sm text-muted-foreground"><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Carregando cartões…</div>
-      ) : cards.length ? (
+        <div className="flex items-center justify-center py-6 text-sm text-muted-foreground">
+          <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Carregando cartões…
+        </div>
+      ) : loadError ? (
+        <div className="rounded-xl border border-dashed p-4 text-center space-y-2">
+          <p className="text-sm text-muted-foreground">{loadError}</p>
+          <Button type="button" variant="outline" size="sm" onClick={() => void loadCards()}>Tentar novamente</Button>
+        </div>
+      ) : (
         <RadioGroup
-          value={selectedCardId || "__hosted_checkout__"}
-          onValueChange={(id) => onSelectCard?.(id === "__hosted_checkout__" ? null : id || null)}
+          value={selectedCardId || "__new_card__"}
+          onValueChange={(id) => onSelectCard?.(id === "__new_card__" ? null : id || null)}
           className="space-y-2"
         >
           {cards.map((card) => (
             <div key={card.id} className="flex items-center gap-3 rounded-xl border p-3">
-              {mode === "select" && <RadioGroupItem value={card.id} id={`saved-card-${card.id}`} />}
+              {mode === "select" && <RadioGroupItem value={card.id} id={`saved-card-${card.id}`} disabled={card.status !== "active"} />}
               <CreditCard className="h-5 w-5 shrink-0 text-primary" />
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
-                  <span>{card.card_brand || "Cartão"} •••• {card.card_last4}</span>
-                  {card.is_default && <Badge variant="secondary">Padrão</Badge>}
+                  <span>{card.brand || "Cartão"} •••• {card.last4}</span>
+                  {card.status !== "active" && <Badge variant="secondary">Inativo</Badge>}
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  {card.expiry_month && card.expiry_year ? `Validade ${String(card.expiry_month).padStart(2, "0")}/${card.expiry_year}` : "Validade não informada"}
+                  {[card.holder_name,
+                    card.exp_month && card.exp_year
+                      ? `Validade ${String(card.exp_month).padStart(2, "0")}/${card.exp_year}` : null,
+                  ].filter(Boolean).join(" · ") || "Dados mascarados"}
                 </p>
               </div>
               {mode === "manage" && (
-                <div className="flex items-center gap-1">
-                  {!card.is_default && <Button type="button" variant="ghost" size="icon" title="Definir como padrão" onClick={() => void setDefault(card.id)}><Star className="h-4 w-4" /></Button>}
-                  <Button type="button" variant="ghost" size="icon" title="Remover cartão" onClick={() => void removeCard(card.id)}><Trash2 className="h-4 w-4 text-destructive" /></Button>
-                </div>
+                <Button type="button" variant="ghost" size="icon" title="Remover cartão"
+                  disabled={removingId === card.id} onClick={() => void removeCard(card)}>
+                  {removingId === card.id
+                    ? <Loader2 className="h-4 w-4 animate-spin" />
+                    : <Trash2 className="h-4 w-4 text-destructive" />}
+                </Button>
               )}
             </div>
           ))}
           {mode === "select" && (
             <div className="flex items-center gap-3 rounded-xl border p-3">
-              <RadioGroupItem value="__hosted_checkout__" id="saved-card-hosted-checkout" />
+              <RadioGroupItem value="__new_card__" id="saved-card-new" />
               <div className="min-w-0 flex-1">
-                <Label htmlFor="saved-card-hosted-checkout" className="cursor-pointer text-sm font-medium">Usar outro cartão</Label>
-                <p className="text-xs text-muted-foreground">Informar os dados no checkout</p>
+                <Label htmlFor="saved-card-new" className="cursor-pointer text-sm font-medium">Usar um novo cartão</Label>
+                <p className="text-xs text-muted-foreground">Informar os dados agora, com opção de salvar</p>
               </div>
             </div>
           )}
+          {mode === "manage" && !cards.length && (
+            <div className="rounded-xl border border-dashed p-6 text-center">
+              <CreditCard className="mx-auto mb-3 h-8 w-8 text-muted-foreground opacity-40" />
+              <p className="text-sm text-muted-foreground">Nenhum cartão salvo ainda.</p>
+              <Button type="button" variant="outline" size="sm" className="mt-3" onClick={openDialog}>
+                Adicionar primeiro cartão
+              </Button>
+            </div>
+          )}
         </RadioGroup>
-      ) : (
-        <div className="rounded-xl border border-dashed p-6 text-center">
-          <CreditCard className="mx-auto mb-3 h-8 w-8 text-muted-foreground opacity-40" />
-          <p className="text-sm text-muted-foreground">Nenhum cartão salvo nesta conta de recebimento.</p>
-          {mode === "manage" && provider === "asaas" && <Button type="button" variant="outline" size="sm" className="mt-3" onClick={() => setDialogOpen(true)}>Adicionar primeiro cartão</Button>}
-        </div>
-      )}
-      {provider && provider !== "asaas" && (
-        <p className="text-xs text-muted-foreground">Não é possível salvar novos cartões no momento. Você ainda pode informar os dados do cartão durante o pagamento.</p>
       )}
 
-      <Dialog open={dialogOpen} onOpenChange={(open) => { setDialogOpen(open); if (!open) setForm(emptyForm); }}>
+      <Dialog open={dialogOpen} onOpenChange={(open) => { setDialogOpen(open); if (!open) setForm(emptyNewCard); }}>
         <DialogContent className="max-h-[90vh] w-[calc(100vw-2rem)] max-w-lg overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Adicionar cartão</DialogTitle>
-            <DialogDescription>Os dados do cartão são processados com segurança para permitir pagamentos futuros. O Zailom não armazena o número completo nem o código de segurança.</DialogDescription>
+            <DialogDescription>
+              Os dados do cartão são validados direto pelo provedor de pagamento, no seu navegador.
+              O Zailom não recebe nem armazena o número completo nem o código de segurança.
+            </DialogDescription>
           </DialogHeader>
           <form onSubmit={saveCard} className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="saved-card-holder">Nome impresso no cartão</Label>
-              <Input id="saved-card-holder" autoComplete="cc-name" value={form.holderName} onChange={(e) => setForm({ ...form, holderName: e.target.value })} required />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="saved-card-number">Número do cartão</Label>
-              <Input id="saved-card-number" type="text" autoComplete="cc-number" inputMode="numeric" value={form.number} onChange={(e) => setForm({ ...form, number: e.target.value.replace(/[^\d ]/g, "").slice(0, 23) })} placeholder="0000 0000 0000 0000" required />
-            </div>
-            <div className="grid grid-cols-3 gap-3">
-              <div className="space-y-2"><Label htmlFor="saved-card-month">Mês</Label><Input id="saved-card-month" type="text" inputMode="numeric" autoComplete="cc-exp-month" value={form.expiryMonth} onChange={(e) => setForm({ ...form, expiryMonth: e.target.value.replace(/\D/g, "").slice(0, 2) })} placeholder="MM" required /></div>
-              <div className="space-y-2"><Label htmlFor="saved-card-year">Ano</Label><Input id="saved-card-year" type="text" inputMode="numeric" autoComplete="cc-exp-year" value={form.expiryYear} onChange={(e) => setForm({ ...form, expiryYear: e.target.value.replace(/\D/g, "").slice(0, 4) })} placeholder="AAAA" required /></div>
-              <div className="space-y-2"><Label htmlFor="saved-card-ccv">CVV</Label><Input id="saved-card-ccv" type="password" autoComplete="cc-csc" inputMode="numeric" value={form.ccv} onChange={(e) => setForm({ ...form, ccv: e.target.value.replace(/\D/g, "").slice(0, 4) })} placeholder="•••" required /></div>
-            </div>
-            <SeparatorLine />
-            <p className="text-sm font-medium">Dados do titular</p>
-            <div className="space-y-2"><Label htmlFor="saved-card-name">Nome completo</Label><Input id="saved-card-name" autoComplete="name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required /></div>
-            <div className="space-y-2"><Label htmlFor="saved-card-email">E-mail</Label><Input id="saved-card-email" type="email" autoComplete="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} required /></div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-2"><Label htmlFor="saved-card-cpf">CPF/CNPJ</Label><Input id="saved-card-cpf" inputMode="numeric" value={form.cpfCnpj} onChange={(e) => setForm({ ...form, cpfCnpj: e.target.value.replace(/\D/g, "").slice(0, 14) })} required /></div>
-              <div className="space-y-2"><Label htmlFor="saved-card-phone">Telefone</Label><Input id="saved-card-phone" inputMode="tel" autoComplete="tel" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value.replace(/\D/g, "").slice(0, 13) })} /></div>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-2"><Label htmlFor="saved-card-postal">CEP</Label><Input id="saved-card-postal" inputMode="numeric" autoComplete="postal-code" value={form.postalCode} onChange={(e) => setForm({ ...form, postalCode: e.target.value.replace(/\D/g, "").slice(0, 8) })} required /></div>
-              <div className="space-y-2"><Label htmlFor="saved-card-address-number">Número do endereço</Label><Input id="saved-card-address-number" value={form.addressNumber} onChange={(e) => setForm({ ...form, addressNumber: e.target.value })} required /></div>
-            </div>
+            <NewCardFields value={form} onChange={setForm} idPrefix="saved-card" />
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setDialogOpen(false)} disabled={saving}>Cancelar</Button>
-              <Button type="submit" disabled={saving}>{saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Salvar cartão</Button>
+              <Button type="submit" disabled={saving}>
+                {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Salvar cartão
+              </Button>
             </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
     </div>
   );
-}
-
-function SeparatorLine() {
-  return <div className="border-t pt-1" />;
 }

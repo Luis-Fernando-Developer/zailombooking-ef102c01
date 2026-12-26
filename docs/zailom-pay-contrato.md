@@ -295,3 +295,27 @@ Na cobrança (`POST /v1/charges`), `recipients` passa a levar também
   fixos, contas da empresa (reservadas e pendentes), reservas,
   pró-labore/lucro de sócios, parte dos autônomos e taxas, linha a
   linha na tela. Saque nunca passa do livre nem do liberado no Pay.
+
+## Atualização 2026-12-26 — cartão salvo do cliente (Z2PAY Tokenizer)
+
+Cartão salvo volta pelo Zailom Pay/Z2PAY, sem Asaas e sem PAN/CVV no Booking:
+
+- Navegador carrega `https://cdn.z2pay.com/assets/tokenizer.js` e tokeniza
+  direto na Z2PAY: `Z2Pay.Tokenizer({ companyId, apiUrl }).createCardToken(
+  { number, holder, document, cvv, expiration })`. Número/CVV são limpos dos
+  campos logo após tokenizar e nunca são enviados ao Booking (corpo com
+  PAN/CVV ou formato antigo é recusado nas Edge Functions).
+- Config pública do Tokenizer vem do Pay via proxy autenticado
+  `client-payment-methods` (ação `tokenizer-config`):
+  `GET /v1/payment-methods/tokenizer-config` →
+  `{ company_id, environment, api_base_url }`.
+- Carteira do cliente (painel do cliente e checkout), mesmo proxy:
+  `GET/POST /v1/customers/:externalId/cards` (adicionar com `{ token, payer }`)
+  e `DELETE /v1/customers/:externalId/cards/:cardId`. `externalId` é sempre o
+  id do usuário autenticado no Booking, derivado no servidor. Cartões voltam
+  mascarados (`id/brand/last4/holder_name/exp/status`); o Booking não grava
+  tabela local de cartões.
+- Cobrança com cartão novo ou salvo: `booking-create-payment` repassa
+  `card: { token?, card_id?, save?, external_customer_id }` na criação da
+  cobrança, depois de validar método, sessão e (para `card_id`) que o cartão
+  é do próprio cliente e está ativo na carteira dele no Pay.

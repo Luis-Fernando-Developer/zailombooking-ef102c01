@@ -9,6 +9,11 @@
 // docs/zailom-pay-contrato.md. Resumo:
 //   POST {ZAILOM_PAY_API_URL}/v1/charges          cria cobrança (idempotente)
 //   GET  {ZAILOM_PAY_API_URL}/v1/charges/{id}     consulta status
+//   GET  .../v1/payment-methods/tokenizer-config  config pública do Tokenizer
+//   GET/POST .../v1/customers/{externalId}/cards  cartões salvos (mascarados)
+//   DELETE .../v1/customers/{externalId}/cards/{cardId}
+// Cartão: PAN/CVV nunca passam pelo Booking. O navegador tokeniza direto na
+// Z2PAY (Tokenizer) e só o token / card_id mascarado chega aqui.
 //   Webhook do Pay -> Edge Function zailom-pay-webhook, assinado com
 //   HMAC-SHA256 (header x-zailom-pay-signature: sha256=<hex do corpo cru>).
 //
@@ -152,6 +157,8 @@ export interface CreateChargeInput {
   companyPixKey: string | null;
   autonomousPixKey: string | null;
   split: ZailomPaySplit;
+  /** Cartão tokenizado no navegador ou salvo no Pay. Nunca PAN/CVV. */
+  card?: ZailomPayCardChargeInput | null;
   returnUrl: string;
   metadata: Record<string, unknown>;
 }
@@ -282,7 +289,16 @@ async function requestJson(
       invalid_return_url: "O endereço de retorno desta cobrança é inválido. Nenhum pagamento foi confirmado.",
       charge_provider_invalid_response: "O provedor de pagamento respondeu de forma inesperada. Nenhum pagamento foi confirmado; tente novamente em instantes.",
       charge_provider_error: "O provedor recusou a geração desta cobrança. Nenhum pagamento foi confirmado; pague no local ou tente novamente em instantes.",
-      pix_key_invalid: "A chave PIX de saque é inválida ou não é do mesmo titular do CPF/CNPJ cadastrado.", 
+      pix_key_invalid: "A chave PIX de saque é inválida ou não é do mesmo titular do CPF/CNPJ cadastrado.",
+      card_not_found: "Este cartão salvo não foi encontrado na sua carteira. Escolha outro cartão ou informe um novo.",
+      customer_card_not_found: "Este cartão salvo não foi encontrado na sua carteira. Escolha outro cartão ou informe um novo.",
+      invalid_card_token: "Não foi possível validar o cartão informado. Confira os dados e tente novamente; nenhum pagamento foi confirmado.",
+      card_token_expired: "A validação do cartão expirou. Informe os dados do cartão novamente; nenhum pagamento foi confirmado.",
+      card_declined: "O cartão foi recusado pelo emissor. Tente outro cartão; nenhum pagamento foi confirmado.",
+      card_not_active: "Este cartão salvo não está ativo. Escolha outro cartão ou informe um novo.",
+      customer_not_found: "Sua carteira de cartões ainda não foi criada. Adicione um cartão para continuar.",
+      tokenizer_not_configured: "O cadastro de cartão está indisponível neste ambiente agora. Pague no local ou tente novamente em instantes.",
+      card_limit_reached: "Você atingiu o limite de cartões salvos. Remova um cartão para adicionar outro.",
     };
     const payMessage = typeof payload?.error === "string"
       ? payload.error
@@ -374,6 +390,7 @@ export async function createZailomPayCharge(
         zailom_fee_amount: input.split.zailom_fee_amount,
         autonomous_share_pct: input.split.autonomous_share_pct,
       },
+      ...(input.card ? { card: input.card } : {}),
       return_url: input.returnUrl,
       metadata: input.metadata,
     }),
@@ -439,10 +456,17 @@ export function zailomPayChargeMismatch(
  * cartão exige checkout. Cobrança já em estado terminal (paga/cancelada/
  * falha) não precisa de checkout — quem chama trata o desfecho.
  */
-export function assertZailomPayChargeUsable(charge: ZailomPayCharge, method: string): void {
+export function assertZailomPayChargeUsable(
+  charge: ZailomPayCharge,
+  method: string,
+  opts: { cardProvided?: boolean } = {},
+): void {
   const mapped = mapZailomPayStatus(charge.status);
   if (mapped && mapped !== "pending") return;
   const m = String(method || "").toUpperCase();
+  // Cobrança com token/cartão salvo pode nascer pendente processando no
+  // provedor, sem link de checkout: o polling/webhook traz o desfecho.
+  if (opts.cardProvided && (m === "CREDIT_CARD" || m === "DEBIT_CARD")) return;
   const ok = m === "PIX"
     ? Boolean(charge.pix_qr_code || charge.pix_payload || charge.checkout_url)
     : m === "BOLETO"
@@ -1131,5 +1155,249 @@ export async function cancelZailomPayWithdrawal(
   );
   return normalizeWithdrawal(
     (payload?.withdrawal ?? payload?.data ?? payload) as Record<string, any>,
+  );
+}
+
+// ============================================================================
+// Cartões salvos do cliente (Zailom Pay / Z2PAY)
+//
+// externalId do cliente no Pay = id do usuário autenticado no Booking
+// (auth.users.id), sempre derivado no servidor — nunca aceito do navegador.
+// O Pay guarda o cartão na Z2PAY e devolve só dados mascarados; o Booking
+// não grava tabela local de cartões (sem PAN, sem CVV, sem token salvo).
+// ============================================================================
+
+export interface ZailomPayTokenizerConfig {
+  company_id: string;
+  environment: string;
+  api_base_url: string;
+}
+
+export interface ZailomPaySavedCard {
+  id: string;
+  brand: string | null;
+  last4: string;
+  holder_name: string | null;
+  exp_month: number | null;
+  exp_year: number | null;
+  status: string;
+}
+
+export interface ZailomPayCardChargeInput {
+  token?: string;
+  card_id?: string;
+  save?: boolean;
+  external_customer_id: string;
+}
+
+export interface CardPayerInput {
+  name?: string;
+  email?: string;
+  phone?: string;
+  document?: string;
+  cpf_cnpj?: string;
+}
+
+const SENSITIVE_CARD_KEYS = new Set([
+  "number", "card_number", "pan", "cvv", "ccv", "csc", "security_code",
+  "creditcard", "credit_card", "method_data", "expiry", "expiration",
+  "expiry_month", "expiry_year", "exp_month", "exp_year",
+]);
+
+/**
+ * true se o corpo traz PAN/CVV (ou o formato antigo do Asaas) em qualquer
+ * nível. O Booking recusa: tokenização é só no navegador, direto na Z2PAY.
+ */
+export function containsSensitiveCardData(value: unknown, depth = 0): boolean {
+  if (!value || typeof value !== "object" || depth > 6) return false;
+  for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
+    if (SENSITIVE_CARD_KEYS.has(key.toLowerCase())) return true;
+    if (containsSensitiveCardData(inner, depth + 1)) return true;
+  }
+  return false;
+}
+
+export function sanitizeCardPayer(payer: unknown): {
+  name: string; email?: string; phone?: string; document: string;
+} | null {
+  if (!payer || typeof payer !== "object") return null;
+  const p = payer as CardPayerInput;
+  const name = String(p.name ?? "").trim().slice(0, 160);
+  const document = String(p.document ?? p.cpf_cnpj ?? "").replace(/\D/g, "");
+  const email = String(p.email ?? "").trim().slice(0, 200);
+  const phone = String(p.phone ?? "").replace(/\D/g, "").slice(0, 15);
+  if (!name || !(document.length === 11 || document.length === 14)) return null;
+  if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return null;
+  return { name, document, ...(email ? { email } : {}), ...(phone ? { phone } : {}) };
+}
+
+/**
+ * Valida o bloco `card` do checkout e monta o que vai ao Pay.
+ * externalCustomerId vem da sessão autenticada; qualquer valor do corpo é
+ * ignorado. Retorna null quando não há cartão (PIX/boleto/hosted checkout).
+ */
+export function validateZailomPayCardInput(input: {
+  card: unknown;
+  legacySavedCardId?: unknown;
+  method: string;
+  externalCustomerId: string | null;
+}): ZailomPayCardChargeInput | null {
+  const legacyId = typeof input.legacySavedCardId === "string" && input.legacySavedCardId.trim()
+    ? input.legacySavedCardId.trim() : null;
+  const raw = input.card && typeof input.card === "object"
+    ? { ...(input.card as Record<string, unknown>) }
+    : legacyId ? { card_id: legacyId } : null;
+  if (!raw) return null;
+  const method = String(input.method || "").toUpperCase();
+  if (method !== "CREDIT_CARD" && method !== "DEBIT_CARD") {
+    throw new ZailomPayError("Cartão salvo/token só pode ser usado em pagamento com cartão. Escolha cartão de crédito ou débito.", 400, "card_method_mismatch");
+  }
+  if (!input.externalCustomerId) {
+    throw new ZailomPayError("Faça login para pagar com cartão salvo ou salvar o cartão.", 401, "card_auth_required");
+  }
+  const token = typeof raw.token === "string" ? raw.token.trim() : "";
+  const cardId = typeof raw.card_id === "string" ? raw.card_id.trim() : "";
+  if (Boolean(token) === Boolean(cardId)) {
+    throw new ZailomPayError("Informe um cartão salvo ou um novo cartão, não os dois.", 400, "card_input_invalid");
+  }
+  if (token && (token.length < 8 || token.length > 512 || /\s/.test(token))) {
+    throw new ZailomPayError("Não foi possível validar o cartão informado. Confira os dados e tente novamente.", 400, "card_token_invalid");
+  }
+  if (cardId && !/^[A-Za-z0-9_-]{3,128}$/.test(cardId)) {
+    throw new ZailomPayError("Cartão salvo inválido. Escolha outro cartão.", 400, "card_id_invalid");
+  }
+  const save = raw.save === true;
+  if (save && !token) {
+    throw new ZailomPayError("Só um cartão novo pode ser salvo durante o pagamento.", 400, "card_save_invalid");
+  }
+  return {
+    ...(token ? { token } : {}),
+    ...(cardId ? { card_id: cardId } : {}),
+    ...(token ? { save } : {}),
+    external_customer_id: input.externalCustomerId,
+  };
+}
+
+function parseCardExp(card: Record<string, any>): { month: number | null; year: number | null } {
+  const month = Number(card.exp_month ?? card.expiry_month ?? card.expiration_month);
+  const year = Number(card.exp_year ?? card.expiry_year ?? card.expiration_year);
+  if (Number.isInteger(month) && month >= 1 && month <= 12 && Number.isInteger(year) && year >= 2000) {
+    return { month, year };
+  }
+  const exp = String(card.exp ?? card.expiration ?? card.expiry ?? "").trim();
+  const m = exp.match(/^(\d{1,2})\s*[/-]\s*(\d{2,4})$/);
+  if (m) {
+    const mm = Number(m[1]);
+    let yy = Number(m[2]);
+    if (yy < 100) yy += 2000;
+    if (mm >= 1 && mm <= 12) return { month: mm, year: yy };
+  }
+  return { month: null, year: null };
+}
+
+export function normalizeZailomPayCard(payload: unknown): ZailomPaySavedCard | null {
+  const card = ((payload as any)?.card ?? payload) as Record<string, any> | null;
+  if (!card || typeof card !== "object") return null;
+  const id = String(card.id ?? card.card_id ?? "").trim();
+  const last4 = String(card.last4 ?? card.last_four ?? card.card_last4 ?? "").replace(/\D/g, "").slice(-4);
+  if (!id || !/^\d{4}$/.test(last4)) return null;
+  const { month, year } = parseCardExp(card);
+  const brand = String(card.brand ?? card.card_brand ?? "").trim();
+  const holder = String(card.holder_name ?? card.holder ?? "").trim();
+  return {
+    id,
+    brand: brand || null,
+    last4,
+    holder_name: holder || null,
+    exp_month: month,
+    exp_year: year,
+    status: String(card.status ?? "active").trim().toLowerCase() || "active",
+  };
+}
+
+export function normalizeZailomPayCards(payload: unknown): ZailomPaySavedCard[] {
+  const list = Array.isArray(payload)
+    ? payload
+    : Array.isArray((payload as any)?.cards) ? (payload as any).cards
+    : Array.isArray((payload as any)?.data) ? (payload as any).data : [];
+  return list.map(normalizeZailomPayCard).filter((c): c is ZailomPaySavedCard => Boolean(c));
+}
+
+const payHeaders = (config: ZailomPayConfig) => ({
+  Authorization: `Bearer ${config.apiKey}`,
+  "Content-Type": "application/json",
+});
+
+export async function getZailomPayTokenizerConfig(
+  config: ZailomPayConfig,
+  fetchImpl: FetchLike = fetch,
+): Promise<ZailomPayTokenizerConfig> {
+  const payload = await requestJson(fetchImpl, `${config.apiUrl}/v1/payment-methods/tokenizer-config`, {
+    headers: payHeaders(config),
+  }, 10000, { surfacePayMessage: true });
+  const cfg = (payload?.tokenizer_config ?? payload?.config ?? payload) as Record<string, any>;
+  const companyId = String(cfg?.company_id ?? cfg?.companyId ?? "").trim();
+  const apiBaseUrl = String(cfg?.api_base_url ?? cfg?.apiUrl ?? cfg?.api_url ?? "").trim();
+  if (!companyId || !/^https:\/\//i.test(apiBaseUrl)) {
+    throw new ZailomPayError("O cadastro de cartão está indisponível neste ambiente agora. Tente novamente em instantes.", 503, "tokenizer_not_configured");
+  }
+  return {
+    company_id: companyId,
+    environment: String(cfg?.environment ?? config.environment ?? "sandbox"),
+    api_base_url: apiBaseUrl.replace(/\/+$/, ""),
+  };
+}
+
+export async function listZailomPayCustomerCards(
+  config: ZailomPayConfig,
+  externalCustomerId: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<ZailomPaySavedCard[]> {
+  const payload = await requestJson(
+    fetchImpl,
+    `${config.apiUrl}/v1/customers/${encodeURIComponent(externalCustomerId)}/cards`,
+    { headers: payHeaders(config) },
+    10000,
+    { surfacePayMessage: true },
+  );
+  return normalizeZailomPayCards(payload);
+}
+
+export async function addZailomPayCustomerCard(
+  config: ZailomPayConfig,
+  externalCustomerId: string,
+  input: { token: string; payer: NonNullable<ReturnType<typeof sanitizeCardPayer>> },
+  fetchImpl: FetchLike = fetch,
+): Promise<ZailomPaySavedCard> {
+  const payload = await requestJson(
+    fetchImpl,
+    `${config.apiUrl}/v1/customers/${encodeURIComponent(externalCustomerId)}/cards`,
+    {
+      method: "POST",
+      headers: payHeaders(config),
+      body: JSON.stringify({ token: input.token, payer: input.payer }),
+    },
+    15000,
+    { surfacePayMessage: true },
+  );
+  const card = normalizeZailomPayCard(payload);
+  if (!card) {
+    throw new ZailomPayError("O cartão foi enviado, mas não foi possível confirmar o cadastro. Atualize a carteira antes de tentar de novo.", 503, "zailom_pay_bad_response");
+  }
+  return card;
+}
+
+export async function deleteZailomPayCustomerCard(
+  config: ZailomPayConfig,
+  externalCustomerId: string,
+  cardId: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<void> {
+  await requestJson(
+    fetchImpl,
+    `${config.apiUrl}/v1/customers/${encodeURIComponent(externalCustomerId)}/cards/${encodeURIComponent(cardId)}`,
+    { method: "DELETE", headers: payHeaders(config) },
+    10000,
+    { surfacePayMessage: true },
   );
 }
