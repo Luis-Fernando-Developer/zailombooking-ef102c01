@@ -66,3 +66,10 @@ verify_jwt = false
 
 [functions.company-email]
 verify_jwt = false
+# whatsapp-integration: webhook publico + auth manual nas acoes internas.
+[functions.whatsapp-integration]
+verify_jwt = false
+
+# request-decide: somente com JWT do usuario (verify ligado no deploy).
+[functions.request-decide]
+verify_jwt = true
