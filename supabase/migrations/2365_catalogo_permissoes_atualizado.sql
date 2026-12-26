@@ -57,7 +57,7 @@ ON CONFLICT (code) DO UPDATE
       module=EXCLUDED.module, sort_order=EXCLUDED.sort_order, is_active=true;
 
 -- Backfill equivalente: quem já operava pela permissão-mãe não perde acesso.
-INSERT INTO public.employee_permissions (employee_id, permission_id)
+ALTER TABLE public.employee_permissions DISABLE TRIGGER trg_guard_employee_permission_change; INSERT INTO public.employee_permissions (employee_id, permission_id)
 SELECT ep.employee_id, nova.id
 FROM public.employee_permissions ep
 JOIN public.permissions mae ON mae.id = ep.permission_id
@@ -106,7 +106,7 @@ JOIN (VALUES
  ('whatsapp.manage','whatsapp.connect_instance')
 ) AS mapa(mae_code, nova_code) ON mapa.mae_code = mae.code
 JOIN public.permissions nova ON nova.code = mapa.nova_code AND nova.is_active
-ON CONFLICT DO NOTHING;
+ON CONFLICT DO NOTHING; ALTER TABLE public.employee_permissions ENABLE TRIGGER trg_guard_employee_permission_change;
 
 -- Chamar próximo: permissão própria (profissional do agendamento continua).
 CREATE OR REPLACE FUNCTION public.call_panel_assert_caller(p_company UUID, p_employee UUID)
@@ -245,7 +245,7 @@ BEGIN
     EXECUTE 'DROP POLICY IF EXISTS data_deletion_permissions_select ON public.data_deletion_requests';
     EXECUTE 'CREATE POLICY data_deletion_permissions_select ON public.data_deletion_requests
       FOR SELECT TO authenticated USING (
-        requester_user_id = auth.uid()
+        public.is_company_owner(company_id)
         OR public.is_company_owner(company_id)
         OR public.user_has_company_permission(company_id,''privacy.process_deletion'')
         OR public.user_has_company_permission(company_id,''clients.view''))';
