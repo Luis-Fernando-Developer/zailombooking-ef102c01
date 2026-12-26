@@ -105,7 +105,7 @@ Deno.serve(async (req) => {
     const { data: quota, error: qErr } = await db.rpc("reserve_email_send", { p_company: companyId, p_kind: kind, p_own_provider: !!own });
     if (qErr) throw new Error("Nao foi possivel conferir a cota de e-mail.");
     if (!quota?.allowed) {
-      await db.from("email_send_log").insert({ company_id: companyId, kind, recipient: to, subject, status: "blocked_quota", dedupe_key: dedupe ?? null, error: "Cota mensal atingida e excedente nao autorizado." });
+      await db.from("email_send_log").insert({ company_id: companyId, kind, recipient: to, recipient_email: to, subject, status: "blocked_quota", dedupe_key: dedupe ?? null, error: "Cota mensal atingida e excedente nao autorizado." });
       return { blocked: true, quota };
     }
     let footer = "";
@@ -126,10 +126,10 @@ Deno.serve(async (req) => {
         if (!key) throw new Error("Provedor da plataforma nao configurado.");
         await sendViaApi("resend", key, s?.from_email ? `${s.from_name ?? "Zailom Booking"} <${s.from_email}>` : "Zailom Booking <atendimento@suport-mail.booking.zailom.com>", to, subject, html);
       }
-      await db.from("email_send_log").insert({ company_id: companyId, kind, recipient: to, subject, status: "sent", dedupe_key: dedupe ?? null, provider: own ? s.provider_mode : "platform", overage_cents: quota.overage_cents ?? 0 });
+      await db.from("email_send_log").insert({ company_id: companyId, kind, recipient: to, recipient_email: to, subject, status: "sent", dedupe_key: dedupe ?? null, provider: own ? s.provider_mode : "platform", overage_cents: quota.overage_cents ?? 0 });
       return { sent: true, quota };
     } catch (e) {
-      await db.from("email_send_log").insert({ company_id: companyId, kind, recipient: to, subject, status: "failed", dedupe_key: dedupe ?? null, error: String((e as Error).message).slice(0, 200) });
+      await db.from("email_send_log").insert({ company_id: companyId, kind, recipient: to, recipient_email: to, subject, status: "failed", dedupe_key: dedupe ?? null, error: String((e as Error).message).slice(0, 200) });
       throw e;
     }
   }
