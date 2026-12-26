@@ -16,6 +16,7 @@ import {
   registerZailomPayRecipient,
   createZailomPayKycLink,
   syncZailomPayRecipient,
+  createZailomPayCharge,
 } from "../supabase/functions/_shared/zailom-pay.ts";
 
 let passed = 0;
@@ -294,4 +295,30 @@ console.log(`\n${passed} testes puros passaram.`);
   );
   passed++;
   console.log("ok - sync 5xx/409 do Pay mostra causa especifica, nao generico");
+}
+
+{
+  const cfg = { apiUrl: "https://api-pay.zailom.com", apiKey: "zpk_test_" + "a".repeat(40) };
+  const input = {
+    externalReference: "booking-teste-60", amount: 60, method: "PIX",
+    description: "Agendamento", payer: { name: "Cliente" },
+    companyAccountId: null, autonomousAccountId: null,
+    companyParticipantId: "participant-1", companyRecipientId: "rec_1",
+    companyPixKey: "empresa@example.com", autonomousPixKey: null,
+    split: { autonomous_amount: 0, company_amount: 60, zailom_fee_amount: 0, autonomous_share_pct: 0 },
+    returnUrl: "https://booking.zailom.com", metadata: {},
+  };
+  for (const [code, pattern] of [
+    ["recipient_not_onboarded", /não concluiu o cadastro de recebedor/],
+    ["recipient_kyc_not_approved", /não teve o cadastro aprovado \(KYC\)/],
+    ["method_not_supported_by_provider", /Escolha Pix ou pague no local/],
+    ["charge_provider_not_ready", /indisponível neste ambiente/],
+  ] as const) {
+    const fail = async () => new Response(
+      JSON.stringify({ error: { code, message: "causa do Pay" } }),
+      { status: 422, headers: { "Content-Type": "application/json" } });
+    await assert.rejects(createZailomPayCharge(cfg as any, input as any, fail as any), pattern);
+  }
+  passed++;
+  console.log("ok - cobrança mostra causa específica do Pay, nao generico");
 }
