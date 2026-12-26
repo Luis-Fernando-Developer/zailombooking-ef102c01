@@ -258,11 +258,11 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
               canManage={isCompany ? data.canManage : true}
               canWithdraw={isCompany ? data.isOwner : true}
               maxWithdrawAmount={data.withdrawable}
-              showRegistration={false}
+              showRegistration={isCompany}
             />
             <p className="text-xs text-muted-foreground mt-3">
               {isCompany
-                ? "Cadastro e verificação ficam em Configurações → Pagamento. O saque da carteira da empresa é ato do dono, só sobre o disponível não reservado."
+                ? "Cadastro, verificação e o código identificador ficam aqui na Carteira da empresa. Cole o código em Configurações → Pagamentos online. O saque é ato do dono, só sobre o disponível não reservado."
                 : "Cadastro e verificação ficam no seu perfil, em Meu recebimento pelo Zailom Pay."}
             </p>
           </CardContent>

@@ -238,6 +238,8 @@ Deno.serve(async (req) => {
     function recipientView(settings: Record<string, any> | null, registration?: any) {
       return {
         participant_id: settings?.zailom_pay_participant_id ?? null,
+        wallet_public_code: scope === "company" ? settings?.wallet_public_code ?? null : null,
+        online_wallet_code: scope === "company" ? settings?.online_wallet_code ?? null : null,
         recipient_id: settings?.zailom_pay_recipient_id ?? null,
         kyc_status: settings?.zailom_pay_kyc_status ?? "not_registered",
         kyc_approved: isKycApproved(settings?.zailom_pay_kyc_status),
@@ -584,6 +586,22 @@ Deno.serve(async (req) => {
     }
 
     switch (action) {
+      case "link_online_wallet": {
+        if (scope !== "company") throw new UserError("Código da carteira é só da empresa.", 400);
+        const code = String(body.wallet_code ?? "").trim().toUpperCase();
+        if (!code) throw new UserError("Cole o código da carteira da empresa para vincular os pagamentos online.", 422);
+        const current = await loadSettings();
+        if (!current?.wallet_public_code || !current?.zailom_pay_participant_id) {
+          throw new UserError("Carteira da empresa ainda sem código: cadastre a empresa na Carteira da empresa primeiro.", 422);
+        }
+        if (code !== String(current.wallet_public_code).toUpperCase()) {
+          throw new UserError("Código divergente da carteira desta empresa. Pagamentos online bloqueados: confira o código na Carteira da empresa e cole o mesmo aqui.", 422);
+        }
+        const approvedReal = isKycApprovedReal({ status: current.zailom_pay_kyc_status, simulated: current.zailom_pay_kyc_simulated, storedEnvironment: current.zailom_pay_environment, currentEnvironment: payEnvironment(payConfig) });
+        if (!approvedReal) throw new UserError("Carteira da empresa ainda sem verificação aprovada neste ambiente. Conclua o KYC na Carteira da empresa antes de ativar pagamentos online.", 422);
+        await saveSettings({ online_wallet_code: code });
+        return json({ recipient: recipientView(await loadSettings()), wallet_linked: true });
+      }
       case "register": {
         const validated = validateRecipientInput({
           name: body.name,

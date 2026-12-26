@@ -115,6 +115,7 @@ export function ZailomPayRecipientPanel({
   const [busy, setBusy] = useState<string | null>(null);
   const [kycStatus, setKycStatus] = useState("not_registered");
   const [participantId, setParticipantId] = useState<string | null>(null);
+  const [walletCode, setWalletCode] = useState<string | null>(null);
   const [recipientId, setRecipientId] = useState<string | null>(null);
   const [form, setForm] = useState({
     name: "",
@@ -146,6 +147,11 @@ export function ZailomPayRecipientPanel({
   const ownerId = scope === "company" ? companyId : scope === "partner" ? partnerId : employeeId;
   const pixColumn = scope === "company" ? "zailom_pay_pix_key" : "pix_key";
   const pixTypeColumn = scope === "company" ? "zailom_pay_pix_key_type" : "pix_key_type";
+  useEffect(() => {
+    if (scope !== "company") return;
+    (supabase as any).from("company_payment_settings").select("wallet_public_code").eq("company_id", companyId).maybeSingle()
+      .then(({ data }: any) => { if (data?.wallet_public_code) setWalletCode(data.wallet_public_code); });
+  }, [scope, companyId, participantId]);
   const approved = kycStatus === "approved" && approvedReal;
   const sandboxApproved = approved && environment === "sandbox";
   const unconfirmedApproved = kycStatus === "approved" && !approvedReal;
@@ -185,6 +191,7 @@ export function ZailomPayRecipientPanel({
     }
     if (!error && data) {
       setParticipantId(data.zailom_pay_participant_id || null);
+      setWalletCode(data.wallet_public_code || null);
       setRecipientId(data.zailom_pay_recipient_id || null);
       setKycStatus(data.zailom_pay_kyc_status || "not_registered");
       setSimulated(data.zailom_pay_kyc_simulated === true);
@@ -261,6 +268,7 @@ export function ZailomPayRecipientPanel({
   function applyRecipient(data: any) {
     if (data?.recipient) {
       setParticipantId(data.recipient.participant_id ?? participantId);
+      if (data.recipient.wallet_public_code) setWalletCode(data.recipient.wallet_public_code);
       setRecipientId(data.recipient.recipient_id ?? recipientId);
       setKycStatus(data.recipient.kyc_status ?? kycStatus);
       const env = data.recipient.environment ?? null;
@@ -456,6 +464,16 @@ export function ZailomPayRecipientPanel({
         quando exigidos, são concluídos na página de verificação.
       </p>
 
+      {scope === "company" && walletCode && (
+        <div className="rounded-md border bg-muted/40 p-3 space-y-2">
+          <div className="text-sm font-medium">Código identificador desta carteira</div>
+          <div className="flex items-center gap-2">
+            <code className="flex-1 break-all rounded bg-background px-2 py-1 text-sm font-mono">{walletCode}</code>
+            <Button type="button" variant="outline" size="sm" onClick={async () => { await navigator.clipboard.writeText(walletCode); toast({ title: "Código copiado" }); }}>Copiar</Button>
+          </div>
+          <p className="text-xs text-muted-foreground">Não é senha. Cole este código em Configurações → Pagamentos online para vincular as cobranças a esta carteira. Se divergir, o pagamento online é bloqueado. Guarde-o para identificar a carteira em qualquer problema de saldo.</p>
+        </div>
+      )}
       {sameHolderMessage && (
         <p className="text-xs rounded-md border bg-muted/40 p-2">{sameHolderMessage}</p>
       )}

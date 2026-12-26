@@ -273,6 +273,11 @@ serve(async (req) => {
     // assinatura da empresa continua no Asaas sem passar por aqui.
     // payment_mode 'none' (ou ausente) = checkout online desativado;
     // qualquer outro valor ('zailom_pay') liga a cobrança pelo Pay.
+    if (settings.payment_mode && settings.payment_mode !== 'none' &&
+        (!settings.wallet_public_code || !settings.online_wallet_code ||
+         String(settings.online_wallet_code).toUpperCase() !== String(settings.wallet_public_code).toUpperCase())) {
+      throw new UserError('Pagamentos online bloqueados: o código vinculado em Configurações não confere com a carteira desta empresa. Nenhum pagamento foi gerado.')
+    }
     if (!settings.payment_mode || settings.payment_mode === 'none') {
       throw new UserError('O pagamento online está desativado para esta empresa. Nenhum pagamento foi gerado; combine o pagamento diretamente com a empresa.')
     }

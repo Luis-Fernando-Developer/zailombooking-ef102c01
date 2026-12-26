@@ -6,7 +6,6 @@ import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
 import { Loader2, CreditCard, QrCode, Receipt, Banknote } from "lucide-react";
-import { ZailomPayRecipientPanel } from "./ZailomPayRecipientPanel";
 
 interface Props {
   companyId: string;
@@ -53,7 +52,7 @@ export function PaymentSettings({
     setLoading(true);
     const { data } = await (supabase as any)
       .from("company_payment_settings")
-      .select("payment_mode, accepted_methods, autonomous_share_pct")
+      .select("payment_mode, accepted_methods, autonomous_share_pct, wallet_public_code, online_wallet_code, zailom_pay_kyc_status, zailom_pay_environment")
       .eq("company_id", companyId)
       .maybeSingle();
     if (data) {
@@ -63,6 +62,10 @@ export function PaymentSettings({
         payment_mode: data.payment_mode && data.payment_mode !== "none" ? "zailom_pay" : "none",
         accepted_methods: data.accepted_methods || { ...DEFAULT_METHODS },
         autonomous_share_pct: data.autonomous_share_pct ?? 95,
+        wallet_public_code: data.wallet_public_code || null,
+        online_wallet_code: data.online_wallet_code || "",
+        kyc_status: data.zailom_pay_kyc_status || "not_registered",
+        kyc_environment: data.zailom_pay_environment || null,
       });
     }
     setLoading(false);
@@ -83,6 +86,12 @@ export function PaymentSettings({
         // Recebedor/KYC/chave PIX de saque são gravados pelo painel abaixo
         // via Edge Function; não entram neste upsert para não sobrescrever.
       };
+      if (payload.payment_mode !== "none") {
+        const { data: linkData, error: linkError } = await supabase.functions.invoke("zailom-pay-recipient", {
+          body: { action: "link_online_wallet", scope: "company", company_id: companyId, wallet_code: String(settings.online_wallet_code || "").trim() },
+        });
+        if (linkError || linkData?.error) throw new Error(linkData?.error || linkError?.message || "Código da carteira não confere.");
+      }
       const { error } = await (supabase as any).from("company_payment_settings").upsert(payload, { onConflict: "company_id" });
       if (error) throw error;
       toast({ title: "Configurações salvas" });
@@ -117,17 +126,28 @@ export function PaymentSettings({
           </div>
 
           <div className="rounded-lg border bg-muted/40 p-4 space-y-3">
-            <div className="text-sm font-medium">Recebimento pelo Zailom Pay</div>
-            <ZailomPayRecipientPanel
-              scope="company"
-              companyId={companyId}
-              canManage={canManage}
-              prefillName={companyName}
-              prefillEmail={ownerEmail}
-              prefillPhone={ownerPhone}
-            />
+            <div className="text-sm font-medium">Carteira vinculada aos pagamentos online</div>
             <p className="text-xs text-muted-foreground">
-              A assinatura da sua empresa continua no Asaas — isso não muda. O Zailom Pay cuida só dos pagamentos dos clientes nos agendamentos: a divisão cai no saldo de quem tem cadastro aprovado (empresa e autônomo) e cada um saca por PIX para a chave do próprio titular.
+              O cadastro e a verificação (KYC) da empresa ficam só na <strong>Carteira da empresa</strong>.
+              Lá é gerado o código identificador da carteira (não é senha): copie e cole aqui.
+              Se o código divergir da carteira desta empresa, os pagamentos online ficam bloqueados
+              e nenhuma cobrança é gerada — o dinheiro nunca cai em outra carteira.
+            </p>
+            <div>
+              <label className="text-sm font-medium">Código da carteira da empresa</label>
+              <Input value={settings.online_wallet_code || ""} disabled={!canManage || saving}
+                onChange={(e) => setSettings({ ...settings, online_wallet_code: e.target.value.toUpperCase() })}
+                placeholder="ZWL-XXXXXXXXXXXX" className="mt-1 font-mono" />
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Status: {!settings.wallet_public_code ? "carteira ainda sem código — cadastre a empresa na Carteira da empresa."
+                : settings.online_wallet_code && settings.online_wallet_code.toUpperCase() === String(settings.wallet_public_code).toUpperCase()
+                  ? settings.kyc_status === "approved" ? `vinculada e verificação aprovada${settings.kyc_environment === "sandbox" ? " no sandbox (teste)" : ""}.` : "código confere, mas a verificação da carteira ainda não está aprovada."
+                  : "código não vinculado ou divergente — pagamentos online bloqueados."}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              A assinatura da sua empresa continua no Asaas. O Zailom Pay cuida só dos pagamentos
+              dos clientes: a divisão cai no saldo de quem tem cadastro aprovado e cada um saca por PIX.
             </p>
           </div>
         </>
