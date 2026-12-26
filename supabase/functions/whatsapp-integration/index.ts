@@ -1133,6 +1133,8 @@ serve(async (req) => {
       if ("error" in r) return r.error;
       const to = String(body.to ?? "").replace(/\D/g, "");
       if (!to) return json({ error: "Missing to" }, 400);
+      const { data: reservedTest } = await supabase.rpc("whatsapp_reserve_message", { p_company: company_id });
+      if (reservedTest !== true) return json({ error: "message_limit_reached", message: "Limite de mensagens do plano atingido ou assinatura suspensa." }, 403);
       const res = await waFetch(r.apiKey,
         `/v1/instances/${r.inst.wa_instance_id}/message/sendText`, {
           method: "POST",
@@ -1144,6 +1146,7 @@ serve(async (req) => {
       const selfSend = !!canonicalBrPhone(to) &&
         canonicalBrPhone((r.inst as any).connected_number) === canonicalBrPhone(to);
       if (!res.ok) {
+        await supabase.rpc("whatsapp_release_message", { p_company: company_id });
         const providerError = sanitizeProviderError(res.body);
         console.warn("[send-test] recusado", res.status, providerError, selfSend ? "(autoenvio)" : "");
         return json({ error: "send_failed", provider_response: res.body, provider_error: providerError,
@@ -1152,7 +1155,6 @@ serve(async (req) => {
             (selfSend ? " O número de destino é o próprio número conectado (autoenvio), que o WhatsApp costuma recusar; teste com outro número." : "") },
           res.status);
       }
-      await supabase.rpc("whatsapp_bump_usage", { p_company: company_id });
       return json({ success: true, provider_response: res.body, self_send: selfSend,
         ...(selfSend ? { message: "Teste enviado para o próprio número conectado (autoenvio)." } : {}) });
     }
@@ -1217,6 +1219,8 @@ serve(async (req) => {
       for (const raw of recipients) {
         const to = String(raw ?? "").replace(/\D/g, "");
         if (!to) { results.push({ to: String(raw), ok: false, error: "invalid_number" }); continue; }
+        const { data: reservedBroadcast } = await supabase.rpc("whatsapp_reserve_message", { p_company: company_id });
+        if (reservedBroadcast !== true) { results.push({ to, ok: false, error: "message_limit_reached" }); continue; }
         try {
           const personalized = message.replace(/\{\{\s*phone\s*\}\}/g, to);
           if (channel === "direct") {
@@ -1230,7 +1234,8 @@ serve(async (req) => {
               .select("wa_api_key").eq("company_id", company_id).maybeSingle();
             if (candidates.length === 0 || !integRow?.wa_api_key) {
               results.push({ to, ok: false, error: candidates.length === 0 && (instRows ?? []).length > 0
-                ? "instance_channel_disabled" : "no_connected_instance" }); continue;
+                ? "instance_channel_disabled" : "no_connected_instance" });
+              await supabase.rpc("whatsapp_release_message", { p_company: company_id }); continue;
             }
             const destCanon = canonicalBrPhone(to);
             let sent = false;
@@ -1252,9 +1257,11 @@ serve(async (req) => {
             const { data: cb } = await supabase.from("chatbot_integration")
               .select("flow_api_key, flow_api_base_url, flow_selected_instance_name, flow_default_bot_id")
               .eq("company_id", company_id).maybeSingle();
-            if (!cb?.flow_api_key) { results.push({ to, ok: false, error: "flow_not_configured" }); continue; }
+            if (!cb?.flow_api_key) { results.push({ to, ok: false, error: "flow_not_configured" });
+              await supabase.rpc("whatsapp_release_message", { p_company: company_id }); continue; }
             if (!isValidFlowApiKey(cb.flow_api_key)) {
-              results.push({ to, ok: false, error: FLOW_ERROR_MESSAGES.invalid_format }); continue;
+              results.push({ to, ok: false, error: FLOW_ERROR_MESSAGES.invalid_format });
+              await supabase.rpc("whatsapp_release_message", { p_company: company_id }); continue;
             }
             const base = (cb.flow_api_base_url || "https://api-flowbuilder.zailom.com/functions/v1/flow-api").replace(/\/$/, "");
             const res = await fetch(`${base}/v1/messages/send`, {
@@ -1267,10 +1274,11 @@ serve(async (req) => {
             results.push({ to, ok: res.ok,
               error: res.ok ? undefined : flowErrorMessage(respBody, res.status) });
           }
-          if (results[results.length - 1].ok) {
-            await supabase.rpc("whatsapp_bump_usage", { p_company: company_id });
+          if (!results[results.length - 1].ok) {
+            await supabase.rpc("whatsapp_release_message", { p_company: company_id });
           }
         } catch (e: any) {
+          await supabase.rpc("whatsapp_release_message", { p_company: company_id });
           results.push({ to, ok: false, error: e?.message ?? "send_failed" });
         }
       }

@@ -115,6 +115,13 @@ function shouldFallbackDirect(status: any, body: any, selfSend: any): boolean {
 // __PURE_WA_SEND_END__
 
 async function sendWhatsApp(supabase: any, companyId: string, to: string, message: string, eventKey?: string) {
+  const { data: reserved } = await supabase.rpc("whatsapp_reserve_message", { p_company: companyId });
+  if (reserved !== true) return { via: "none", ok: false, error: "message_limit_reached" } as any;
+  const result:any = await sendWhatsAppInner(supabase, companyId, to, message, eventKey);
+  if (!result?.ok) await supabase.rpc("whatsapp_release_message", { p_company: companyId });
+  return result;
+}
+async function sendWhatsAppInner(supabase: any, companyId: string, to: string, message: string, eventKey?: string) {
   const cleanTo = String(to || "").replace(/\D/g, "");
   if (!cleanTo || !message) return { via: "none", ok: false, error: "invalid_input" };
 
@@ -164,8 +171,7 @@ async function sendWhatsApp(supabase: any, companyId: string, to: string, messag
       return { via: "flow", ok: false, error: "flow_unreachable" };
     }
     const respBody = await res.text().then((t) => { try { return JSON.parse(t); } catch { return t; }});
-    if (res.ok) await supabase.rpc("whatsapp_bump_usage", { p_company: companyId });
-    else console.warn("[whatsapp] flow send failed", res.status, sanitizeProviderError(respBody));
+    if (!res.ok) console.warn("[whatsapp] flow send failed", res.status, sanitizeProviderError(respBody));
     const flowCode = res.ok ? null : flowErrorCode(respBody);
     return { via: "flow", ok: res.ok, status: res.status, response: respBody, bot_id: botId,
       ...(res.ok ? {} : { error: flowCode ? `flow_${flowCode}` : "flow_send_failed",
@@ -217,7 +223,6 @@ async function sendWhatsApp(supabase: any, companyId: string, to: string, messag
     }
     const respBody = await res.text().then((t) => { try { return JSON.parse(t); } catch { return t; }});
     if (res.ok) {
-      await supabase.rpc("whatsapp_bump_usage", { p_company: companyId });
       return { via: "direct", ok: true, status: res.status, response: respBody,
         self_send: selfSend, attempts: attempt + 1 };
     }

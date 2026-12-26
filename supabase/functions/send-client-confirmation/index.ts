@@ -113,6 +113,13 @@ function shouldFallbackDirect(status: any, body: any, selfSend: any): boolean {
 // is_default desc, não-espelhada, created_at asc; um fallback em
 // 5xx/desconectado/autoenvio recusado. Retorna true se enviou.
 async function sendDirectWhatsApp(supabaseClient: any, companyId: string, phone: string, msg: string): Promise<boolean> {
+  const { data: reserved } = await supabaseClient.rpc("whatsapp_reserve_message", { p_company: companyId });
+  if (reserved !== true) return false;
+  const ok = await sendDirectWhatsAppInner(supabaseClient, companyId, phone, msg);
+  if (!ok) await supabaseClient.rpc("whatsapp_release_message", { p_company: companyId });
+  return ok;
+}
+async function sendDirectWhatsAppInner(supabaseClient: any, companyId: string, phone: string, msg: string): Promise<boolean> {
   const { data: integRow } = await supabaseClient.from("whatsapp_integration")
     .select("wa_api_key").eq("company_id", companyId).maybeSingle();
   if (!integRow?.wa_api_key || !phone) return false;
