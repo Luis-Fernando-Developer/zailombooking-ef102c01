@@ -427,6 +427,10 @@ Deno.serve(async (req) => {
         };
       }
       if (recipient.kycUrl) return { kyc_url: recipient.kycUrl, kyc_link_error: null, already_approved: false };
+      // Sync/cadastro já tentou gerar o link no Pay: não chamar o
+      // endpoint de novo (era essa segunda consulta que falhava com
+      // erro genérico); mostrar a causa que o Pay já devolveu.
+      if (recipient.kycLinkError) return { kyc_url: null, kyc_link_error: recipient.kycLinkError, already_approved: false };
       if (!recipient.participantId || !recipient.recipientId) {
         return {
           kyc_url: null, already_approved: false,

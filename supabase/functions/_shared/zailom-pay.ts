@@ -793,6 +793,7 @@ export interface ZailomPayRecipient {
   environment: "sandbox" | "production" | null;
   testApproval: boolean;
   kycUrl: string | null;
+  kycLinkError: string | null;
   raw: Record<string, unknown>;
 }
 
@@ -819,6 +820,7 @@ function normalizeRecipient(payload: Record<string, any>): ZailomPayRecipient {
       : null,
     testApproval: r?.testApproval === true || payload?.testApproval === true,
     kycUrl: str(r?.kycUrl) ?? str(r?.kyc_url) ?? str(payload?.kycUrl),
+    kycLinkError: str(payload?.kycLinkError?.message) ?? str(r?.kycLinkError?.message) ?? str(payload?.kyc_link_error) ?? str(r?.kyc_link_error),
     raw: r ?? {},
   };
 }
