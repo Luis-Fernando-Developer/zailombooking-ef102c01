@@ -70,7 +70,7 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
     if (open && employee && initializedForRef.current !== employee.id) {
       initializedForRef.current = employee.id;
       const fallback = splitFullName(employee.name || "");
-      setSelectedPermissions([]); setSelectedPreset("");
+      setSelectedPermissions([]);
       setHrChain({
         sectorId: "",
         groupId: employee.org_group_id || "",
@@ -99,10 +99,10 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
     } catch (error) { console.error('Error fetching permission catalog:', error); toast({ title: "Erro ao carregar permissões", description: "Não foi possível carregar o catálogo de permissões.", variant: "destructive" }); }
   };
   const fetchEmployeePermissions = async () => { if (!employee) return; try { const { data, error } = await supabase.from('employee_permissions').select('permission_id').eq('employee_id', employee.id); if (error) throw error; const ids = (data || []).map(item => item.permission_id); initialPermissionsRef.current = ids; setSelectedPermissions(ids); } catch (error) { console.error('Error fetching employee permissions:', error); toast({ title: "Erro ao carregar permissões", description: "Não foi possível carregar as permissões atuais do colaborador.", variant: "destructive" }); } };
-  const togglePermission = (permissionId: string, checked: boolean) => { setSelectedPermissions(prev => checked ? (prev.includes(permissionId) ? prev : [...prev, permissionId]) : prev.filter(id => id !== permissionId)); setSelectedPreset(""); };
+  const togglePermission = (permissionId: string, checked: boolean) => { setSelectedPermissions(prev => checked ? (prev.includes(permissionId) ? prev : [...prev, permissionId]) : prev.filter(id => id !== permissionId)); };
   const groupedPermissions = permissionsCatalog.reduce<Record<string, Permission[]>>((groups, permission) => { if (!groups[permission.module]) groups[permission.module] = []; groups[permission.module].push(permission); return groups; }, {});
   const getModuleState = (permissions: Permission[]): boolean | "indeterminate" => { const selectedCount = permissions.filter(permission => selectedPermissions.includes(permission.id)).length; if (selectedCount === 0) return false; if (selectedCount === permissions.length) return true; return "indeterminate"; };
-  const toggleModulePermissions = (permissions: Permission[]) => { const moduleState = getModuleState(permissions); const shouldSelectAll = moduleState !== true; setSelectedPermissions(prev => { const moduleIds = new Set(permissions.map(permission => permission.id)); if (shouldSelectAll) return [...prev.filter(id => !moduleIds.has(id)), ...permissions.map(permission => permission.id)]; return prev.filter(id => !moduleIds.has(id)); }); setSelectedPreset(""); };
+  const toggleModulePermissions = (permissions: Permission[]) => { const moduleState = getModuleState(permissions); const shouldSelectAll = moduleState !== true; setSelectedPermissions(prev => { const moduleIds = new Set(permissions.map(permission => permission.id)); if (shouldSelectAll) return [...prev.filter(id => !moduleIds.has(id)), ...permissions.map(permission => permission.id)]; return prev.filter(id => !moduleIds.has(id)); }); };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault(); if (!employee) return;
