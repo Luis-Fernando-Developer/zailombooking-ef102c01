@@ -499,6 +499,22 @@ export default function BillingManagement() {
     }
   }
 
+  async function handleCancelSubscription() {
+    if (!canManageSubscription || !subscription || busy) return;
+    if (!window.confirm("Cancelar a assinatura? Você continua usando até o fim do período já pago e não haverá nova cobrança.")) return;
+    setBusy(true);
+    try {
+      const result: any = await callFn("asaas-change-plan", {
+        company_id: subscription.company_id, action: "cancel",
+      });
+      toast({ title: "Assinatura cancelada",
+        description: result?.access_until ? `Acesso até ${formatDate(result.access_until)}.` : "Sem novas cobranças." });
+      await fetchAll();
+    } catch (e: any) {
+      toast({ title: "Erro ao cancelar", description: e.message, variant: "destructive" });
+    } finally { setBusy(false); }
+  }
+
   async function handleChangePlan() {
     if (!canManageSubscription) return;
     if (!subscription || !selectedPlan) return;
@@ -1033,7 +1049,18 @@ export default function BillingManagement() {
                   >
                     Mudar de plano
                   </Button>
+                  {!(subscription as any)?.cancel_at_period_end && (
+                    <Button variant="outline" disabled={busy || !canManageSubscription}
+                      onClick={handleCancelSubscription}>
+                      Cancelar assinatura
+                    </Button>
+                  )}
                 </div>
+                {(subscription as any)?.cancel_at_period_end && (
+                  <p className="text-sm text-muted-foreground pt-2">
+                    Assinatura cancelada: acesso até o fim do período pago, sem nova cobrança.
+                  </p>
+                )}
               </CardContent>
             </Card>
           </TabsContent>

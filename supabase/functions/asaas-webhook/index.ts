@@ -64,12 +64,11 @@ serve(async (req) => {
       ).trim();
       if (received !== expectedToken) {
         console.warn(`[ASAAS_WEBHOOK][${requestId}] Token inválido (${received}) — requisição rejeitada`);
-        return jsonResponse({ error: 'unauthorized_token_mismatch', received: true }, 200);
+        return jsonResponse({ error: 'unauthorized' }, 401);
       }
     }
 
     const rawBody = await req.text()
-    console.info(`[ASAAS_WEBHOOK][${requestId}] Raw body:`, rawBody)
 
     let body
     try {
@@ -113,7 +112,7 @@ serve(async (req) => {
       PAYMENT_CREDIT_CARD_CAPTURE_REFUSED: 'failed',
     };
 
-    const isConfirmed = confirmedEvents.includes(event) || successStatuses.includes(currentStatus) || currentStatus === 'PAID' || currentStatus === 'RECEIVED' || currentStatus === 'CONFIRMED' || currentStatus.includes('CONFIRM') || currentStatus.includes('PAID');
+    const isConfirmed = confirmedEvents.includes(event) || successStatuses.includes(currentStatus);
 
     const externalRef: string =
       payment?.externalReference || body.externalReference || body.payment?.externalReference || '';
@@ -121,6 +120,38 @@ serve(async (req) => {
     let subscriptionInvoiceId: string | null = null;
     if (externalRef.startsWith('subscription:')) {
       subscriptionInvoiceId = externalRef.split(':')[1] ?? null;
+    }
+
+    // Renovacao recorrente: Asaas gera a cobranca (40/14/7d antes, conforme
+    // conta) com payment.subscription; fatura local nasce/atualiza aqui,
+    // idempotente por asaas_payment_id, vencendo em paid_until.
+    const asaasSubscriptionId: string | null = payment?.subscription ?? null;
+    if (asaasSubscriptionId && asaasPaymentId && event.startsWith('PAYMENT_')) {
+      const companyRef = externalRef.startsWith('company:') ? externalRef.split(':')[1] : null;
+      const { data: upserted, error: upsertError } = await supabaseClient.rpc(
+        'upsert_asaas_recurring_invoice', {
+          _asaas_payment_id: asaasPaymentId,
+          _asaas_subscription_id: asaasSubscriptionId,
+          _company_id: companyRef,
+          _amount: payment?.value ?? null,
+          _due_date: payment?.dueDate ?? null,
+          _billing_type: payment?.billingType ?? null,
+          _invoice_url: payment?.invoiceUrl ?? null,
+          _bank_slip_url: payment?.bankSlipUrl ?? null,
+          _status: currentStatus,
+        });
+      if (upsertError) {
+        console.error(`[ASAAS_WEBHOOK][${requestId}] upsert recorrente erro:`, upsertError.message);
+        return jsonResponse({ error: 'recurring_upsert_failed' }, 500);
+      }
+      if (upserted?.invoice_id) subscriptionInvoiceId = upserted.invoice_id;
+    }
+    if (event === 'SUBSCRIPTION_DELETED' || event === 'SUBSCRIPTION_INACTIVATED') {
+      const subId = body.subscription?.id ?? asaasSubscriptionId;
+      if (subId) await supabaseClient.from('company_subscriptions')
+        .update({ cancel_at_period_end: true, cancelled_at: new Date().toISOString() })
+        .eq('asaas_subscription_id', subId);
+      return jsonResponse({ success: true, kind: 'subscription_cancelled' }, 200);
     }
 
     let isSubscriptionCharge = !!subscriptionInvoiceId;
@@ -172,6 +203,23 @@ serve(async (req) => {
           subscriptionInvoiceId ?? (data as any)?.invoice_id ?? null;
         if (invoiceIdForChange) {
           await supabaseClient.rpc('apply_paid_plan_change', { _invoice_id: invoiceIdForChange });
+          // Upgrade pago via PIX: recorrencia Asaas passa ao novo valor/ciclo.
+          try {
+            const { data: inv } = await supabaseClient.from('company_invoices')
+              .select('company_id,kind,metadata').eq('id', invoiceIdForChange).maybeSingle();
+            if (inv?.kind === 'plan_change' && inv.metadata?.new_price) {
+              const { data: subRow } = await supabaseClient.from('company_subscriptions')
+                .select('asaas_subscription_id').eq('company_id', inv.company_id).maybeSingle();
+              const key = (await getGatewayConfig(supabaseClient, 'asaas', 'ASAAS_API_KEY') ?? '').trim();
+              if (key && subRow?.asaas_subscription_id) {
+                const sandbox = key.includes('hmlg') || !key.startsWith('$aact_');
+                const cycle = { monthly:'MONTHLY', quarterly:'QUARTERLY', annual:'YEARLY' }[inv.metadata.billing_period ?? 'monthly'];
+                await fetch(`${sandbox?'https://sandbox.asaas.com/api/v3':'https://www.asaas.com/api/v3'}/subscriptions/${subRow.asaas_subscription_id}`,
+                  { method:'PUT', headers:{access_token:key,'Content-Type':'application/json'},
+                    body: JSON.stringify({ value:Number(inv.metadata.new_price), cycle, updatePendingPayments:false }) });
+              }
+            }
+          } catch (e) { console.error('[ASAAS_WEBHOOK] sync recorrencia:', (e as Error).message); }
         }
 
         // E-mail 3: confirmação de pagamento, sem link de ativação.

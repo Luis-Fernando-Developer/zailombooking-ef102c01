@@ -76,6 +76,21 @@ function json(body: unknown, status = 200) {
 
 const PLAN_LEVELS: Record<string, number> = { starter: 1, professional: 2, enterprise: 3 };
 const PERIOD_DAYS: Record<string, number> = { monthly: 30, quarterly: 90, annual: 365 };
+const CYCLE: Record<string,string> = { monthly:"MONTHLY", quarterly:"QUARTERLY", annual:"YEARLY" };
+async function asaasCall(key:string,path:string,init:RequestInit={}){
+ const sandbox=key.includes("hmlg")||!key.startsWith("$aact_");
+ const r=await fetch(`${sandbox?"https://sandbox.asaas.com/api/v3":"https://www.asaas.com/api/v3"}${path}`,
+  {...init,headers:{access_token:key,"Content-Type":"application/json"}});
+ const d=await r.json().catch(()=>({}));
+ if(!r.ok) throw new Error(d?.errors?.[0]?.description||`Erro Asaas (${r.status})`);
+ return d;
+}
+// Atualiza recorrencia p/ proximas cobrancas (nao mexe na ja gerada).
+async function syncAsaasSubscription(key:string,subId:string|null,price:number,period:string){
+ if(!key||!subId) return;
+ await asaasCall(key,`/subscriptions/${subId}`,{method:"PUT",
+  body:JSON.stringify({value:price,cycle:CYCLE[period],updatePendingPayments:false})});
+}
 
 function priceOf(plan: any, period: string): number {
   if (period === "annual") return Number(plan?.annual_price ?? 0);
@@ -119,7 +134,8 @@ serve(async (req) => {
     const newPlanId: string | undefined = body?.new_plan_id;
     const newPeriod: string = String(body?.billing_period ?? "monthly");
 
-    if (!companyId || !newPlanId) return json({ error: "company_id e new_plan_id são obrigatórios." }, 400);
+    if (!companyId) return json({ error: "company_id é obrigatório." }, 400);
+    const action = String(body?.action ?? "change");
     if (!["monthly", "quarterly", "annual"].includes(newPeriod)) {
       return json({ error: "billing_period inválido." }, 400);
     }
@@ -146,6 +162,18 @@ serve(async (req) => {
       .maybeSingle();
     if (!sub) return json({ error: "Assinatura não encontrada." }, 404);
 
+    if (action === "cancel") {
+      if (sub.asaas_subscription_id) {
+        if (!ASAAS_API_KEY) return json({ error: "Gateway da plataforma não configurado." }, 500);
+        await asaasCall(ASAAS_API_KEY, `/subscriptions/${sub.asaas_subscription_id}`, { method: "DELETE" });
+      }
+      await admin.from("company_subscriptions").update({
+        cancel_at_period_end: true, cancelled_at: new Date().toISOString(),
+        pending_plan_change: null, updated_at: new Date().toISOString(),
+      }).eq("id", sub.id);
+      return json({ ok: true, cancelled: true, access_until: sub.paid_until ?? null });
+    }
+    if (!newPlanId) return json({ error: "new_plan_id é obrigatório." }, 400);
     const { data: newPlan } = await admin
       .from("subscription_plans")
       .select("*")
@@ -163,8 +191,9 @@ serve(async (req) => {
     }
 
     const now = new Date();
-    const nextBilling = sub.next_billing_date
-      ? new Date(sub.next_billing_date)
+    const nextBilling = sub.paid_until
+      ? new Date(sub.paid_until)
+      : sub.next_billing_date ? new Date(sub.next_billing_date)
       : new Date(now.getTime() + PERIOD_DAYS[currentPeriod] * 86400000);
     const remainingDays = Math.max(
       0,
@@ -182,6 +211,7 @@ serve(async (req) => {
         effective_at: nextBilling.toISOString(),
         requested_at: now.toISOString(),
       };
+      await syncAsaasSubscription(ASAAS_API_KEY, sub.asaas_subscription_id, newPrice, newPeriod);
       const { error: updErr } = await admin
         .from("company_subscriptions")
         .update({ pending_plan_change: pending, updated_at: now.toISOString() })
@@ -203,6 +233,7 @@ serve(async (req) => {
     const prorationAmount = Math.round(prorationRaw * 100) / 100;
 
     if (prorationAmount < 1) {
+      await syncAsaasSubscription(ASAAS_API_KEY, sub.asaas_subscription_id, newPrice, newPeriod);
       await admin
         .from("company_subscriptions")
         .update({
@@ -376,6 +407,7 @@ serve(async (req) => {
         _invoice_id: invoice.id,
       });
       await admin.rpc("apply_paid_plan_change", { _invoice_id: invoice.id });
+      await syncAsaasSubscription(ASAAS_API_KEY, sub.asaas_subscription_id, newPrice, newPeriod);
     } else {
       await admin
         .from("company_subscriptions")
