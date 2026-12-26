@@ -9,6 +9,7 @@ import { Switch } from "@/components/ui/switch";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Plus } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
+import { syncFlowMembers } from "@/lib/flowMembers";
 import { useToast } from "@/hooks/use-toast";
 import { usePlanLimits } from "@/hooks/usePlanLimits";
 import { composeFullName, sanitizeNoSpaces, validateNoSpaces } from "@/lib/employeeName";
@@ -355,6 +356,7 @@ export function AddEmployeeDialog({ companyId, onEmployeeAdded }: AddEmployeeDia
       setSelectedPermissions([]);
         setHrChain(EMPTY_HR_CHAIN);
 
+      void syncFlowMembers(companyId, "employee_added");
       setOpen(false);
       onEmployeeAdded();
     } catch (error: any) {

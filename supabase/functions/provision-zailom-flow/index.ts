@@ -69,6 +69,61 @@ function pickScopes(...values: unknown[]): string[] | null {
   return null;
 }
 
+function flowProvisionErrorPt(status: number, code: string | null): string {
+  if (code === "flow_owner_required" || status === 422)
+    return "Defina o proprietário da empresa no Booking antes de provisionar o Flow: sem proprietário, o workspace fica sem membro humano e quem cadastrou a empresa não vira dono.";
+  if (status === 401 || status === 403)
+    return "O Flow recusou o provisionamento (segredo/chave recusado ou sem permissão). Confira a configuração da integração e tente de novo.";
+  if (!status || status >= 500)
+    return "O Zailom Flow não respondeu agora (fora do ar ou sem conexão). Tente de novo em instantes.";
+  return "O Flow recusou o provisionamento. Confira os dados da empresa e tente de novo.";
+}
+// Booking = fonte única: proprietário só o definido como owner; membros
+// derivados das permissões (contrato em docs/flow-members-contract.md).
+async function buildFlowMembers(supabase: any, companyId: string) {
+  const [{ data: company }, { data: employees }] = await Promise.all([
+    supabase.from("companies").select("id, name, slug, customizations").eq("id", companyId).maybeSingle(),
+    supabase.from("employees").select("id, name, email, user_id, role, is_active, termination_effective_date").eq("company_id", companyId),
+  ]);
+  const ids = (employees ?? []).map((e: any) => e.id);
+  const codes = new Map<string, string[]>();
+  if (ids.length) {
+    const { data: grants } = await supabase.from("employee_permissions")
+      .select("employee_id, permissions!inner(code, is_active)")
+      .in("employee_id", ids).eq("permissions.is_active", true);
+    for (const g of grants ?? []) if (g.permissions?.code)
+      codes.set(g.employee_id, [...(codes.get(g.employee_id) ?? []), g.permissions.code]);
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  const members: any[] = [];
+  let owner: any = null;
+  for (const e of employees ?? []) {
+    const c = codes.get(e.id) ?? [];
+    const role = e.role === "owner" ? "owner"
+      : ["chatbot.manage_instances", "whatsapp.manage", "whatsapp.connect_instance"].some((x) => c.includes(x)) ? "admin"
+      : ["chatbot.edit", "chatbot.manage"].some((x) => c.includes(x)) ? "editor"
+      : c.includes("chatbot.view") ? "viewer" : null;
+    if (!role) continue;
+    const email = typeof e.email === "string" && e.email.includes("@") ? e.email.trim().toLowerCase() : null;
+    const employed = e.is_active !== false &&
+      !(e.termination_effective_date && String(e.termination_effective_date).slice(0, 10) <= today);
+    const hasLogin = !!email && !!e.user_id;
+    const member = { employee_id: e.id, email, name: e.name ?? null, role,
+      active: employed && hasLogin,
+      access_status: !employed ? "revoked" : hasLogin ? "active" : "pending_access" };
+    members.push(member);
+    if (role === "owner" && employed) owner = member;
+  }
+  const custom = (company?.customizations && typeof company.customizations === "object") ? company.customizations : {};
+  return {
+    company,
+    owner,
+    members,
+    workspace: { name: company?.name ?? null, slug: company?.slug ?? null,
+      logo_url: custom.logo_url || null, timezone: "America/Sao_Paulo", locale: "pt-BR" },
+  };
+}
+
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { 
@@ -116,6 +171,23 @@ serve(async (req) => {
             const isActive = superAdmin?.active ?? superAdmin?.is_active;
             if (superAdmin && isActive !== false) {
               isAuthorized = true;
+            } else {
+              // Reprovisionar pela tela da empresa: proprietário definido ou
+              // quem gerencia configurações/chatbot daquela empresa.
+              const peek = await req.clone().json().catch(() => ({} as any));
+              const cid = peek?.company_id;
+              if (cid) {
+                const { data: emp } = await supabaseClient.from("employees")
+                  .select("id, role").eq("company_id", cid).eq("user_id", user.id).maybeSingle();
+                if (emp?.role === "owner") isAuthorized = true;
+                else if (emp) {
+                  const { data: grants } = await supabaseClient.from("employee_permissions")
+                    .select("permissions!inner(code, is_active)").eq("employee_id", emp.id)
+                    .eq("permissions.is_active", true)
+                    .in("permissions.code", ["settings.manage", "chatbot.manage", "chatbot.manage_instances"]);
+                  isAuthorized = (grants ?? []).length > 0;
+                }
+              }
             }
           }
         } catch (e) {
@@ -125,13 +197,25 @@ serve(async (req) => {
     }
 
     if (!isAuthorized) {
-      return new Response(JSON.stringify({ success: false, error: "Não autorizado", message: "Não autorizado a provisionar o Flow." }), {
+      return new Response(JSON.stringify({ success: false, error: "forbidden", code: "forbidden", message: "Seu acesso não permite provisionar o Flow desta empresa." }), {
         status: 403,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
-    const { email, slug, display_name, company_id, plan_id, full_name } = await req.json();
+    const reqBody = await req.json();
+    const { plan_id } = reqBody;
+    const company_id = reqBody.company_id;
+    const reprovision = reqBody.reprovision === true;
+    // Dados vêm do Booking (fonte única), não do cliente: proprietário
+    // definido vira owner; sem proprietário, email=null e workspace sem
+    // membro humano (nunca o e-mail de quem cadastrou).
+    const flowMembers = company_id ? await buildFlowMembers(supabaseClient, company_id) : null;
+    const ownerMember = flowMembers?.owner ?? null;
+    const email = ownerMember?.access_status === "active" ? ownerMember.email : null;
+    const slug = flowMembers?.company?.slug || reqBody.slug;
+    const display_name = flowMembers?.company?.name || reqBody.display_name;
+    const full_name = ownerMember?.name || reqBody.full_name;
 
     // O Booking envia o UUID real do plano. Resolve o nome/tier no banco
     // para que Starter -> starter, Professional -> pro e Enterprise -> business.
@@ -163,8 +247,8 @@ serve(async (req) => {
       }
     }
 
-    if (!email || !slug || !company_id) {
-      return new Response(JSON.stringify({ success: false, error: "Campos obrigatórios ausentes", message: "Campos obrigatórios ausentes (email, slug, company_id)." }), {
+    if (!slug || !company_id) {
+      return new Response(JSON.stringify({ success: false, error: "missing_company", code: "missing_company", message: "Empresa não informada para provisionar o Flow." }), {
         status: 400,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
@@ -245,7 +329,7 @@ serve(async (req) => {
       };
     }
 
-    console.log(`[Provisioning] Invocado para ${email} (${slug})`);
+    console.log(`[Provisioning] Invocado para empresa ${company_id} (${slug}), proprietário ${ownerMember ? "definido" : "não definido"}`);
     
     if (!embedSharedSecret) {
       return new Response(JSON.stringify({ success: false, error: "Configuração incompleta: EMBED_SHARED_SECRET faltando.", message: "Configuração incompleta: EMBED_SHARED_SECRET faltando no Booking." }), {
@@ -254,7 +338,7 @@ serve(async (req) => {
       });
     }
 
-    const provisionToken = await signProvisionJwt(embedSharedSecret, company_id, email);
+    const provisionToken = await signProvisionJwt(embedSharedSecret, company_id, email ?? undefined);
     const targetUrl = `${flowBaseUrl}/functions/v1/provision-account`;
 
     // Helper for logging integration
@@ -285,6 +369,11 @@ serve(async (req) => {
 
     const flowPayload = {
       email,
+      owner: ownerMember,
+      members: flowMembers?.members ?? [],
+      workspace: flowMembers?.workspace ?? null,
+      rotate_api_key: true,
+      reprovision,
       ...(validPasswordHash ? { password_hash: validPasswordHash } : {}),
       display_name: full_name || display_name || slug,
       slug,
@@ -319,7 +408,7 @@ serve(async (req) => {
       await logIntegration("OUTBOUND", "/provision-account", flowPayload, { raw: responseText }, flowResponse.status);
       return new Response(JSON.stringify({ 
         success: false, 
-        error: "Resposta inválida do Flow (não é JSON)",
+        error: "flow_invalid_response", code: "flow_invalid_response",
         message: "O Flow respondeu em formato inválido ao provisionar. Tente de novo; se repetir, confira o serviço do Flow.",
         status: flowResponse.status,
         details: responseText.substring(0, 200) 
@@ -334,8 +423,9 @@ serve(async (req) => {
     if (!flowResponse.ok) {
       return new Response(JSON.stringify({ 
         success: false, 
-        error: result.error || result.message || "Erro no Flow",
-        message: result.message || result.error || "O Flow recusou o provisionamento.",
+        error: result.code ?? result.error_code ?? "flow_provision_failed",
+        code: result.code ?? result.error_code ?? "flow_provision_failed",
+        message: flowProvisionErrorPt(flowResponse.status, result.code ?? result.error_code ?? null),
         details: { code: result.code ?? result.error_code ?? null, status: flowResponse.status },
       }), {
         status: flowResponse.status,
@@ -448,7 +538,7 @@ serve(async (req) => {
 
   } catch (error) {
     console.error("Erro fatal no provisionamento:", error);
-    return new Response(JSON.stringify({ success: false, error: error.message, message: error.message }), {
+    return new Response(JSON.stringify({ success: false, error: "flow_internal_error", code: "flow_internal_error", message: "Não foi possível provisionar o Flow agora. Tente de novo em instantes." }), {
       status: 500,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });

@@ -18,6 +18,7 @@ import {
   UserCheck, UserX, RefreshCw, Building2, Bot, Smartphone, Workflow,
 } from "lucide-react";
 import { toast } from "sonner";
+import { edgeErrorPt, syncFlowMembers } from "@/lib/flowMembers";
 
 // Booking plan name -> Flow plan label (per business rule)
 function bookingPlanToFlowLabel(planName?: string): string {
@@ -101,6 +102,9 @@ interface IntegrationRow {
   flow_default_bot_name?: string | null;
   flow_event_bots?: Record<string, string> | null;
   flow_last_synced_at?: string | null;
+  flow_members_synced_at?: string | null;
+  flow_members_sync_status?: string | null;
+  flow_members_sync_error?: string | null;
 }
 
 const BOT_EVENTS: { key: string; label: string; description: string }[] = [
@@ -130,6 +134,8 @@ export default function ChatbotIntegracao() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [reprovisioning, setReprovisioning] = useState(false);
+  const [syncingMembers, setSyncingMembers] = useState(false);
 
   // form
   const [apiKey, setApiKey] = useState("");
@@ -145,7 +151,7 @@ export default function ChatbotIntegracao() {
   const refreshIntegration = useCallback(async (cid: string) => {
     const { data } = await supabase
       .from("chatbot_integration")
-      .select("api_key_prefix, flow_api_base_url, connected_at, is_active, talkmap_provisioned, talkmap_provisioned_at, flow_workspace_data, flow_scopes, flow_selected_instance_id, flow_selected_instance_name, flow_default_bot_id, flow_default_bot_name, flow_event_bots, flow_last_synced_at")
+      .select("api_key_prefix, flow_api_base_url, connected_at, is_active, talkmap_provisioned, talkmap_provisioned_at, flow_workspace_data, flow_scopes, flow_selected_instance_id, flow_selected_instance_name, flow_default_bot_id, flow_default_bot_name, flow_event_bots, flow_last_synced_at, flow_members_synced_at, flow_members_sync_status, flow_members_sync_error")
       .eq("company_id", cid)
       .maybeSingle();
     setIntegration((data as IntegrationRow) ?? null);
@@ -176,8 +182,8 @@ export default function ChatbotIntegracao() {
           body: { action: "flow-fetch", company_id: cid, path: "/v1/bots" },
         }),
       ]);
-      if (insRes.error) throw new Error(insRes.error.message);
-      if (botsRes.error) throw new Error(botsRes.error.message);
+      if (insRes.error || insRes.data?.error) throw new Error(await edgeErrorPt(insRes.error, insRes.data));
+      if (botsRes.error || botsRes.data?.error) throw new Error(await edgeErrorPt(botsRes.error, botsRes.data));
       setInstances((insRes.data?.data?.data as FlowInstance[]) ?? []);
       setBots((botsRes.data?.data?.data as FlowBot[]) ?? []);
     } catch (e) {
@@ -233,18 +239,7 @@ export default function ChatbotIntegracao() {
           base_url: baseUrl.trim() || DEFAULT_BASE,
         },
       });
-      if (error) {
-        // supabase-js embrulha status != 2xx aqui — pegar body detalhado
-        let details = error.message;
-        try {
-          const ctx = (error as unknown as { context?: { text?: () => Promise<string> } }).context;
-          if (ctx?.text) details = await ctx.text();
-        } catch { /* noop */ }
-        throw new Error(details);
-      }
-      if (data?.error) {
-        throw new Error(data.message || data.error);
-      }
+      if (error || data?.error) throw new Error(await edgeErrorPt(error, data));
       toast.success(`Conectado ao workspace "${data?.workspace?.name ?? ""}"`);
       setApiKey("");
       await refreshIntegration(companyId);
@@ -264,7 +259,7 @@ export default function ChatbotIntegracao() {
         method: "POST",
         body: { action: "disconnect", company_id: companyId },
       });
-      if (error) throw new Error(error.message);
+      if (error) throw new Error(await edgeErrorPt(error));
       toast.success("Integração desconectada");
       setInstances(null); setBots(null);
       await refreshIntegration(companyId);
@@ -279,50 +274,55 @@ export default function ChatbotIntegracao() {
     if (!companyId) return;
     setSyncing(true);
     try {
-      // Consulta explicitamente o workspace pela mesma rota usada ao conectar.
-      // A ação legada "sync" podia responder sucesso mesmo quando /workspace
-      // falhava, deixando flow_workspace_data vazio sem explicar o motivo.
       const { data, error } = await supabase.functions.invoke("chatbot-integration", {
-        body: { action: "flow-fetch", company_id: companyId, path: "/v1/workspace" },
+        body: { action: "sync", company_id: companyId },
       });
-      if (error) {
-        let details = error.message;
-        try {
-          const context = (error as unknown as { context?: { text?: () => Promise<string> } }).context;
-          if (context?.text) details = await context.text();
-        } catch { /* mantém a mensagem original */ }
-        throw new Error(details);
-      }
-      if (data?.error) {
-        throw new Error(JSON.stringify({
-          message: data.message || data.error,
-          status: data.status,
-          flow_response: data.flow_response,
-        }));
-      }
-
-      const workspace = data?.data?.data as FlowWorkspace | undefined;
-      if (!workspace?.id || !workspace?.slug) {
-        throw new Error("O endpoint do Flow respondeu, mas não retornou id e slug do workspace: " + JSON.stringify(data?.data));
-      }
-
-      const { error: persistError } = await supabase
-        .from("chatbot_integration")
-        .update({
-          flow_workspace_data: workspace,
-          flow_workspace_id: workspace.id,
-          flow_last_synced_at: new Date().toISOString(),
-        })
-        .eq("company_id", companyId);
-      if (persistError) throw persistError;
-
+      if (error || data?.error) throw new Error(await edgeErrorPt(error, data));
+      const workspace = data?.workspace as FlowWorkspace | undefined;
       await refreshIntegration(companyId);
       await fetchFlowLists(companyId);
-      toast.success(`Workspace "${workspace.name || workspace.slug}" sincronizado`);
+      toast.success(workspace?.name ? `Workspace "${workspace.name}" sincronizado` : "Flow sincronizado");
+      if (data?.warning) toast.warning(data.warning);
+      else if (data?.members_sync?.message) toast.success(data.members_sync.message);
     } catch (e) {
       toast.error(`Falha ao sincronizar: ${(e as Error).message}`);
     } finally {
       setSyncing(false);
+    }
+  }
+
+  async function handleSyncMembers() {
+    if (!companyId) return;
+    setSyncingMembers(true);
+    try {
+      const result = await syncFlowMembers(companyId, "manual");
+      await refreshIntegration(companyId);
+      if (result.ok) toast.success(result.message);
+      else toast.error(result.message);
+    } finally {
+      setSyncingMembers(false);
+    }
+  }
+
+  async function handleReprovision() {
+    if (!companyId) return;
+    if (!confirm("Reprovisionar o Flow? Uma chave nova (zf_live_) será gerada e salva, e a chave antiga deixará de valer.")) return;
+    setReprovisioning(true);
+    try {
+      const { data, error } = await supabase.functions.invoke("provision-zailom-flow", {
+        body: { company_id: companyId, reprovision: true },
+      });
+      if (error || data?.success === false || data?.error) {
+        throw new Error(await edgeErrorPt(error, data));
+      }
+      toast.success("Flow reprovisionado: chave nova gerada e salva.");
+      if (data?.warning && data?.message) toast.warning(data.message);
+      await refreshIntegration(companyId);
+      await fetchFlowLists(companyId);
+    } catch (e) {
+      toast.error(`Falha ao reprovisionar: ${(e as Error).message}`);
+    } finally {
+      setReprovisioning(false);
     }
   }
 
@@ -332,7 +332,7 @@ export default function ChatbotIntegracao() {
       const { error } = await supabase.functions.invoke("chatbot-integration", {
         body: { action: "save-config", company_id: companyId, ...patch },
       });
-      if (error) throw new Error(error.message);
+      if (error) throw new Error(await edgeErrorPt(error));
       await refreshIntegration(companyId);
     } catch (e) {
       toast.error(`Falha ao salvar: ${(e as Error).message}`);
@@ -455,10 +455,29 @@ export default function ChatbotIntegracao() {
               {integration.flow_last_synced_at && (
                 <div><span className="text-muted-foreground">Última sincronização:</span> {new Date(integration.flow_last_synced_at).toLocaleString("pt-BR")}</div>
               )}
+              {integration.api_key_prefix && !integration.api_key_prefix.startsWith("zf_live_") && (
+                <div className="bg-amber-500/10 border border-amber-500/30 rounded-md p-3 text-amber-700 dark:text-amber-400">
+                  A chave salva é antiga (não é <code>zf_live_</code>) e o Flow a recusa. Clique em “Reprovisionar Flow” para gerar e salvar uma chave nova.
+                </div>
+              )}
+              {integration.flow_members_synced_at && (
+                <div><span className="text-muted-foreground">Membros sincronizados em:</span> {new Date(integration.flow_members_synced_at).toLocaleString("pt-BR")}</div>
+              )}
+              {integration.flow_members_sync_status === "error" && integration.flow_members_sync_error && (
+                <div className="text-amber-700 dark:text-amber-400">{integration.flow_members_sync_error}</div>
+              )}
               <div className="flex flex-wrap gap-2 pt-3">
                 <Button variant="outline" size="sm" onClick={handleSync} disabled={syncing}>
                   {syncing ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-2" />}
                   Sincronizar
+                </Button>
+                <Button variant="outline" size="sm" onClick={handleSyncMembers} disabled={syncingMembers}>
+                  {syncingMembers ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <UserCheck className="h-4 w-4 mr-2" />}
+                  Sincronizar membros
+                </Button>
+                <Button variant="outline" size="sm" onClick={handleReprovision} disabled={reprovisioning}>
+                  {reprovisioning ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Plug className="h-4 w-4 mr-2" />}
+                  Reprovisionar Flow
                 </Button>
                 <Button variant="destructive" size="sm" onClick={handleDisconnect} disabled={saving}>
                   <Trash2 className="h-4 w-4 mr-2" /> Desconectar
@@ -467,6 +486,21 @@ export default function ChatbotIntegracao() {
             </CardContent>
           )}
         </Card>
+
+        {!connected && integration?.talkmap_provisioned && (
+          <Card>
+            <CardHeader>
+              <CardTitle>Chave do Flow recusada ou antiga?</CardTitle>
+              <CardDescription>Reprovisione para gerar uma chave nova (<code>zf_live_</code>) e salvá-la automaticamente, sem copiar e colar.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Button variant="outline" size="sm" onClick={handleReprovision} disabled={reprovisioning}>
+                {reprovisioning ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Plug className="h-4 w-4 mr-2" />}
+                Reprovisionar Flow
+              </Button>
+            </CardContent>
+          </Card>
+        )}
 
         {/* ─── Formulário de conexão (só quando não conectado) ────────── */}
         {!connected && (

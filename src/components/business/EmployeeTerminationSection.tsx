@@ -4,6 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { supabase } from "@/lib/supabaseClient";
+import { syncFlowMembers } from "@/lib/flowMembers";
 import { useToast } from "@/hooks/use-toast";
 import {
   normalizeNotice,
@@ -194,6 +195,7 @@ export function EmployeeTerminationSection({
       });
       setShowForm(false);
       await load();
+      void syncFlowMembers(companyId, "termination_changed");
       onChanged();
     } catch (e: any) {
       toast({ title: "Não foi possível registrar o desligamento", description: e?.message, variant: "destructive" });
@@ -227,6 +229,7 @@ export function EmployeeTerminationSection({
       toast({ title: "Desligamento cancelado", description: "O colaborador volta a ficar ativo. O registro fica no histórico." });
       setCancelReason("");
       await load();
+      void syncFlowMembers(companyId, "termination_changed");
       onChanged();
     } catch (e: any) {
       toast({ title: "Não foi possível cancelar", description: e?.message, variant: "destructive" });
@@ -254,6 +257,7 @@ export function EmployeeTerminationSection({
       if (empError) throw empError;
       toast({ title: "Colaborador recontratado", description: `Nova admissão em ${fmt(rehireDate)}. O desligamento anterior fica no histórico.` });
       await load();
+      void syncFlowMembers(companyId, "termination_changed");
       onChanged();
     } catch (e: any) {
       toast({ title: "Não foi possível recontratar", description: e?.message, variant: "destructive" });

@@ -7,6 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Checkbox } from "@/components/ui/checkbox";
 import { supabase } from "@/lib/supabaseClient";
+import { FLOW_PERMISSION_CODES, syncFlowMembers } from "@/lib/flowMembers";
 import { useToast } from "@/hooks/use-toast";
 import { composeFullName, sanitizeNoSpaces, splitFullName, validateNoSpaces } from "@/lib/employeeName";
 import { BriefcaseBusiness, Contact, Handshake, InfoIcon, Package2Icon, Plug, ShieldCheck, User2 } from "lucide-react";
@@ -204,7 +205,13 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
         }
         initialPermissionsRef.current = [...selectedPermissions];
       }
-      toast({ title: "Colaborador atualizado", description: "Os dados do colaborador foram atualizados com sucesso." }); onOpenChange(false); onEmployeeUpdated();
+      toast({ title: "Colaborador atualizado", description: "Os dados do colaborador foram atualizados com sucesso." });
+      // Booking é a fonte única do Flow: permissões/proprietário/e-mail
+      // mudaram -> reenvia a lista completa de membros (sem bloquear).
+      void syncFlowMembers(companyId, "employee_updated").then((r) => {
+        if (!r.ok) toast({ title: "Membros do Flow não sincronizados", description: r.message, variant: "destructive" });
+      });
+      onOpenChange(false); onEmployeeUpdated();
     } catch (error: any) {
       console.error('Error updating employee:', error);
       const raw = String(error?.message ?? "");
@@ -473,6 +480,18 @@ export function EditEmployeeDialog({ employee, companyId, open, onOpenChange, on
                   permissões automaticamente.
                 </p>
               </div>
+              {(() => {
+                const selectedCodes = permissionsCatalog
+                  .filter((perm) => selectedPermissions.includes(perm.id)).map((perm) => perm.code);
+                const hasFlowPermission = formData.role === "owner" ||
+                  selectedCodes.some((c) => (FLOW_PERMISSION_CODES as readonly string[]).includes(c));
+                const pendingAccess = hasFlowPermission && (!formData.email?.trim() || !(employee as any)?.user_id);
+                return pendingAccess ? (
+                  <p className="text-xs rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-amber-700 dark:text-amber-400">
+                    Permissão do Flow pendente de acesso: esta pessoa só entra no Zailom Flow depois de ter e-mail de login no Booking. A permissão fica salva e é enviada na sincronização de membros.
+                  </p>
+                ) : null;
+              })()}
               <div className="space-y-3 max-h-64 overflow-y-auto rounded-md border p-3">
                 {Object.entries(groupedPermissions).map(([module, permissions]) => {
                   const moduleState = getModuleState(permissions);

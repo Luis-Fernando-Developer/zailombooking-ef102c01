@@ -100,8 +100,11 @@ function permissionDeniedResponse(
     ? "Usuário não está vinculado a um funcionário desta empresa."
     : "Funcionário não possui a permissão necessária.";
   return new Response(JSON.stringify({
+    success: false,
     error: "forbidden",
+    code: "forbidden",
     permission_denied: true,
+    message: detail,
     detail,
   }), {
     status: 403,
@@ -142,19 +145,26 @@ async function signJwt(payload: any, secret: string): Promise<string> {
   return `${signingInput}.${toBase64Url(sig)}`;
 }
 
-async function flowFetch(baseUrl: string, apiKey: string, path: string) {
+async function flowFetch(baseUrl: string, apiKey: string, path: string, init?: { method?: string; body?: unknown }) {
   const url = `${baseUrl.replace(/\/$/, "")}${path}`;
-  const res = await fetch(url, {
-    headers: {
-      "Authorization": `Bearer ${apiKey}`,
-      "x-flow-api-key": apiKey,
-      "Content-Type": "application/json",
-    },
-  });
-  const text = await res.text();
-  let json: any = null;
-  try { json = text ? JSON.parse(text) : null; } catch { json = { raw: text }; }
-  return { status: res.status, ok: res.ok, body: json };
+  try {
+    const res = await fetch(url, {
+      method: init?.method ?? "GET",
+      headers: {
+        "Authorization": `Bearer ${apiKey}`,
+        "x-flow-api-key": apiKey,
+        "Content-Type": "application/json",
+      },
+      ...(init?.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+    });
+    const text = await res.text();
+    let json: any = null;
+    try { json = text ? JSON.parse(text) : null; } catch { json = { raw: text }; }
+    return { status: res.status, ok: res.ok, body: json };
+  } catch (e) {
+    console.error("[Flow] fetch falhou:", e);
+    return { status: 0, ok: false, body: { code: "flow_unreachable" } };
+  }
 }
 
 function json(body: any, status = 200) {
@@ -179,6 +189,9 @@ const FLOW_ERROR_MESSAGES: Record<string, string> = {
   revoked: "A chave da API do Flow salva foi revogada no Flow. Gere uma chave nova no Flow (ou reprovisione a integração) e salve em Integração.",
   expired: "A chave da API do Flow salva expirou. Gere uma chave nova no Flow (ou reprovisione a integração) e salve em Integração.",
   insufficient_scope: "A chave da API do Flow salva não tem permissão (scope) para esta operação. Gere uma chave nova no Flow com os scopes workspace:read, instances:read e bots:read e salve em Integração.",
+  flow_unreachable: "O Zailom Flow não respondeu agora (fora do ar ou sem conexão). Tente de novo em instantes.",
+  flow_members_endpoint_missing: "O Flow ainda não aceita a sincronização de membros nesta versão. As permissões ficaram salvas no Booking e serão enviadas quando o Flow atualizar.",
+  not_connected: "Integração do Flow não conectada. Reprovisione a integração ou conecte uma chave nova em Integração.",
 };
 function flowErrorCode(body: any): string | null {
   const raw = body?.code ?? body?.error_code ?? body?.errorCode ??
@@ -202,9 +215,10 @@ function flowErrorMessage(body: any, status: any): string {
   const code = flowErrorCode(body);
   if (code) return FLOW_ERROR_MESSAGES[code];
   if (status === 401 || status === 403) {
-    return "O Flow recusou a chave da API salva (erro " + status + "). Ela pode estar revogada, expirada ou sem permissão: reprovisione a integração do Flow ou gere uma chave nova e salve em Integração.";
+    return "O Flow recusou a chave da API salva (revogada, expirada ou sem permissão). Reprovisione a integração do Flow para gerar uma chave nova.";
   }
-  return "Não foi possível falar com a API do Flow" + (status ? " (erro " + status + ")" : "") + ". Tente sincronizar de novo em instantes.";
+  if (!status || status >= 500) return FLOW_ERROR_MESSAGES.flow_unreachable;
+  return "Não foi possível falar com a API do Flow. Tente sincronizar de novo em instantes.";
 }
 // Canoniza telefone BR para comparar destino x número conectado: só DDD +
 // assinante de 8 dígitos (o 9º dígito do celular é opcional na comparação).
@@ -267,6 +281,113 @@ function shouldFallbackDirect(status: any, body: any, selfSend: any): boolean {
 }
 // __PURE_WA_SEND_END__
 
+
+// ─── Membros do Flow (Booking = fonte única) ─────────────────────────────
+// Contrato: docs/flow-members-contract.md. Papel derivado das permissões;
+// proprietário só quem está definido como owner no Booking (quem cadastrou
+// a empresa não vira membro). Sem e-mail/login -> pending_access.
+const FLOW_VIEW = ["chatbot.view"];
+const FLOW_EDIT = ["chatbot.edit", "chatbot.manage"];
+const FLOW_ADMIN = ["chatbot.manage_instances", "whatsapp.manage", "whatsapp.connect_instance"];
+function deriveFlowRole(codes: string[]): string | null {
+  if (FLOW_ADMIN.some((c) => codes.includes(c))) return "admin";
+  if (FLOW_EDIT.some((c) => codes.includes(c))) return "editor";
+  if (FLOW_VIEW.some((c) => codes.includes(c))) return "viewer";
+  return null;
+}
+async function buildFlowMembers(supabase: any, companyId: string) {
+  const [{ data: company }, { data: employees }] = await Promise.all([
+    supabase.from("companies").select("id, name, slug, customizations").eq("id", companyId).maybeSingle(),
+    supabase.from("employees")
+      .select("id, name, email, user_id, role, is_active, termination_effective_date")
+      .eq("company_id", companyId),
+  ]);
+  const empIds = (employees ?? []).map((e: any) => e.id);
+  const codesByEmployee = new Map<string, string[]>();
+  if (empIds.length) {
+    const { data: grants } = await supabase.from("employee_permissions")
+      .select("employee_id, permissions!inner(code, is_active)")
+      .in("employee_id", empIds).eq("permissions.is_active", true);
+    for (const g of grants ?? []) {
+      const code = g.permissions?.code;
+      if (!code) continue;
+      codesByEmployee.set(g.employee_id, [...(codesByEmployee.get(g.employee_id) ?? []), code]);
+    }
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  const members: any[] = [];
+  for (const e of employees ?? []) {
+    const isOwner = e.role === "owner";
+    const role = isOwner ? "owner" : deriveFlowRole(codesByEmployee.get(e.id) ?? []);
+    if (!role) continue;
+    const email = typeof e.email === "string" && e.email.includes("@") ? e.email.trim().toLowerCase() : null;
+    const terminated = !!e.termination_effective_date && String(e.termination_effective_date).slice(0, 10) <= today;
+    const employed = e.is_active !== false && !terminated;
+    const hasLogin = !!email && !!e.user_id;
+    members.push({
+      employee_id: e.id,
+      email,
+      name: e.name ?? null,
+      role,
+      active: employed && hasLogin,
+      access_status: !employed ? "revoked" : hasLogin ? "active" : "pending_access",
+    });
+  }
+  const custom = (company?.customizations && typeof company.customizations === "object") ? company.customizations : {};
+  const workspace = {
+    name: company?.name ?? null,
+    slug: company?.slug ?? null,
+    logo_url: custom.logo_url || null,
+    timezone: "America/Sao_Paulo",
+    locale: "pt-BR",
+  };
+  return { workspace, members };
+}
+async function recordMembersState(supabase: any, companyId: string, members: any[], status: string, error: string | null) {
+  // Best-effort: se a 2366 ainda não foi aplicada, o sync não quebra.
+  try {
+    if (members.length) {
+      await supabase.from("flow_member_sync_state").upsert(members.map((m) => ({
+        company_id: companyId, employee_id: m.employee_id, email: m.email,
+        flow_role: m.role, active: m.active,
+        status: status === "synced"
+          ? (m.access_status === "pending_access" ? "pending_access" : m.active ? "synced" : "revoked")
+          : (m.access_status === "pending_access" ? "pending_access" : "error"),
+        last_error: error,
+        last_synced_at: status === "synced" ? new Date().toISOString() : null,
+        updated_at: new Date().toISOString(),
+      })), { onConflict: "company_id,employee_id" });
+    }
+    await supabase.from("chatbot_integration").update({
+      flow_members_sync_status: status,
+      flow_members_sync_error: error,
+      ...(status === "synced" ? { flow_members_synced_at: new Date().toISOString() } : {}),
+    }).eq("company_id", companyId);
+  } catch (e) { console.error("[Flow members] estado não gravado:", e); }
+}
+async function syncFlowMembers(supabase: any, companyId: string, integ: any) {
+  const { workspace, members } = await buildFlowMembers(supabase, companyId);
+  const pending = members.filter((m) => m.access_status === "pending_access");
+  const result = await flowFetch(integ.baseUrl, integ.apiKey, "/v1/workspace/members/sync", {
+    method: "POST",
+    body: { company_id: companyId, workspace, members },
+  });
+  if (!result.ok) {
+    const code = (result.status === 404 || result.status === 405)
+      ? "flow_members_endpoint_missing" : (flowErrorCode(result.body) ?? "flow_unreachable");
+    const message = FLOW_ERROR_MESSAGES[code] ?? flowErrorMessage(result.body, result.status);
+    await recordMembersState(supabase, companyId, members, "error", message);
+    return { ok: false, code, message, status: result.status, pending, members_count: members.length };
+  }
+  await recordMembersState(supabase, companyId, members, "synced", null);
+  return {
+    ok: true, code: null, pending, members_count: members.length,
+    message: pending.length
+      ? `Membros sincronizados. ${pending.length} pessoa(s) com permissão do Flow estão pendentes de acesso (sem e-mail de login no Booking).`
+      : "Membros do Flow sincronizados a partir das permissões do Booking.",
+  };
+}
+
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
@@ -277,16 +398,16 @@ serve(async (req) => {
     const supabaseClient = createClient(supabaseUrl, supabaseServiceRoleKey);
 
     const authHeader = req.headers.get("Authorization");
-    if (!authHeader) return json({ error: "Missing Authorization header" }, 401);
+    if (!authHeader) return json({ success: false, error: "unauthorized", code: "unauthorized", message: "Sua sessão expirou. Entre de novo e tente outra vez." }, 401);
 
     const { data: { user }, error: authError } = await supabaseClient.auth.getUser(authHeader.replace("Bearer ", ""));
-    if (authError || !user) return json({ error: "Unauthorized", details: authError }, 401);
+    if (authError || !user) return json({ success: false, error: "unauthorized", code: "unauthorized", message: "Sua sessão expirou. Entre de novo e tente outra vez." }, 401);
 
     const body = await req.json();
     const { action } = body;
 
     async function requireSettingsPermission(companyId: string) {
-      if (!companyId) return json({ error: "Missing company_id" }, 400);
+      if (!companyId) return json({ success: false, error: "missing_company", code: "missing_company", message: "Empresa não informada." }, 400);
       const permission = await checkEmployeePermission(
         supabaseClient,
         user.id,
@@ -297,7 +418,7 @@ serve(async (req) => {
       return null;
     }
 
-    if (["save", "disconnect", "flow-fetch", "sync", "save-config", "sign-embed-token", "sync-plan", "binding-get", "binding-set", "binding-delete"].includes(action)) {
+    if (["save", "disconnect", "flow-fetch", "sync", "sync-members", "save-config", "sign-embed-token", "sync-plan", "binding-get", "binding-set", "binding-delete"].includes(action)) {
       const permissionResponse = await requireSettingsPermission(body.company_id);
       if (permissionResponse) return permissionResponse;
     }
@@ -419,7 +540,7 @@ serve(async (req) => {
       if (!allowed.test(path)) return json({ error: "Path not allowed" }, 400);
 
       const integ = await loadIntegration(company_id);
-      if (!integ) return json({ error: "not_connected", message: "Integração do Flow não conectada." }, 400);
+      if (!integ) return json({ success: false, error: "not_connected", code: "not_connected", message: FLOW_ERROR_MESSAGES.not_connected }, 400);
       if ((integ as any).invalidFormat) {
         return json({ error: "flow_key_invalid_format", code: "invalid_format",
           message: FLOW_ERROR_MESSAGES.invalid_format }, 400);
@@ -443,7 +564,7 @@ serve(async (req) => {
       const { company_id } = body;
       if (!company_id) return json({ error: "Missing company_id" }, 400);
       const integ = await loadIntegration(company_id);
-      if (!integ) return json({ error: "not_connected", message: "Integração do Flow não conectada." }, 400);
+      if (!integ) return json({ success: false, error: "not_connected", code: "not_connected", message: FLOW_ERROR_MESSAGES.not_connected }, 400);
       if ((integ as any).invalidFormat) {
         return json({ error: "flow_key_invalid_format", code: "invalid_format",
           message: FLOW_ERROR_MESSAGES.invalid_format }, 400);
@@ -473,7 +594,29 @@ serve(async (req) => {
         })
         .eq("company_id", company_id);
 
-      return json({ success: true, workspace, scopes });
+      const membersSync = await syncFlowMembers(supabaseClient, company_id, integ);
+      return json({
+        success: true, workspace, scopes,
+        members_sync: membersSync,
+        ...(membersSync.ok ? {} : { warning: membersSync.message }),
+      });
+    }
+
+    // ─── SYNC-MEMBERS: lista completa derivada das permissões ────────────
+    if (action === "sync-members") {
+      const { company_id } = body;
+      if (!company_id) return json({ success: false, error: "missing_company", code: "missing_company", message: "Empresa não informada." }, 400);
+      const integ = await loadIntegration(company_id);
+      if (!integ) return json({ success: false, error: "not_connected", code: "not_connected", message: FLOW_ERROR_MESSAGES.not_connected }, 400);
+      if ((integ as any).invalidFormat) {
+        return json({ success: false, error: "flow_key_invalid_format", code: "invalid_format",
+          message: FLOW_ERROR_MESSAGES.invalid_format }, 400);
+      }
+      const membersSync = await syncFlowMembers(supabaseClient, company_id, integ);
+      return json(
+        { success: membersSync.ok, ...membersSync, ...(membersSync.ok ? {} : { error: membersSync.code }) },
+        membersSync.ok ? 200 : (membersSync.status && membersSync.status >= 400 ? membersSync.status : 502),
+      );
     }
 
     // ─── SAVE-CONFIG: persiste instância + bot padrão selecionados ────────
@@ -606,9 +749,10 @@ serve(async (req) => {
       return json({ success: true, ...(result ?? {}) });
     }
 
-    return json({ error: "Invalid action" }, 400);
+    return json({ success: false, error: "invalid_action", code: "invalid_action", message: "Ação inválida para a integração do Flow." }, 400);
   } catch (error) {
     console.error("Error:", error);
-    return json({ error: (error as Error).message }, 500);
+    return json({ success: false, error: "flow_internal_error", code: "flow_internal_error",
+      message: "Não foi possível concluir a operação com o Flow agora. Tente de novo em instantes." }, 500);
   }
 });
