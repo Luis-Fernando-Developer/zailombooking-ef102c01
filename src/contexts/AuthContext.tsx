@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, ReactNode } from 'react';
 import { User, Session } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabaseClient';
 
@@ -31,30 +31,37 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    // Set up auth state listener FIRST
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      (event, currentSession) => {
-        console.log('[AuthContext] onAuthStateChange:', event);
-        setSession(currentSession);
-        setUser(currentSession?.user ?? null);
-        setLoading(false);
-      }
-    );
+  const identityRef = useRef<string | null>(null);
 
-    // THEN check for existing session
-    supabase.auth.getSession().then(({ data: { session: existingSession } }) => {
-      console.log('[AuthContext] getSession:', existingSession ? 'found' : 'none');
-      setSession(existingSession);
-      setUser(existingSession?.user ?? null);
-      setLoading(false);
-    });
-
-    return () => subscription.unsubscribe();
+  // Voltar para a aba dispara TOKEN_REFRESHED no Supabase. Isso NÃO pode
+  // trocar a identidade do usuário nem remontar a tela (perdia formulário
+  // digitado ao buscar uma chave em outra janela): só atualiza estado
+  // quando quem está logado muda de verdade (login/logout/troca de conta).
+  const applySession = useCallback((currentSession: Session | null) => {
+    const nextUser = currentSession?.user ?? null;
+    const identity = nextUser ? `${nextUser.id}:${nextUser.email ?? ''}` : null;
+    if (identity !== identityRef.current) {
+      identityRef.current = identity;
+      setSession(currentSession);
+      setUser(nextUser);
+    }
+    setLoading(false);
   }, []);
 
+  useEffect(() => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(
+      (_event, currentSession) => applySession(currentSession)
+    );
+    supabase.auth.getSession().then(({ data: { session: existingSession } }) => {
+      applySession(existingSession);
+    });
+    return () => subscription.unsubscribe();
+  }, [applySession]);
+
+  const value = useMemo(() => ({ user, session, loading }), [user, session, loading]);
+
   return (
-    <AuthContext.Provider value={{ user, session, loading }}>
+    <AuthContext.Provider value={value}>
       {children}
     </AuthContext.Provider>
   );

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import { User } from '@supabase/supabase-js';
 
@@ -55,12 +55,20 @@ export function usePermissions(companyId?: string, user?: User | null) {
   const [permissions,setPermissions] = useState<PermissionLevel|null>(null);
   const [loading,setLoading] = useState(true);
 
+  const userId = user?.id;
+  const userEmail = user?.email;
+  const loadedKeyRef = useRef<string | null>(null);
+
   const fetchPermissions = useCallback(async () => {
-    if (!user || !companyId) {
+    if (!userId || !companyId) {
+      loadedKeyRef.current = null;
       setUserRole(null); setEmployeeId(null); setPermissionCodes(new Set());
       setPermissions(null); setLoading(false); return;
     }
-    setLoading(true);
+    // Refetch do mesmo usuário/empresa (ex.: voltar para a aba) é silencioso:
+    // mantém permissões e tela montadas, sem spinner que desmonta a página.
+    const key = `${companyId}:${userId}`;
+    if (loadedKeyRef.current !== key) setLoading(true);
     try {
       // Resolve company ownership before employee permissions. The owner is
       // never dependent on an employees row or permission assignments.
@@ -100,11 +108,14 @@ export function usePermissions(companyId?: string, user?: User | null) {
       setPermissions(buildPermissionLevel(codes));
     } catch (error) {
       console.error('Error fetching employee permissions:', error);
-      setUserRole(null); setEmployeeId(null); setPermissionCodes(new Set()); setPermissions(null);
+      if (loadedKeyRef.current !== key) {
+        setUserRole(null); setEmployeeId(null); setPermissionCodes(new Set()); setPermissions(null);
+      }
     } finally {
+      loadedKeyRef.current = key;
       setLoading(false);
     }
-  }, [companyId,user]);
+  }, [companyId,userId,userEmail]);
 
   useEffect(() => { fetchPermissions(); }, [fetchPermissions]);
 

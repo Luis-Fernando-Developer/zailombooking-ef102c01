@@ -1,4 +1,4 @@
-import { ReactNode, useEffect, useState } from 'react';
+import { ReactNode, useEffect, useRef, useState } from 'react';
 import { useLocation, useParams } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePermissions } from '@/hooks/use-permissions';
@@ -59,7 +59,12 @@ export const RequireRole = ({ children }: RequireRoleProps) => {
   const allowed = permissions.hasPermission('*') ||
     (required ? routePermissions[required].some((code) => permissions.hasPermission(code)) : false);
 
-  if (authLoading || !companyId || permissions.loading) {
+  // Já entrou uma vez nesta rota: revalidação em segundo plano nunca
+  // troca a página pelo spinner (isso desmontava e perdia o digitado).
+  const enteredRef = useRef(false);
+  if (user && allowed && !permissions.loading) enteredRef.current = true;
+
+  if (!enteredRef.current && (authLoading || !companyId || permissions.loading)) {
     return <div className="min-h-screen flex items-center justify-center bg-background"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div>;
   }
   if (!user || !allowed) {

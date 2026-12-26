@@ -86,7 +86,18 @@ import ConfirmOwnerCompany from "./pages/business/ConfirmOwnerCompany";
 import NotFound from "./pages/NotFound";
 import { CompanyAwareRouter } from "@/components/CompanyAwareRouter";
 
-const queryClient = new QueryClient();
+// Voltar para a aba não recarrega a tela: dado fresco por 1 min e refetch
+// de foco só do que venceu, em silêncio (sem apagar o que está na tela).
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 60_000,
+      gcTime: 10 * 60_000,
+      refetchOnWindowFocus: true,
+      refetchOnReconnect: true,
+    },
+  },
+});
 
 const App = () => (
   <QueryClientProvider client={queryClient}>
