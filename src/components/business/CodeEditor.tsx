@@ -42,14 +42,14 @@ export function CodeEditor({ code, onChange, onSave }: CodeEditorProps) {
 </section>`.trim();
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center justify-between">
-          <span className="flex items-center gap-2">
-            <Code className="w-5 h-5" />
+    <Card className="w-full max-w-full min-w-0 overflow-hidden">
+      <CardHeader className="px-4 sm:px-6">
+        <CardTitle className="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <span className="flex min-w-0 items-center gap-2 break-words text-lg leading-tight sm:text-xl">
+            <Code className="h-5 w-5 shrink-0" />
             Editor de Código Personalizado
           </span>
-          <div className="flex gap-2">
+          <div className="flex w-full gap-2 sm:w-auto">
             <Button
               size="sm"
               variant="outline"
@@ -65,14 +65,14 @@ export function CodeEditor({ code, onChange, onSave }: CodeEditorProps) {
           </div>
         </CardTitle>
       </CardHeader>
-      <CardContent>
+      <CardContent className="min-w-0 px-4 sm:px-6">
         {!showPreview ? (
           <div className="space-y-4">
             <Textarea
               value={code || defaultCode}
               onChange={(e) => onChange(e.target.value)}
               placeholder={defaultCode}
-              className="font-mono text-sm min-h-[400px] resize-none"
+              className="min-h-[320px] w-full min-w-0 resize-y overflow-x-auto whitespace-pre font-mono text-xs leading-relaxed sm:min-h-[400px] sm:text-sm" wrap="off" spellCheck={false}
             />
             <div className="text-xs text-muted-foreground space-y-1">
               <p>• Use HTML válido (não JSX/React)</p>
@@ -82,7 +82,7 @@ export function CodeEditor({ code, onChange, onSave }: CodeEditorProps) {
             </div>
           </div>
         ) : (
-          <div className="border rounded-lg p-4 min-h-[400px] bg-muted/50">
+          <div className="min-h-[320px] min-w-0 overflow-hidden rounded-lg border bg-muted/50 p-4 sm:min-h-[400px]">
             <div className="text-center text-muted-foreground">
               <p className="mb-2">Preview da Seção Personalizada</p>
               <p className="text-xs">

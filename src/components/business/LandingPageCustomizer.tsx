@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import type { User } from "@supabase/supabase-js";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -32,6 +32,14 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
   const [saving, setSaving] = useState(false);
   const [previewDevice, setPreviewDevice] = useState<"desktop" | "tablet" | "mobile">("desktop");
   const [authUser, setAuthUser] = useState<User | null>(null);
+  const previewWrapRef = useRef<HTMLDivElement>(null);
+  const [previewWrapWidth, setPreviewWrapWidth] = useState(0);
+  useEffect(() => {
+    const el = previewWrapRef.current; if (!el) return;
+    const ro = new ResizeObserver(() => setPreviewWrapWidth(el.clientWidth));
+    ro.observe(el); setPreviewWrapWidth(el.clientWidth);
+    return () => ro.disconnect();
+  }, [customization]);
   const { toast } = useToast();
   const { hasPermission, loading: permissionsLoading } = usePermissions(companyId, authUser);
 
@@ -136,6 +144,35 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
     }
   };
 
+  const deviceWidth = previewDevice === "desktop" ? 1280 : previewDevice === "tablet" ? 768 : 390;
+  const previewScale = previewWrapWidth ? Math.min(1, previewWrapWidth / deviceWidth) : 1;
+  const previewHtml = useMemo(() => {
+    if (!customization) return "";
+    const c: any = customization;
+    const esc = (v: any) => String(v ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;");
+    const heroBg = c.hero?.background_type === "gradient" && c.hero?.background_gradient
+      ? `linear-gradient(${c.hero.background_gradient.angle ?? 135}deg, ${(c.hero.background_gradient.colors||[]).join(",")})`
+      : (c.hero?.background_color || "#3b82f6");
+    const extra = String(c.extra?.custom_css || "").replace(/<script[\s\S]*?<\/script>/gi, "");
+    return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+      *{box-sizing:border-box}body{margin:0;font-family:${esc(c.body?.font_family||"Inter")},sans-serif;background:${esc(c.body?.background_color||"#fff")}}
+      header{padding:16px 24px;background:${esc(c.header?.background_color||"#3b82f6")};color:${esc(c.header?.menu_typography?.color||"#fff")};display:flex;justify-content:space-between;align-items:center}
+      .hero{padding:64px 24px;text-align:center;background:${heroBg};color:${esc(c.hero?.title_typography?.color||"#fff")}}
+      .hero h1{font-size:${Number(c.hero?.title_typography?.size)||48}px;margin:0 0 12px}.hero p{font-size:${Number(c.hero?.description_typography?.size)||18}px;color:${esc(c.hero?.description_typography?.color||"#e2e8f0")}}
+      .btn{display:inline-block;margin-top:16px;padding:12px 24px;border-radius:8px;background:${esc(c.hero?.buttons?.background_color||"#fff")};color:${esc(c.hero?.buttons?.typography?.color||"#3b82f6")};font-weight:600}
+      section{padding:48px 24px}section h2{text-align:center}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;max-width:1000px;margin:24px auto}
+      .card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:20px;text-align:center}
+      footer{padding:24px;text-align:center;background:${esc(c.footer?.background_color||"#1e293b")};color:${esc(c.footer?.typography?.color||"#fff")}}
+      @media(max-width:700px){.grid{grid-template-columns:1fr}.hero h1{font-size:32px}}
+    </style></head><body>
+      <header><strong>Sua Empresa</strong><span>Início&nbsp;&nbsp;Serviços&nbsp;&nbsp;Profissionais</span></header>
+      ${c.hero?.show === false ? "" : `<div class="hero"><h1>${esc(c.hero?.title_typography?.text||"Agendamentos Inteligentes")}</h1><p>${esc(c.hero?.description_typography?.text||"")}</p><span class="btn">${esc(c.hero?.buttons?.typography?.text||"Agendar Agora")}</span></div>`}
+      <section style="background:${esc(c.services?.background_color||"#f8fafc")}"><h2>${esc(c.services?.title_typography?.text||"Nossos Serviços")}</h2><div class="grid"><div class="card">Serviço 1</div><div class="card">Serviço 2</div><div class="card">Serviço 3</div></div></section>
+      <section style="background:${esc(c.professionals?.background_color||"#fff")}"><h2>${esc(c.professionals?.title_typography?.text||"Profissionais")}</h2><div class="grid"><div class="card">Profissional 1</div><div class="card">Profissional 2</div><div class="card">Profissional 3</div></div></section>
+      ${extra}
+      <footer>Sua Empresa</footer></body></html>`;
+  }, [customization]);
+
   if (permissionsLoading) return <div className="p-8 text-center">Carregando permissões...</div>;
   if (!hasPermission('settings.view_landing_page')) return null;
   if (loading) return <div className="p-8 text-center">Carregando...</div>;
@@ -155,10 +192,17 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
             <Button variant={previewDevice === "tablet" ? "secondary" : "ghost"} size="icon" onClick={() => setPreviewDevice("tablet")}><Tablet className="w-4 h-4" /></Button>
             <Button variant={previewDevice === "mobile" ? "secondary" : "ghost"} size="icon" onClick={() => setPreviewDevice("mobile")}><Smartphone className="w-4 h-4" /></Button>
           </div>
-          <Button className="min-w-0 flex-1 sm:flex-none" onClick={saveCustomization} disabled={saving || isLocked}><Save className="w-4 h-4 mr-2" />{saving ? "Salvando..." : "Salvar"}</Button>
+          <span className="text-xs text-muted-foreground">{deviceWidth}px</span>
         </div>
       </CardHeader>
       <CardContent className="min-w-0 px-4 sm:px-6">
+        <div ref={previewWrapRef} className="mb-4 w-full min-w-0 overflow-hidden rounded-lg border bg-muted/40">
+          <div style={{ height: 560 * previewScale }} className="relative w-full overflow-hidden">
+            <iframe title="Pré-visualização da landing page" sandbox="" srcDoc={previewHtml}
+              style={{ width: deviceWidth, height: 560, transform: `scale(${previewScale})`, transformOrigin: "top left" }}
+              className="absolute left-0 top-0 border-0 bg-white" />
+          </div>
+        </div>
         <Tabs defaultValue="body" className="min-w-0">
           <TabsList className="grid h-auto w-full grid-cols-3 gap-1 sm:grid-cols-5 lg:grid-cols-9">
             <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="body">Corpo</TabsTrigger>
@@ -182,6 +226,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
           <TabsContent value="steps" className="pt-4"><StepsSettings config={customization.steps || defaultStepsConfig} onChange={(val) => setCustomization({ ...customization, steps: val })} disabled={isLocked} /></TabsContent>
           <TabsContent value="extra" className="pt-4"><CodeEditor code={customization.extra.custom_css} onChange={(val) => setCustomization({ ...customization, extra: { ...customization.extra, custom_css: val } })} onSave={saveCustomization} /></TabsContent>
         </Tabs>
+        <Button className="mt-4 w-full sm:w-auto" onClick={saveCustomization} disabled={saving || isLocked}><Save className="w-4 h-4 mr-2" />{saving ? "Salvando..." : "Salvar"}</Button>
       </CardContent>
     </Card>
   );
