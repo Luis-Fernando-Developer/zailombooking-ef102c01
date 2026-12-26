@@ -77,7 +77,7 @@ begin
  if exists(select 1 from information_schema.columns where table_schema='public' and table_name='clients' and column_name='is_active') then
    execute 'update public.clients set is_active=false where id=$1' using r.client_id; end if;
  for col in select column_name from information_schema.columns where table_schema='public' and table_name='bookings'
-   and column_name in('client_name','client_email','client_phone','customer_name','customer_email','customer_phone','notes') loop
+   and column_name in('client_name','client_email','client_phone','notes') loop
    stmt:=format('update public.bookings set %I=%s where client_id=$1 and company_id=$2',col,case when col like '%name' then '''Cliente anonimizado''' else 'null' end);
    execute stmt using r.client_id,r.company_id;
  end loop;
@@ -97,7 +97,7 @@ alter table public.company_leads add column if not exists status text not null d
  check(status in('new','contacted','qualified','converted','lost'));
 drop policy if exists company_leads_select on public.company_leads;
 create policy company_leads_select on public.company_leads for select to authenticated
- using(public.is_company_owner(company_id) or public.user_has_company_permission(company_id,'marketing.view') or public.user_has_company_permission(company_id,'settings.view_landing_page'));
+ using(public.is_company_owner(company_id) or public.user_has_company_permission(company_id,'marketing.view'));
 create or replace function public.update_company_lead_status(p_lead_id uuid,p_status text)
 returns void language plpgsql security definer set search_path=public as $$
 declare v_company uuid;

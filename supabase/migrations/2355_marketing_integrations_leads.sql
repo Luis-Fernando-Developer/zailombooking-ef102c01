@@ -3,12 +3,14 @@ create table if not exists public.company_leads(
  id uuid primary key default gen_random_uuid(), company_id uuid not null references public.companies(id) on delete cascade,
  name text not null check(char_length(name) between 2 and 120), phone text not null check(char_length(phone) between 8 and 25),
  email text check(email is null or char_length(email)<=160), message text check(message is null or char_length(message)<=1000),
- consent_at timestamptz not null, source text, created_at timestamptz not null default now());
+ consent_at timestamptz not null, source text,
+ status text not null default 'new' check(status in('new','contacted','qualified','converted','lost')),
+ created_at timestamptz not null default now());
 create index if not exists company_leads_company_created_idx on public.company_leads(company_id,created_at desc);
 alter table public.company_leads enable row level security;
 drop policy if exists company_leads_select on public.company_leads;
 create policy company_leads_select on public.company_leads for select to authenticated
- using(public.is_company_owner(company_id) or public.user_has_company_permission(company_id,'settings.view_landing_page'));
+ using(public.is_company_owner(company_id) or public.user_has_company_permission(company_id,'marketing.view'));
 revoke all on public.company_leads from anon,authenticated; grant select on public.company_leads to authenticated;
 
 create or replace function public.submit_company_lead(p_company_id uuid,p_name text,p_phone text,p_email text,p_message text,p_consent boolean,p_honeypot text,p_elapsed_ms int,p_source text)
