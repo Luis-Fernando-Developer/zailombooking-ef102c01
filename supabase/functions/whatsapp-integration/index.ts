@@ -1314,7 +1314,7 @@ serve(async (req) => {
         }
       }
       const okCount = results.filter((r) => r.ok).length;
-      if (campaignId && results.length) {
+      if (campaignId && results.length||sentPhones.size) {
         await supabase.from("marketing_campaign_whatsapp_sends").upsert(
           results.map((r) => ({ campaign_id: campaignId, company_id, phone: r.to.replace(/\D/g, ""), status: r.ok ? "sent" : "failed", error: r.error ?? null })),
           { onConflict: "campaign_id,phone" },
