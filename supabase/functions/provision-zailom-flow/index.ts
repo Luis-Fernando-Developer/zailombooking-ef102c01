@@ -376,6 +376,9 @@ serve(async (req) => {
       reprovision,
       ...(validPasswordHash ? { password_hash: validPasswordHash } : {}),
       display_name: full_name || display_name || slug,
+      // Nome do workspace no Flow = nome da empresa, nunca e-mail da pessoa.
+      company_name: flowMembers?.company?.name || display_name || slug,
+      workspace_name: flowMembers?.company?.name || display_name || slug,
       slug,
       company_id,
       access_host: flowAccessHost,
