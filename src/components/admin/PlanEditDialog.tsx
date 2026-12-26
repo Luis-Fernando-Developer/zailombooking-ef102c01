@@ -19,6 +19,11 @@ export interface PlanLimitRow {
   max_integrations: number;
   max_whatsapp_instances: number;
   white_label: boolean;
+  email_transactional_month?: number;
+  email_marketing_month?: number;
+  email_package_size?: number;
+  email_package_price_cents?: number;
+  email_overage_cents_per_email?: number;
 }
 
 interface Props {
@@ -44,6 +49,11 @@ const LABEL: Record<string, string> = {
   max_bookings_month: "Agendamentos / mes",
   max_chatbots: "Chatbots",
   max_chatbot_messages: "Mensagens / mes",
+  email_transactional_month: "E-mails transacionais / mes (provedor Zailom)",
+  email_marketing_month: "E-mails marketing / mes (provedor Zailom)",
+  email_package_size: "Tamanho do pacote extra de e-mails",
+  email_package_price_cents: "Preco do pacote extra (centavos)",
+  email_overage_cents_per_email: "Excedente por e-mail (centavos)",
   max_integrations: "Integracoes",
   max_whatsapp_instances: "Instancias WhatsApp",
 };
@@ -79,6 +89,11 @@ export function PlanEditDialog({ plan, open, onOpenChange, onSaved }: Props) {
         max_integrations: form.max_integrations,
         max_whatsapp_instances: form.max_whatsapp_instances,
         white_label: form.white_label,
+        email_transactional_month: form.email_transactional_month ?? 500,
+        email_marketing_month: form.email_marketing_month ?? 100,
+        email_package_size: form.email_package_size ?? 1000,
+        email_package_price_cents: form.email_package_price_cents ?? 1990,
+        email_overage_cents_per_email: form.email_overage_cents_per_email ?? 3,
       })
       .eq("plan_id", form.plan_id);
     setSaving(false);
@@ -110,7 +125,7 @@ export function PlanEditDialog({ plan, open, onOpenChange, onSaved }: Props) {
           <div className="grid md:grid-cols-2 gap-4">
             {NUMERIC_FIELDS.map((k) => {
               const value = form[k] as number;
-              const unlimited = value === -1;
+              const unlimited = value === -1 && !String(k).startsWith("email_");
               return (
                 <div key={k} className="p-3 rounded-lg border border-primary/10 bg-black/10">
                   <div className="flex items-center justify-between mb-2">

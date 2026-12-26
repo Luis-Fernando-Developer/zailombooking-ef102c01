@@ -9,6 +9,7 @@ import { RequireRole } from "@/components/business/RequireRole";
 import { RequireSuperAdmin } from "@/components/admin/RequireSuperAdmin";
 import LandingPage from "./pages/LandingPage";
 import Policies from "./pages/Policies";
+import EmailUnsubscribe from "./pages/EmailUnsubscribe";
 import ApiDocs, { ENDPOINTS as API_ENDPOINTS } from "./pages/ApiDocs";
 import ApiDocsSwagger from "./pages/ApiDocsSwagger";
 import ApiAiIntegration from "./pages/ApiAiIntegration";
@@ -118,6 +119,7 @@ const App = () => (
             <Route path="/api-docs/swagger" element={<ApiDocsSwagger endpoints={API_ENDPOINTS} />} />
             <Route path="/api-reference" element={<ApiDocs />} />
             <Route path="/politicas/:type" element={<Policies />} />
+            <Route path="/descadastro-email" element={<EmailUnsubscribe />} />
             <Route path="/signup" element={<SignUp />} />
             <Route path="/signup/aguardando/:companyId" element={<SignupPending />} />
             <Route path="/login" element={<CompanyLoginEntry />} />

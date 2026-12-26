@@ -49,6 +49,8 @@ export function Pricing() {
             '1 Chatbot básico',
             '1 conexão para whatsapp',
             '700 Mensagens por mes',
+            '500 e-mails transacionais/mes + 100 de marketing',
+            'Provedor de e-mail proprio sem taxa extra',
             'Suporte por email'
           ] 
         },
@@ -66,6 +68,8 @@ export function Pricing() {
             '3 Chatbots inclusos',
             '3 conexões para whatsapp',
             '5.000 Mensagens por mes',
+            '2.000 e-mails transacionais/mes + 1.000 de marketing',
+            'Provedor de e-mail proprio sem taxa extra',
             'Relatórios avançados',
             'Suporte prioritário'
           ] 
@@ -84,6 +88,8 @@ export function Pricing() {
             'Chatbots Ilimitados',
             'Conexões para whatsapp Ilimitadas',
             'Mensagens por mes Ilimitadas',
+            '10.000 e-mails transacionais/mes + 5.000 de marketing',
+            'Provedor de e-mail proprio sem taxa extra',
             'API Completa',
             'Gerente de conta dedicado'
           ] 

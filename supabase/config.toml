@@ -63,3 +63,6 @@ verify_jwt = false
 
 [functions.company-ownership]
 verify_jwt = false
+
+[functions.company-email]
+verify_jwt = false

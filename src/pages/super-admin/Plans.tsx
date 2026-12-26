@@ -90,6 +90,8 @@ export default function SuperAdminPlans() {
                           <LimitLine label="Mensagens / mes" v={p.max_chatbot_messages} />
                           <LimitLine label="Integracoes" v={p.max_integrations} />
                           <LimitLine label="Instancias WhatsApp" v={p.max_whatsapp_instances} />
+                          <LimitLine label="E-mails transacionais / mes" v={p.email_transactional_month} />
+                          <LimitLine label="E-mails marketing / mes" v={p.email_marketing_month} />
                         </CardContent>
                       </Card>
                     ))}
