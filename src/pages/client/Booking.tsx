@@ -998,6 +998,35 @@ export default function ClientBooking() {
     }));
   };
 
+  const colorLuminance = (value?: string) => {
+    const raw = (String(value || '').trim().toLowerCase().match(/#[0-9a-f]{3,6}|rgba?\([^)]+\)|hsla?\([^)]+\)|black|white/)?.[0] || '');
+    const hex = raw.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+    if (hex) {
+      const h = hex[1].length === 3 ? hex[1].split('').map(c => c + c).join('') : hex[1];
+      const [r, g, b] = [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+    const rgb = raw.match(/^rgba?\(\s*(\d+(?:\.\d+)?)[, ]+(\d+(?:\.\d+)?)[, ]+(\d+(?:\.\d+)?)/);
+    if (rgb) return (0.2126 * Number(rgb[1]) + 0.7152 * Number(rgb[2]) + 0.0722 * Number(rgb[3])) / 255;
+    const hsl = raw.match(/^hsla?\(\s*[\d.]+(?:deg)?[, ]+[\d.]+%[, ]+([\d.]+)%/);
+    if (hsl) return Number(hsl[1]) / 100;
+    if (raw === 'black') return 0;
+    if (raw === 'white') return 1;
+    return null;
+  };
+  const readableOn = (background?: string, preferred?: string) => {
+    const bg = colorLuminance(background);
+    const fg = colorLuminance(preferred);
+    if (bg == null) return preferred;
+    if (bg <= 0.35) return fg != null && fg >= 0.65 ? preferred : '#f8fafc';
+    if (bg >= 0.65) return fg != null && fg <= 0.35 ? preferred : '#0f172a';
+    return preferred;
+  };
+  const cardBackground = (section: "services" | "professionals") => {
+    const styles: Record<string, any> = { ...getCardStyles(customization?.[section]?.cards) };
+    return styles.backgroundColor || styles.background || customStyles["--cards-background"] || '#ffffff';
+  };
+
   const stepCardStyles = (section: "services" | "professionals"): Record<string, any> => {
     const cfg = customization?.[section]?.cards;
     const styles: Record<string, any> = { ...getCardStyles(cfg) };
@@ -1008,13 +1037,19 @@ export default function ClientBooking() {
     if (!styles.fontFamily && customStyles["--font-family"]) {
       styles.fontFamily = customStyles["--font-family"];
     }
+    // Fundo preto da personalização nunca herda fonte preta do container.
+    styles.color = readableOn(cardBackground(section), styles.color || customStyles["--font-color"]);
     return styles;
   };
 
   const stepCardTypography = (
     section: "services" | "professionals",
     key: "title_typography" | "description_typography" | "price_typography"
-  ) => getTypographyStyles(customization?.[section]?.cards?.[key], customization?.body);
+  ) => {
+    const style: Record<string, any> = { ...getTypographyStyles(customization?.[section]?.cards?.[key], customization?.body) };
+    style.color = readableOn(cardBackground(section), style.color || customStyles["--font-color"]);
+    return style;
+  };
 
   const customStyles = generateCustomStyles();
 
@@ -1026,13 +1061,7 @@ export default function ClientBooking() {
   const cfgLogin = steps.login || {};
   const cfgConfirm = steps.confirmation || {};
 
-  const luminance = (hex?: string) => {
-    const m = String(hex || '').trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
-    if (!m) return null;
-    const h = m[1].length === 3 ? m[1].split('').map(c => c + c).join('') : m[1];
-    const [r, g, b] = [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  };
+  const luminance = colorLuminance;
   const stepContainerBase = (cfg: any): React.CSSProperties => {
     const bg = cfg?.container_background_type === 'gradient' && cfg?.container_background_gradient
       ? `linear-gradient(${cfg.container_background_gradient.angle || 0}deg, ${cfg.container_background_gradient.colors?.join(', ') || ''})`
@@ -1041,7 +1070,7 @@ export default function ClientBooking() {
     // Fundo claro nunca pode herdar texto branco da personalização (confirmação ilegível).
     return {
       background: bg,
-      color: lum != null && lum > 0.55 ? '#0f172a' : undefined,
+      color: lum != null && lum > 0.55 ? '#0f172a' : lum != null && lum <= 0.35 ? '#f8fafc' : undefined,
       borderRadius: cfg?.container_border_radius != null ? `${cfg.container_border_radius}px` : '12px',
     };
   };
@@ -1053,10 +1082,7 @@ export default function ClientBooking() {
 
   const stepTitleStyle = (cfg: any, containerCfg?: any): React.CSSProperties => {
     const style: any = { ...getTypographyStyles(cfg, customization?.body) };
-    const bgLum = luminance(containerCfg?.container_background_color || '#ffffff');
-    const fgLum = luminance(style.color);
-    if (bgLum != null && bgLum > 0.55 && (fgLum == null || fgLum > 0.55)) style.color = '#0f172a';
-    if (bgLum != null && bgLum <= 0.35 && fgLum != null && fgLum <= 0.35) style.color = '#f8fafc';
+    style.color = readableOn(containerCfg?.container_background_color || '#ffffff', style.color);
     return style;
   };
   const stepCheckColor = (cfg: any) => cfg?.check_color || '#3b82f6';
@@ -1342,7 +1368,7 @@ export default function ClientBooking() {
                           availableDate.toDateString() === date.toDateString()
                         );
                       }}
-                      className="rounded-xl border-2 border-primary/30 bg-background/50 p-4 md:p-6 shadow-lg [&_.rdp-months]:justify-center [&_table]:w-full [&_.rdp-cell]:h-12 [&_.rdp-cell]:w-12 md:[&_.rdp-cell]:h-14 md:[&_.rdp-cell]:w-14 [&_.rdp-head_cell]:w-12 md:[&_.rdp-head_cell]:w-14 [&_button]:h-11 [&_button]:w-11 md:[&_button]:h-12 md:[&_button]:w-12 [&_button]:text-base [&_.rdp-caption_label]:text-lg [&_.rdp-nav_button]:h-9 [&_.rdp-nav_button]:w-9"
+                      className="rounded-xl border-2 border-primary/30 bg-black/5 p-4 md:p-6 shadow-lg [&_.rdp-months]:justify-center [&_table]:w-full [&_.rdp-cell]:h-12 [&_.rdp-cell]:w-12 md:[&_.rdp-cell]:h-14 md:[&_.rdp-cell]:w-14 [&_.rdp-head_cell]:w-12 md:[&_.rdp-head_cell]:w-14 [&_button]:h-11 [&_button]:w-11 md:[&_button]:h-12 md:[&_button]:w-12 [&_button]:text-base [&_.rdp-caption_label]:text-lg [&_.rdp-nav_button]:h-9 [&_.rdp-nav_button]:w-9"
                     />
                     <style>{`
                       .rdp-day_available:not(.rdp-day_selected) {
@@ -1431,7 +1457,7 @@ export default function ClientBooking() {
                           style={{
                             borderRadius: cfgSlots.slot_border_radius != null ? `${cfgSlots.slot_border_radius}px` : '8px',
                             background: isSelected ? (cfgSlots.slot_selected_color || '#3b82f6') : (customStyles["--cards-background"] || '#ffffff'),
-                            color: isSelected ? '#ffffff' : undefined,
+                            color: isSelected ? readableOn(cfgSlots.slot_selected_color || '#3b82f6', '#ffffff') : readableOn(customStyles["--cards-background"] || '#ffffff', customStyles["--font-color"]),
                             fontFamily: customStyles["--font-family"],
                           }}
                         >
@@ -1475,7 +1501,7 @@ export default function ClientBooking() {
               </CardHeader>
               <CardContent >
                 <div className="space-y-4">
-                  <div className="bg-background/30 p-4 rounded-lg space-y-2">
+                  <div className="bg-black/5 p-4 rounded-lg space-y-2">
                     <div className="flex justify-between">
                       <span className="text-muted-foreground">Serviço:</span>
                       <span className="font-medium" style={{
@@ -1675,7 +1701,7 @@ export default function ClientBooking() {
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div className="bg-background/50 p-4 rounded-lg space-y-2">
+              <div className="bg-black/5 p-4 rounded-lg space-y-2">
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Serviço:</span>
                   <span className="font-medium">{selectedService?.name}</span>

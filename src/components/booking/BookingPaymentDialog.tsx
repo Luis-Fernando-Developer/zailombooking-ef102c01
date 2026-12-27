@@ -97,6 +97,10 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
   const [loading, setLoading] = useState(false);
   const [payment, setPayment] = useState<any>(null);
   const [isPaid, setIsPaid] = useState(false);
+  // Pagamento recebido NÃO é agendamento confirmado: sucesso/redirect só
+  // depois que onPaid cria/confirma o booking no servidor.
+  const [confirmingBooking, setConfirmingBooking] = useState(false);
+  const [bookingConfirmed, setBookingConfirmed] = useState(false);
   // Desfecho terminal sem pagamento (cancelado/falho/estornado): para o
   // polling e avisa, em vez de aguardar confirmação para sempre.
   const [outcome, setOutcome] = useState<string | null>(null);
@@ -154,6 +158,28 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
     return () => clearInterval(timer);
   }, [holdExpiresAt, open]);
 
+  const finishPaidBooking = async (paymentId: string, paidHoldId: string | null) => {
+    setIsPaid(true);
+    setConfirmingBooking(true);
+    setOutcome(null);
+    try {
+      const done = await onPaid(paymentId, paidHoldId);
+      if (done) {
+        setBookingConfirmed(true);
+        toast({ title: "Pagamento confirmado!", description: "Seu agendamento foi validado." });
+        setTimeout(() => onClose(), 800);
+        return true;
+      }
+      setOutcome("Pagamento recebido, mas o agendamento ainda não foi concluído. Não pague de novo: toque em Concluir agendamento.");
+      return false;
+    } catch {
+      setOutcome("Pagamento recebido, mas o agendamento ainda não foi concluído. Não pague de novo: toque em Concluir agendamento.");
+      return false;
+    } finally {
+      setConfirmingBooking(false);
+    }
+  };
+
   useEffect(() => {
   if (!payment?.id || isPaid || outcome || !open) return;
 
@@ -163,14 +189,7 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
       if (!isSubscribed) return;
       isSubscribed = false;
       clearInterval(t);
-      setIsPaid(true);
-      const done = await onPaid(payment.id, holdId);
-      if (done) {
-        toast({ title: "Pagamento confirmado!", description: "Seu agendamento foi validado." });
-        setTimeout(() => onClose(), 800);
-      } else {
-        setOutcome("Pagamento recebido, mas o agendamento ainda não foi concluído. Não pague de novo: toque em Concluir agendamento.");
-      }
+      await finishPaidBooking(payment.id, holdId);
     };
 
     const t = setInterval(async () => {
@@ -386,14 +405,7 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
       // pendente: paga confirma na hora, terminal avisa o desfecho.
       const createdStatus = String(createdPayment?.status || "").toLowerCase();
       if (["confirmed", "paid", "received"].includes(createdStatus)) {
-        setIsPaid(true);
-        const done = await onPaid(createdPayment.id, currentHoldId || null);
-        if (done) {
-          toast({ title: "Pagamento confirmado!", description: "Seu agendamento foi validado." });
-          setTimeout(() => onClose(), 800);
-        } else {
-          setOutcome("Pagamento recebido, mas o agendamento ainda não foi concluído. Não pague de novo: toque em Concluir agendamento.");
-        }
+        await finishPaidBooking(createdPayment.id, currentHoldId || null);
       } else if (["cancelled", "canceled", "expired", "failed", "refused", "refunded"].includes(createdStatus)) {
         const message = createdStatus === "refunded"
           ? "Este pagamento foi estornado. Gere um novo pagamento para concluir o agendamento."
@@ -438,7 +450,7 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
           </DialogDescription>
         </DialogHeader>
 
-        {isPaid ? (
+        {bookingConfirmed ? (
           <div className="py-8 flex flex-col items-center justify-center space-y-4 text-center">
             <div className="w-16 h-16 bg-green-500/10 rounded-full flex items-center justify-center">
               <CheckCircle2 className="w-10 h-10 text-green-500" />
@@ -452,16 +464,22 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
               </p>
             </div>
           </div>
+        ) : confirmingBooking ? (
+          <div className="py-8 flex flex-col items-center justify-center space-y-4 text-center" role="status">
+            <Loader2 className="w-10 h-10 animate-spin text-primary" />
+            <div className="space-y-2">
+              <h3 className="text-xl font-semibold">Pagamento recebido</h3>
+              <p className="text-sm text-muted-foreground">Confirmando seu agendamento… Não pague de novo.</p>
+            </div>
+          </div>
         ) : (
           <>
             {outcome && (
               <div className="space-y-3 text-center">
                 <p className="text-sm text-destructive font-medium">{outcome}</p>
                 {isPaid && payment ? (
-                  <Button className="w-full" onClick={async () => {
-                    const done = await onPaid(payment.id, holdId);
-                    if (done) { setOutcome(null); toast({ title: "Pagamento confirmado!", description: "Seu agendamento foi validado." }); setTimeout(() => onClose(), 800); }
-                  }}>
+                  <Button className="w-full" disabled={confirmingBooking} onClick={() => finishPaidBooking(payment.id, holdId)}>
+                    {confirmingBooking && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
                     Concluir agendamento
                   </Button>
                 ) : (
@@ -636,7 +654,7 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
               {amount === 0 ? "Resgatar brinde" : "Pagar no local"}
             </Button>
           )}
-          {!isPaid && <Button variant="ghost" onClick={onClose}>Fechar</Button>}
+          {!bookingConfirmed && !confirmingBooking && <Button variant="ghost" onClick={onClose}>Fechar</Button>}
         </DialogFooter>
       </DialogContent>
     </Dialog>
