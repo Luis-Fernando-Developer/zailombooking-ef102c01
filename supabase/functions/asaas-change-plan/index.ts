@@ -86,10 +86,11 @@ async function asaasCall(key:string,path:string,init:RequestInit={}){
  return d;
 }
 // Atualiza recorrencia p/ proximas cobrancas (nao mexe na ja gerada).
-async function syncAsaasSubscription(key:string,subId:string|null,price:number,period:string){
- if(!key||!subId) return;
+async function syncAsaasSubscription(key:string,subId:string|null,price:number,period:string,nextDueDate?:string){
+ if(!key||!subId||!(price>0)) return; // zero/desconto: sem cobranca Asaas
  await asaasCall(key,`/subscriptions/${subId}`,{method:"PUT",
-  body:JSON.stringify({value:price,cycle:CYCLE[period],updatePendingPayments:false})});
+  body:JSON.stringify({value:price,cycle:CYCLE[period],updatePendingPayments:false,
+   ...(nextDueDate?{nextDueDate}:{})})});
 }
 
 function priceOf(plan: any, period: string): number {
@@ -312,7 +313,7 @@ serve(async (req) => {
         effective_at: nextBilling.toISOString(),
         requested_at: now.toISOString(),
       };
-      await syncAsaasSubscription(ASAAS_API_KEY, sub.asaas_subscription_id, newPrice, newPeriod);
+      await syncAsaasSubscription(ASAAS_API_KEY, sub.asaas_subscription_id, newPrice, newPeriod, nextBilling.toISOString().slice(0,10));
       const { error: updErr } = await admin
         .from("company_subscriptions")
         .update({ pending_plan_change: pending, updated_at: now.toISOString() })

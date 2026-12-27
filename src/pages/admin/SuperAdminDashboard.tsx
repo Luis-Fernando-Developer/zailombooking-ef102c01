@@ -54,19 +54,34 @@ interface Company {
   created_at: string;
   address: string | null;
   revenue?: number;
+  manual_active?: boolean | null;
+  manual_until?: string | null;
+  manual_resource_release_until?: string | null;
   company_subscriptions?: {
     status: string;
-    subscription_plans: {
-      name: string;
-    };
+    billing_status?: string | null;
+    billing_period?: string | null;
+    paid_until?: string | null;
+    grace_until?: string | null;
+    pending_plan_change?: any;
+    trial_ends_at?: string | null;
+    trial_converted_at?: string | null;
+    is_free_override?: boolean | null;
+    free_cycles_remaining?: number | null;
+    cancel_at_period_end?: boolean | null;
+    subscription_plans: { name: string };
   }[];
+  derived_status?: string;
+  has_overdue_invoice?: boolean;
 }
 
 const getStatusBadge = (status: string | null) => {
   const variants = {
     active: { variant: "default" as const, label: "Ativa", color: "bg-green-500" },
     pending_payment: { variant: "secondary" as const, label: "Ativação — pagamento pendente", color: "bg-amber-500" },
-    paused: { variant: "secondary" as const, label: "Suspensa", color: "bg-yellow-500" },
+    paused: { variant: "secondary" as const, label: "Pausada", color: "bg-yellow-500" },
+    past_due: { variant: "secondary" as const, label: "Atrasada — carência", color: "bg-amber-500" },
+    cancelled: { variant: "secondary" as const, label: "Cancelada", color: "bg-gray-500" },
     suspended: { variant: "secondary" as const, label: "Suspensa", color: "bg-yellow-500" },
     blocked: { variant: "destructive" as const, label: "Bloqueada", color: "bg-red-500" }
   };
@@ -79,6 +94,29 @@ const getStatusBadge = (status: string | null) => {
     </Badge>
   );
 };
+
+
+// Status derivado de fatura/ciclo (nunca so companies.status gravado).
+const deriveStatus = (c: Company): string => {
+  const s = c.company_subscriptions?.[0];
+  const now = Date.now();
+  if (!s) return c.status ?? 'pending_payment';
+  if (s.billing_status === 'paused' || s.billing_status === 'blocked') return s.billing_status;
+  const paidUntil = s.paid_until ? new Date(s.paid_until).getTime() : null;
+  if (s.cancel_at_period_end && paidUntil && now >= paidUntil) return 'cancelled';
+  if ((c.manual_resource_release_until && new Date(c.manual_resource_release_until).getTime() > now) ||
+      (c.manual_active && (!c.manual_until || new Date(c.manual_until).getTime() > now))) return 'active';
+  if (s.trial_ends_at && !s.trial_converted_at && new Date(s.trial_ends_at).getTime() > now) return 'active';
+  if (s.is_free_override && (s.free_cycles_remaining ?? 0) > 0) return 'active';
+  if (paidUntil && now < paidUntil) return 'active';
+  const grace = s.grace_until ? new Date(s.grace_until).getTime()
+    : paidUntil ? paidUntil + 24 * 3600000 : null;
+  if (grace && now < grace) return 'past_due';
+  if (paidUntil) return 'suspended';
+  return c.status ?? 'pending_payment';
+};
+const periodLabel = (p?: string | null) =>
+  p === 'annual' ? 'Anual' : p === 'quarterly' ? 'Trimestral' : 'Mensal';
 
 export default function SuperAdminDashboard() {
   const navigate = useNavigate();
@@ -108,10 +146,10 @@ export default function SuperAdminDashboard() {
         .select(`
           *,
           company_subscriptions(
-            status,
-            subscription_plans(
-              name
-            )
+            status, billing_status, billing_period, paid_until, grace_until,
+            pending_plan_change, trial_ends_at, trial_converted_at,
+            is_free_override, free_cycles_remaining, cancel_at_period_end,
+            subscription_plans(name)
           )
         `)
         .order('created_at', { ascending: false });
@@ -120,25 +158,32 @@ export default function SuperAdminDashboard() {
         // Calcular receita total real somando faturas pagas
         const { data: invoices } = await supabase
           .from('company_invoices')
-          .select('company_id, amount')
-          .eq('status', 'paid');
+          .select('company_id, amount, status, due_date')
+          .in('status', ['paid', 'pending', 'overdue']);
 
         const revenueMap: Record<string, number> = {};
+        const overdueSet = new Set<string>();
         invoices?.forEach(inv => {
-          revenueMap[inv.company_id] = (revenueMap[inv.company_id] || 0) + Number(inv.amount || 0);
+          if (inv.status === 'paid') {
+            revenueMap[inv.company_id] = (revenueMap[inv.company_id] || 0) + Number(inv.amount || 0);
+          } else if (inv.status === 'overdue' ||
+                     (inv.due_date && new Date(inv.due_date).getTime() < Date.now())) {
+            overdueSet.add(inv.company_id);
+          }
         });
 
         const totalRevenue = Object.values(revenueMap).reduce((a, b) => a + b, 0);
 
         setCompanies(companiesData.map(c => ({
           ...c,
-          revenue: revenueMap[c.id] || 0
+          revenue: revenueMap[c.id] || 0,
+          has_overdue_invoice: overdueSet.has(c.id),
+          derived_status: deriveStatus(c as any),
         })) as any);
 
         const totalCompanies = companiesData.length;
-        const activeCompanies = companiesData.filter(c => 
-          c.status === 'active' || 
-          (c.manual_resource_release_until && new Date(c.manual_resource_release_until) > new Date())
+        const activeCompanies = companiesData.filter(c =>
+          deriveStatus(c as any) === 'active'
         ).length;
 
         setStats({
@@ -374,12 +419,12 @@ export default function SuperAdminDashboard() {
                         <div className="text-center">
                           <p className="text-sm font-medium">Plano</p>
                           <p className="text-xs text-muted-foreground">
-                            {company.company_subscriptions?.[0]?.subscription_plans?.name || "Sem Plano"}
+                            {company.company_subscriptions?.[0]?.subscription_plans?.name || "Sem Plano"} · {periodLabel(company.company_subscriptions?.[0]?.billing_period)}{company.company_subscriptions?.[0]?.pending_plan_change ? ` → ${periodLabel(company.company_subscriptions[0].pending_plan_change.billing_period)} agendado` : ''}
                           </p>
                         </div>
                         <div className="text-center">
                           <p className="text-sm font-medium">Status</p>
-                          {getStatusBadge(company.status ?? 'pending_payment')}
+                          {getStatusBadge(company.derived_status ?? deriveStatus(company))}
                         </div>
                         <div className="text-center">
                           <p className="text-sm font-medium">Receita</p>

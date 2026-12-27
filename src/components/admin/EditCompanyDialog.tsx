@@ -59,6 +59,7 @@ interface Subscription {
   pending_plan_change: any;
   starts_at: string | null;
   next_billing_date: string | null;
+  paid_until?: string | null;
 }
 
 interface EditCompanyDialogProps {
@@ -302,8 +303,10 @@ export function EditCompanyDialog({ company, open, onOpenChange, onSuccess }: Ed
           slug: formData.slug,
           manual_resource_release_until: formData.manual_resource_release_until,
           force_early_renewal_once: formData.force_early_renewal_once,
-          plan_id: selectedPlanId || null,
-          billing_period: billingPeriod || 'monthly',
+          // Plano/ciclo atuais so mudam na vigencia (pending_plan_change);
+          // nao gravar divergente em companies antes disso.
+          plan_id: subscription?.plan_id ?? selectedPlanId ?? null,
+          billing_period: subscription?.billing_period ?? billingPeriod ?? 'monthly',
           extra_whatsapp_instances: Math.max(0, Number(formData.extra_whatsapp_instances || 0)),
         })
         .eq('id', company.id);
@@ -325,56 +328,42 @@ export function EditCompanyDialog({ company, open, onOpenChange, onSuccess }: Ed
         const discountPercentage = hasDiscount ? discountData.percentage : 0;
         const discountCycles = hasDiscount ? discountData.cycles : 0;
 
-        // Recalcular próxima cobrança a partir de hoje conforme nova periodicidade
-        const now = new Date();
-        const nextBilling = new Date(now);
-        if (billingPeriod === 'annual') nextBilling.setFullYear(now.getFullYear() + 1);
-        else if (billingPeriod === 'quarterly') nextBilling.setMonth(now.getMonth() + 3);
-        else nextBilling.setMonth(now.getMonth() + 1);
-
         if (subscription) {
-          // Update existing subscription - apply immediately, clear pending changes
+          const planChanged = subscription.plan_id !== selectedPlanId ||
+            (subscription.billing_period || 'monthly') !== billingPeriod;
           const updateData: any = {
-            plan_id: selectedPlanId,
-            billing_period: billingPeriod,
-            original_price: originalPrice,
             discount_percentage: discountPercentage,
             discount_cycles_remaining: discountCycles,
-            pending_plan_change: null,
-            status: 'active',
-            next_billing_date: proration ? new Date(Date.now() + proration.remainingDays * 86400000).toISOString() : nextBilling.toISOString(),
+            updated_at: new Date().toISOString(),
           };
-
-          const { error: subError } = await supabase
-            .from('company_subscriptions')
-            .update(updateData)
-            .eq('id', subscription.id);
-            
-          if (subError) {
-            console.error('Error updating subscription:', subError);
-            throw subError;
+          if (planChanged) {
+            // Agenda p/ fim do ciclo pago; relogio de billing aplica e
+            // gera a fatura do novo ciclo. Nao forca active nem apaga
+            // pendente existente sem mudanca.
+            updateData.pending_plan_change = {
+              plan_id: selectedPlanId,
+              billing_period: billingPeriod,
+              price: originalPrice,
+              effective_at: subscription.paid_until || subscription.next_billing_date ||
+                new Date().toISOString(),
+              requested_at: new Date().toISOString(),
+              source: 'super_admin',
+            };
           }
+          const { error: subError } = await supabase
+            .from('company_subscriptions').update(updateData).eq('id', subscription.id);
+          if (subError) throw subError;
         } else {
-          // Create new subscription
           const insertData: any = {
-            company_id: company.id,
-            plan_id: selectedPlanId,
-            billing_period: billingPeriod,
-            original_price: originalPrice,
+            company_id: company.id, plan_id: selectedPlanId,
+            billing_period: billingPeriod, original_price: originalPrice,
             discount_percentage: discountPercentage,
             discount_cycles_remaining: discountCycles,
-            status: 'active',
-            next_billing_date: proration ? new Date(Date.now() + proration.remainingDays * 86400000).toISOString() : nextBilling.toISOString(),
+            status: 'pending', billing_status: 'pending_payment',
           };
-
           const { error: subError } = await supabase
-            .from('company_subscriptions')
-            .insert([insertData]);
-            
-          if (subError) {
-            console.error('Error inserting subscription:', subError);
-            throw subError;
-          }
+            .from('company_subscriptions').insert([insertData]);
+          if (subError) throw subError;
         }
 
         // No novo modelo temporal, não geramos nem consumimos créditos financeiros.
