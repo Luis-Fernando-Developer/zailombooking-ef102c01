@@ -60,6 +60,17 @@ interface Subscription {
   starts_at: string | null;
   next_billing_date: string | null;
   paid_until?: string | null;
+  grace_until?: string | null;
+  billing_status?: string | null;
+  status?: string | null;
+  next_invoice_at?: string | null;
+  last_paid_at?: string | null;
+  cancel_at_period_end?: boolean | null;
+  trial_ends_at?: string | null;
+  trial_converted_at?: string | null;
+  is_free_override?: boolean | null;
+  free_cycles_remaining?: number | null;
+  created_at?: string | null;
 }
 
 interface EditCompanyDialogProps {
@@ -79,6 +90,8 @@ export function EditCompanyDialog({ company, open, onOpenChange, onSuccess }: Ed
   const [billingPeriod, setBillingPeriod] = useState<string>("monthly");
   const [availableCredits, setAvailableCredits] = useState(0);
   const [creditsRefreshKey, setCreditsRefreshKey] = useState(0);
+  const [nextInvoice, setNextInvoice] = useState<any>(null);
+  const [limitUsage, setLimitUsage] = useState<any[]>([]);
   
   const [formData, setFormData] = useState({
     name: "",
@@ -202,6 +215,7 @@ export function EditCompanyDialog({ company, open, onOpenChange, onSuccess }: Ed
 
       if (data) {
         setSubscription(data as Subscription);
+        fetchBillingDetails();
         setSelectedPlanId(data.plan_id);
         setBillingPeriod(data.billing_period || "monthly");
         // Also update the form state so it's consistent
@@ -221,6 +235,26 @@ export function EditCompanyDialog({ company, open, onOpenChange, onSuccess }: Ed
     } catch (err) {
       console.error('Unexpected error fetching subscription:', err);
     }
+  };
+
+  const fetchBillingDetails = async () => {
+    if (!company) return;
+    const { data: inv } = await supabase.from('company_invoices')
+      .select('amount,status,due_date,cycle_start_at,cycle_end_at,description')
+      .eq('company_id', company.id).in('status', ['pending','overdue'])
+      .order('due_date', { ascending: true }).limit(1).maybeSingle();
+    setNextInvoice(inv ?? null);
+    const resources: [string,string][] = [
+      ['employees','Profissionais'],['services','Serviços/combos'],
+      ['bookings_month','Agendamentos (ciclo)'],['chatbots','Bots'],
+      ['whatsapp_instances','Instâncias WhatsApp'],['integrations','Integrações'],
+      ['chatbot_messages','Mensagens (mês)']];
+    const rows = await Promise.all(resources.map(async ([resource,label]) => {
+      const { data } = await supabase.rpc('check_plan_limit_v2',
+        { _company_id: company.id, _resource: resource });
+      return { resource, label, ...(data as any ?? {}) };
+    }));
+    setLimitUsage(rows);
   };
 
   const getSelectedPlan = () => {
@@ -494,8 +528,10 @@ export function EditCompanyDialog({ company, open, onOpenChange, onSuccess }: Ed
                 <SelectContent className="bg-card border-primary/20">
                   <SelectItem value="pending_payment">Ativação — pagamento pendente</SelectItem>
                   <SelectItem value="active">Ativa</SelectItem>
-                  <SelectItem value="paused">Suspensa</SelectItem>
+                  <SelectItem value="past_due">Atrasada — carência</SelectItem>
+                  <SelectItem value="paused">Pausada</SelectItem>
                   <SelectItem value="suspended">Suspensa</SelectItem>
+                  <SelectItem value="cancelled">Cancelada</SelectItem>
                   <SelectItem value="blocked">Bloqueada</SelectItem>
                 </SelectContent>
               </Select>
@@ -694,6 +730,55 @@ export function EditCompanyDialog({ company, open, onOpenChange, onSuccess }: Ed
                     <X className="w-3 h-3 mr-1" /> Cancelar mudança
                   </Button>
                 </div>
+              </CardContent>
+            </Card>
+          )}
+
+
+          {/* Detalhes ciclo/cobrança/limites */}
+          {subscription && (
+            <Card className="border-primary/20 bg-card/50">
+              <CardContent className="pt-4 space-y-3 text-sm">
+                <div className="flex items-center gap-2 font-semibold">
+                  <CalendarClock className="w-4 h-4 text-primary" /> Ciclo, cobrança e limites
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  {[
+                    ['Plano atual', `${plans.find(p=>p.id===subscription.plan_id)?.name ?? '—'} · ${getPeriodLabel(subscription.billing_period||'monthly')}`],
+                    ['Status cobrança', ({active:'Ativa',past_due:'Atrasada — carência',suspended:'Suspensa',paused:'Pausada',blocked:'Bloqueada',cancelled:'Cancelada',pending_payment:'Ativação — pagamento pendente'} as any)[subscription.billing_status||''] ?? subscription.billing_status ?? '—'],
+                    ['Valor base', formatPrice(Number(subscription.original_price||getCurrentPlanPrice()))],
+                    ['Desconto', subscription.discount_percentage>0 ? `${subscription.discount_percentage}% · ${subscription.discount_cycles_remaining} ciclo(s) restante(s)` : 'Sem desconto'],
+                    ['Valor próxima fatura', nextInvoice ? formatPrice(Number(nextInvoice.amount||0)) : formatPrice(calculateDiscountedPrice())],
+                    ['Ciclo pago até', subscription.paid_until ? new Date(subscription.paid_until).toLocaleDateString('pt-BR') : 'Sem ciclo pago'],
+                    ['Renovação', subscription.next_billing_date ? new Date(subscription.next_billing_date).toLocaleDateString('pt-BR') : (subscription.paid_until ? new Date(subscription.paid_until).toLocaleDateString('pt-BR') : '—')],
+                    ['Carência até', subscription.grace_until ? new Date(subscription.grace_until).toLocaleDateString('pt-BR') : '—'],
+                    ['Próxima fatura', nextInvoice ? `${nextInvoice.status==='overdue'?'Vencida':'Pendente'} · vence ${new Date(nextInvoice.due_date+'T12:00:00').toLocaleDateString('pt-BR')}` : (subscription.next_invoice_at ? `Gera em ${new Date(subscription.next_invoice_at).toLocaleDateString('pt-BR')}` : 'Nenhuma aberta')],
+                    ['Último pagamento', subscription.last_paid_at ? new Date(subscription.last_paid_at).toLocaleDateString('pt-BR') : '—'],
+                    ['Mudança agendada', subscription.pending_plan_change ? `${plans.find(p=>p.id===subscription.pending_plan_change?.plan_id)?.name ?? ''} · ${getPeriodLabel(subscription.pending_plan_change?.billing_period||'monthly')} · vigência ${subscription.pending_plan_change?.effective_at||subscription.pending_plan_change?.effective_date ? new Date(subscription.pending_plan_change.effective_at||subscription.pending_plan_change.effective_date).toLocaleDateString('pt-BR') : '—'}` : 'Nenhuma'],
+                    ['Cancelamento', subscription.cancel_at_period_end ? 'Agendado p/ fim do ciclo' : 'Não'],
+                  ].map(([label,value]) => (
+                    <div key={label as string} className="space-y-0.5">
+                      <p className="text-[10px] uppercase text-muted-foreground font-bold">{label}</p>
+                      <p className="font-medium break-words">{value}</p>
+                    </div>
+                  ))}
+                </div>
+                {limitUsage.length>0 && (
+                  <div className="pt-2 border-t border-primary/10 space-y-2">
+                    <p className="text-[10px] uppercase text-muted-foreground font-bold">Uso dos limites</p>
+                    {limitUsage.map((r:any)=>(
+                      <div key={r.resource} className="space-y-1">
+                        <div className="flex justify-between text-xs">
+                          <span>{r.label}</span>
+                          <span className="text-muted-foreground">{r.current ?? 0} / {r.unlimited||r.limit==null?'Ilimitado':r.limit}</span>
+                        </div>
+                        {!r.unlimited && r.limit>0 && (
+                          <div className="h-1.5 rounded bg-primary/10 overflow-hidden">
+                            <div className={`h-full ${(r.current/r.limit)>=1?'bg-red-500':(r.current/r.limit)>=0.8?'bg-amber-500':'bg-primary'}`}
+                              style={{width:`${Math.min(100,(r.current/r.limit)*100)}%`}} />
+                          </div>)}
+                      </div>))}
+                  </div>)}
               </CardContent>
             </Card>
           )}

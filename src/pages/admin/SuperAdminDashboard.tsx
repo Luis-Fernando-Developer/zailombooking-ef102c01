@@ -69,10 +69,15 @@ interface Company {
     is_free_override?: boolean | null;
     free_cycles_remaining?: number | null;
     cancel_at_period_end?: boolean | null;
+    next_billing_date?: string | null;
+    next_invoice_at?: string | null;
+    discount_percentage?: number | null;
+    discount_cycles_remaining?: number | null;
     subscription_plans: { name: string };
   }[];
   derived_status?: string;
   has_overdue_invoice?: boolean;
+  next_invoice?: any;
 }
 
 const getStatusBadge = (status: string | null) => {
@@ -148,7 +153,7 @@ export default function SuperAdminDashboard() {
           company_subscriptions(
             status, billing_status, billing_period, paid_until, grace_until,
             pending_plan_change, trial_ends_at, trial_converted_at,
-            is_free_override, free_cycles_remaining, cancel_at_period_end,
+            is_free_override, free_cycles_remaining, cancel_at_period_end, next_billing_date, next_invoice_at, discount_percentage, discount_cycles_remaining,
             subscription_plans(name)
           )
         `)
@@ -163,12 +168,16 @@ export default function SuperAdminDashboard() {
 
         const revenueMap: Record<string, number> = {};
         const overdueSet = new Set<string>();
+        const nextInvoiceMap: Record<string, any> = {};
         invoices?.forEach(inv => {
           if (inv.status === 'paid') {
             revenueMap[inv.company_id] = (revenueMap[inv.company_id] || 0) + Number(inv.amount || 0);
           } else if (inv.status === 'overdue' ||
                      (inv.due_date && new Date(inv.due_date).getTime() < Date.now())) {
             overdueSet.add(inv.company_id);
+            if (!nextInvoiceMap[inv.company_id] || String(inv.due_date) < String(nextInvoiceMap[inv.company_id].due_date)) nextInvoiceMap[inv.company_id] = inv;
+          } else if (inv.status === 'pending') {
+            if (!nextInvoiceMap[inv.company_id] || String(inv.due_date) < String(nextInvoiceMap[inv.company_id].due_date)) nextInvoiceMap[inv.company_id] = inv;
           }
         });
 
@@ -178,6 +187,7 @@ export default function SuperAdminDashboard() {
           ...c,
           revenue: revenueMap[c.id] || 0,
           has_overdue_invoice: overdueSet.has(c.id),
+          next_invoice: nextInvoiceMap[c.id] ?? null,
           derived_status: deriveStatus(c as any),
         })) as any);
 
@@ -420,6 +430,11 @@ export default function SuperAdminDashboard() {
                           <p className="text-sm font-medium">Plano</p>
                           <p className="text-xs text-muted-foreground">
                             {company.company_subscriptions?.[0]?.subscription_plans?.name || "Sem Plano"} · {periodLabel(company.company_subscriptions?.[0]?.billing_period)}{company.company_subscriptions?.[0]?.pending_plan_change ? ` → ${periodLabel(company.company_subscriptions[0].pending_plan_change.billing_period)} agendado` : ''}
+                          </p>
+                          <p className="text-[11px] text-muted-foreground">
+                            {company.company_subscriptions?.[0]?.paid_until ? `Pago até ${new Date(company.company_subscriptions[0].paid_until).toLocaleDateString('pt-BR')}` : 'Sem ciclo pago'}
+                            {company.next_invoice ? ` · Fatura ${company.next_invoice.status==='overdue'?'vencida':'pendente'} ${new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(Number(company.next_invoice.amount||0))} (${new Date(company.next_invoice.due_date+'T12:00:00').toLocaleDateString('pt-BR')})` : ' · Sem fatura aberta'}
+                            {(company.company_subscriptions?.[0]?.discount_percentage??0)>0 ? ` · Desconto ${company.company_subscriptions?.[0]?.discount_percentage}% (${company.company_subscriptions?.[0]?.discount_cycles_remaining??0} ciclo(s))` : ''}
                           </p>
                         </div>
                         <div className="text-center">
