@@ -7,11 +7,16 @@
 //    (update condicional). Repetir o cancelamento é idempotente e vira
 //    "tentar o estorno de novo" quando ele ficou pendente/falho.
 // 2. Pago online (Pix/cartão via Pay): pede o estorno ao Pay com
-//    Idempotency-Key estável booking+pagamento. Só marca 'refunded'
-//    com prova do Pay (resposta ou webhook charge.refunded).
-//    Processando/falhou fica visível em refund_status, com retry pela
-//    mesma chave — o agendamento continua cancelado (horário liberado),
-//    mas o estorno nunca é dado como feito sem prova.
+//    Idempotency-Key booking-refund:{booking}:{pagamento}. Só marca
+//    'refunded' com prova do Pay (resposta ou webhook charge.refunded).
+//    Processando/falhou fica visível em refund_status. Retry: mesma
+//    chave enquanto requested/processing (replay/reconciliação no Pay,
+//    sem duplicar); após 'failed' a chave ganha o sufixo da tentativa
+//    persistida (:{refund_attempts+1}), porque no Pay a mesma chave
+//    só devolve o failed gravado — chave nova cria a nova tentativa,
+//    e se na verdade havia estorno vivo/confirmado o Pay devolve o
+//    existente em vez de duplicar. O agendamento continua cancelado
+//    (horário liberado), mas o estorno nunca é dado como feito sem prova.
 // 3. Pago no local (dinheiro/maquininha/Pix direto): NÃO existe estorno
 //    online. Fica 'manual' (devolução no local) até a empresa confirmar
 //    que devolveu; só aí o registro local é revertido na carteira.
@@ -48,6 +53,33 @@ export const REFUND_MESSAGE: Record<string, string> = {
 
 const PAID = ["confirmed", "paid", "received"];
 const lower = (v: unknown) => String(v ?? "").toLowerCase();
+
+/**
+ * Chave de idempotência da próxima tentativa de estorno (contrato com
+ * o Pay, reconciliado em 2026-12-27): 1ª tentativa e retries em
+ * requested/processing usam a chave base gravada; retry após failed
+ * deriva base:{tentativa} da contagem persistida — determinística
+ * (cliques concorrentes derivam a mesma chave e o Pay faz replay) e
+ * sempre nova em relação à tentativa que falhou.
+ */
+export function refundIdempotencyKey(
+  bookingId: string,
+  payment: { id: string; refund_status?: unknown; refund_attempts?: unknown; refund_idempotency_key?: unknown },
+): string {
+  const stored = typeof payment.refund_idempotency_key === "string" && payment.refund_idempotency_key
+    ? payment.refund_idempotency_key
+    : `booking-refund:${bookingId}:${payment.id}`;
+  if (lower(payment.refund_status) !== "failed") return stored;
+  const suffix = stored.startsWith("booking-refund:")
+    ? Number(stored.match(/:(\d+)$/)?.[1] ?? 1)
+    : 1;
+  const base = stored.startsWith("booking-refund:")
+    ? stored.replace(/:\d+$/, "")
+    : stored;
+  // Nunca repete a chave que falhou, mesmo se a contagem dessincronizar.
+  const attempt = Math.max(2, Number(payment.refund_attempts ?? 0) + 1, suffix + 1);
+  return `${base}:${attempt}`;
+}
 
 function aggregate(statuses: (string | null)[]): RefundStatus {
   const s = statuses.filter(Boolean) as string[];
@@ -157,10 +189,10 @@ export async function cancelBookingWithRefund(
       }
       statuses.push("refunded"); continue;
     }
-    const key = p.refund_idempotency_key ||
-      `booking-refund:${booking.id}:${p.id}`;
-    // Claim do estorno: grava chave estável + tentativa antes de chamar
-    // o Pay, para retry (clique, webhook, API) nunca gerar segundo estorno.
+    const key = refundIdempotencyKey(booking.id, p);
+    // Claim do estorno: grava a chave da tentativa + contagem antes de
+    // chamar o Pay, para retry (clique, webhook, API) nunca gerar
+    // segundo estorno nem ficar preso no failed da tentativa anterior.
     const { data: claimedPay } = await admin.from("booking_payments").update({
       refund_status: "requested",
       refund_idempotency_key: key,
@@ -195,7 +227,8 @@ export async function cancelBookingWithRefund(
         await refreshWallet(admin, booking.company_id);
         statuses.push("refunded");
       } else if (refund.status === "failed") {
-        const msg = "O Zailom Pay recusou o estorno agora. Ele continua pendente: tente novamente.";
+        const msg = refund.message ??
+          "O Zailom Pay recusou o estorno agora. Ele continua pendente: tente novamente.";
         await admin.from("booking_payments").update({
           refund_status: "failed", refund_id: refund.id, refund_error: msg,
         }).eq("id", p.id);
@@ -208,8 +241,9 @@ export async function cancelBookingWithRefund(
       }
     } catch (e) {
       // Falha de rede/recusa: NÃO finge. Fica falho e visível p/ retry
-      // com a mesma Idempotency-Key (se o Pay processou e a resposta se
-      // perdeu, o retry devolve o mesmo estorno).
+      // com chave nova derivada da tentativa (se o Pay processou e a
+      // resposta se perdeu, ele devolve o estorno vivo/confirmado em
+      // vez de criar outro).
       const msg = e instanceof ZailomPayError
         ? e.message
         : "Não foi possível confirmar o estorno no Zailom Pay agora. Ele continua pendente: tente novamente.";

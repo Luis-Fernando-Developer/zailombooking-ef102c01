@@ -119,21 +119,34 @@ pago online (Pix/cartão). Pagamento no local não passa por aqui.
 
 - Headers: `Authorization: Bearer <chave do produto>` e
   `Idempotency-Key: booking-refund:{booking_id}:{booking_payment_id}`
-  (estável: retry com a mesma chave devolve o **mesmo** estorno, nunca
-  um segundo).
+  na 1ª tentativa. Retry enquanto `requested`/`processing` repete a
+  **mesma** chave (replay/reconciliação, nunca um segundo estorno);
+  retry após `failed` usa a mesma base com sufixo `:{tentativa}`
+  derivado de `refund_attempts` persistido, porque no Pay a mesma
+  chave só devolve o `failed` gravado — chave nova cria a nova
+  tentativa e, havendo estorno vivo ou já confirmado, o Pay devolve o
+  existente em vez de duplicar.
+- `{id}` é o uuid da cobrança no Pay (o `provider_payment_id` gravado
+  na criação; o Pay também aceita `txn_`/`pay_`/`external_reference`).
 - Body: `{ "amount": 100.00, "reason": "Agendamento cancelado",
-  "external_reference": "<referência da cobrança>" }`.
-- Resposta `200/201/202`: `{ "refund": { "id": "...", "charge_id": "...",
-  "status": "refunded|processing|pending|failed", "amount": 100.00 } }`
-  (também aceito `charge.status = "refunded"` como prova).
-- O Pay reverte a divisão/saldos dos recebedores e devolve ao cliente
-  pelo mesmo meio; se o saldo já foi sacado, responde erro claro
-  (`insufficient_balance_for_refund`) ou `processing` — nunca sucesso
-  sem prova. Erros conhecidos: `refund_not_allowed`, `charge_not_paid`,
-  `already_refunded`, `refund_failed`.
-- A confirmação assíncrona continua pelo webhook `charge.refunded`.
-  Enquanto não houver prova, o Booking mostra "Estorno solicitado /
-  em processamento / falhou" e permite tentar de novo com a mesma chave.
+  "external_reference": "<referência da cobrança>" }` — `amount` em
+  **reais**, sempre o total pago (parcial →
+  `422 refund_amount_not_supported`).
+- Resposta: `200` `refunded` (só com prova do provedor; cobrança já
+  estornada também é `200 refunded`, sem `already_refunded`), `202`
+  `processing`, `422` `failed` **com o `refund` no corpo**
+  (`{ "refund": { "id", "charge_id", "status", "amount",
+  "failure_code" }, "error": { "code", "message" } }`) — o Booking lê
+  esse corpo como falha real (nada devolvido, `refund_id` gravado,
+  mensagem em português por `failure_code`), nunca como sucesso nem
+  erro genérico. Cobrança não paga → `409 invalid_transition`.
+- O Pay retém a divisão desde o pedido e, confirmado, reverte
+  divisão/saldos (pode negativar quem já sacou) e devolve ao cliente
+  pelo mesmo meio — nunca sucesso sem prova.
+- A confirmação assíncrona continua pelo webhook `charge.refunded`
+  (`charge: { id, external_reference, status: "refunded", amount }`
+  em reais). Enquanto não houver prova, o Booking mostra "Estorno
+  solicitado / em processamento / falhou" e permite tentar de novo.
 
 ## Webhook que o Zailom Pay precisa enviar
 

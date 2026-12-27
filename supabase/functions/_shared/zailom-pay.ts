@@ -185,7 +185,7 @@ async function requestJson(
   url: string,
   init: RequestInit,
   timeoutMs: number,
-  opts: { surfacePayMessage?: boolean } = {},
+  opts: { surfacePayMessage?: boolean; refundFailedAsResult?: boolean } = {},
 ): Promise<Record<string, any>> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -231,6 +231,12 @@ async function requestJson(
     // cliente: vira erro genérico e o detalhe fica só no log do servidor.
     parsedJson = false;
   }
+  // Estorno failed: o Pay responde 422 com o refund no corpo — é
+  // resultado real (nada devolvido), não erro genérico nem sucesso.
+  if (opts.refundFailedAsResult && response.status === 422 && parsedJson &&
+      payload?.refund?.status === "failed") {
+    return payload;
+  }
   if (!response.ok || !parsedJson) {
     const code = parsedJson
       ? String(payload?.error?.code || payload?.code || "zailom_pay_rejected")
@@ -257,6 +263,14 @@ async function requestJson(
       charge_not_paid: "Esta cobrança não consta como paga no Zailom Pay, então não há estorno a fazer.",
       already_refunded: "Este pagamento já foi estornado.",
       refund_failed: "O Zailom Pay não conseguiu concluir o estorno agora. Ele continua pendente: tente novamente.",
+      refund_refused: "O estorno foi recusado pelo provedor de pagamento. Nada foi devolvido ao cliente. Ele continua pendente: tente novamente.",
+      refund_partial_failed: "Parte do valor foi devolvida, mas o restante do estorno falhou. Ele continua pendente: tente novamente para estornar o restante.",
+      refund_provider_invalid_response: "O provedor não confirmou o estorno desta cobrança. Nada foi devolvido. Ele continua pendente: tente novamente.",
+      refund_amount_not_supported: "Este estorno precisa ser do valor integral pago. Nada foi devolvido; fale com a empresa.",
+      invalid_transition: "Esta cobrança não está paga no Zailom Pay, então não há estorno a fazer agora.",
+      charge_reference_required: "Este pagamento não tem cobrança vinculada no Zailom Pay, então o estorno não pôde ser pedido.",
+      charge_reference_conflict: "Os dados deste pagamento apontam para cobranças diferentes no Zailom Pay. Nada foi devolvido; fale com a empresa.",
+      refund_not_found: "O estorno não foi encontrado no Zailom Pay. Ele continua pendente: tente novamente.",
       insufficient_balance_for_refund: "O saldo de quem recebeu ainda não cobre este estorno. Ele continua pendente: tente novamente depois.",
       recipient_not_found: "Este recebedor não existe no Zailom Pay para o produto/ambiente da chave configurada (ex.: cadastro feito com chave de teste e consulta com chave de produção, ou o contrário). Confira o ambiente da chave ZAILOM_PAY_API_KEY e cadastre o recebedor neste ambiente.",
       recipient_not_created: "O cadastro ainda não foi criado na Z2PAY pelo Zailom Pay, então ainda não há link de verificação nem saldo. Confira nome, CPF/CNPJ, e-mail e chave PIX do mesmo titular e atualize o cadastro.",
@@ -430,6 +444,9 @@ export interface ZailomPayRefund {
   status: "refunded" | "processing" | "failed";
   amount: number | null;
   charge_id: string | null;
+  /** Código/mensagem em português quando failed (sem jargão interno). */
+  failure_code: string | null;
+  message: string | null;
   raw: Record<string, unknown>;
 }
 
@@ -444,6 +461,14 @@ export function mapZailomPayRefundStatus(value: unknown): ZailomPayRefund["statu
       return "processing";
   }
 }
+
+/** Mensagens do estorno failed para a tela (código do Pay -> português). */
+export const REFUND_FAILURE_MESSAGE: Record<string, string> = {
+  refund_failed: "O Zailom Pay não conseguiu concluir o estorno agora. Ele continua pendente: tente novamente.",
+  refund_refused: "O estorno foi recusado pelo provedor de pagamento. Nada foi devolvido ao cliente. Ele continua pendente: tente novamente.",
+  refund_partial_failed: "Parte do valor foi devolvida, mas o restante do estorno falhou. Ele continua pendente: tente novamente para estornar o restante.",
+  refund_provider_invalid_response: "O provedor não confirmou o estorno desta cobrança. Nada foi devolvido. Ele continua pendente: tente novamente.",
+};
 
 /**
  * Estorno total de uma cobrança paga (cancelamento de agendamento).
@@ -483,7 +508,7 @@ export async function refundZailomPayCharge(
       }),
     },
     timeoutMs,
-    { surfacePayMessage: true },
+    { surfacePayMessage: true, refundFailedAsResult: true },
   );
   const refund = (payload?.refund ?? payload) as Record<string, any>;
   const charge = (payload?.charge ?? {}) as Record<string, any>;
@@ -494,6 +519,12 @@ export async function refundZailomPayCharge(
     status: mapZailomPayRefundStatus(statusRaw),
     amount: Number.isFinite(amount) ? round2(amount) : null,
     charge_id: String(refund?.charge_id ?? charge?.id ?? input.chargeId),
+    failure_code: typeof refund?.failure_code === "string" ? refund.failure_code
+      : typeof payload?.error?.code === "string" ? payload.error.code : null,
+    message: mapZailomPayRefundStatus(statusRaw) === "failed"
+      ? REFUND_FAILURE_MESSAGE[String(refund?.failure_code ?? payload?.error?.code ?? "")] ??
+        "O Zailom Pay recusou o estorno agora. Ele continua pendente: tente novamente."
+      : null,
     raw: refund,
   };
 }
