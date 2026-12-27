@@ -56,6 +56,7 @@ import {
   Copy,
 } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
+import { PixQrCode } from "@/components/booking/PixQrCode";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useToast } from "@/hooks/use-toast";
 import {
@@ -1522,12 +1523,8 @@ export default function BillingManagement() {
           </DialogHeader>
 
           <div className="space-y-3 text-center">
-            {pixInvoice?.pix_qr_code && (
-              <img
-                src={`data:image/png;base64,${pixInvoice.pix_qr_code}`}
-                alt="QR Code PIX da fatura"
-                className="mx-auto h-48 w-48 rounded-lg border bg-background p-2"
-              />
+            {(pixInvoice?.pix_payload || pixInvoice?.pix_qr_code) && (
+              <PixQrCode payload={pixInvoice?.pix_payload} qrCode={pixInvoice?.pix_qr_code} size={176} />
             )}
 
             <p className="text-sm text-muted-foreground">

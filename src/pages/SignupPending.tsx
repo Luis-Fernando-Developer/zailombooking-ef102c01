@@ -4,6 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Button } from "@/components/ui/button";
 import { BookingLogo } from "@/components/BookingLogo";
 import { CheckCircle2, Copy, ExternalLink, Loader2 } from "lucide-react";
+import { PixQrCode } from "@/components/booking/PixQrCode";
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 
@@ -116,13 +117,9 @@ export default function SignupPending() {
                 <span className="font-bold">{new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(Number(invoice.amount || 0))}</span>
               </div>
 
-              {invoice.billing_type === "PIX" && invoice.pix_qr_code && (
+              {invoice.billing_type === "PIX" && (invoice.pix_payload || invoice.pix_qr_code) && (
                 <div className="text-center space-y-3">
-                  <img
-                    src={`data:image/png;base64,${invoice.pix_qr_code}`}
-                    alt="QR Code PIX"
-                    className="w-56 h-56 mx-auto rounded-md bg-white p-2"
-                  />
+                  <PixQrCode payload={invoice.pix_payload} qrCode={invoice.pix_qr_code} />
                   <Button variant="outline" className="w-full" onClick={copyPix}>
                     <Copy className="w-4 h-4 mr-2" /> Copiar código PIX
                   </Button>
