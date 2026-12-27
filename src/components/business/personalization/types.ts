@@ -194,6 +194,8 @@ export const defaultStepsConfig: StepsConfig = {
 };
 
 export interface CustomizationData {
+  // Área do cliente (painel do cliente final), separada da landing page.
+  client_area?: import("@/lib/clientAreaTheme").ClientAreaTheme;
   body: {
     font_family: string;
     background_color: string;

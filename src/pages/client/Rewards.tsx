@@ -12,6 +12,7 @@ import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 import { rewardErrorMessage } from "@/lib/rewardErrors";
+import { useClientAreaTheme } from "@/lib/clientAreaTheme";
 
 type Achievement = {
   id: string;
@@ -43,6 +44,7 @@ export default function ClientRewards() {
   const { slug } = useParams<{ slug: string }>();
   const navigate = useNavigate();
   const { toast } = useToast();
+  const clientArea = useClientAreaTheme(slug);
   const [company, setCompany] = useState<any>(null);
   const [client, setClient] = useState<any>(null);
   const [items, setItems] = useState<Achievement[]>([]);
@@ -115,20 +117,22 @@ export default function ClientRewards() {
   }
 
   return (
-    <SidebarProvider className="min-h-screen w-full flex">
+    <SidebarProvider className="client-area min-h-screen w-full flex" style={clientArea.style}>
       <ClientSidebar
         companySlug={company.slug}
         companyName={company.name}
         companyId={company.id}
         clientId={client.id}
         clientName={client.name}
+        theme={clientArea.theme}
+        themeLogoUrl={clientArea.logoUrl}
       />
       <div className="flex flex-col flex-1 min-w-0 h-screen overflow-hidden bg-gradient-hero">
-        <header className="h-20 shrink-0 border-b border-primary/20 bg-card/30 backdrop-blur-sm flex items-center px-6 min-w-0">
+        <header className="h-20 shrink-0 border-b border-primary/20 backdrop-blur-sm flex items-center px-6 min-w-0" style={{ backgroundColor: clientArea.theme.header_background_color }}>
             <SidebarTrigger aria-label="Abrir menu" className="mr-3 shrink-0 text-foreground hover:bg-primary/10" />
           <div className="min-w-0">
-              <h1 className="text-xl font-bold">Prêmios e Brindes</h1>
-              <p className="text-sm text-muted-foreground">Seus benefícios conquistados</p>
+              <h1 className="text-xl font-bold">{clientArea.theme.texts.rewards_title}</h1>
+              <p className="text-sm text-muted-foreground">{clientArea.theme.texts.rewards_subtitle}</p>
             </div>
             <div className="ml-auto"><ClientNotificationsBell companyId={company.id} /></div>
           </header>

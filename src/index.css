@@ -370,3 +370,13 @@ a[href*="lovable.dev"][target="_blank"] {
   }
   .payslip-print-table tr { page-break-inside: avoid; }
 }
+
+/* Área do cliente personalizada (aba Área do cliente): cards seguem
+   cor/borda/raio/sombra escolhidos pela empresa, sem código livre. */
+.client-area [class*="bg-card"] {
+  border-color: hsl(var(--border));
+  box-shadow: var(--shadow-card);
+}
+.client-area header {
+  color: hsl(var(--foreground));
+}

@@ -18,6 +18,8 @@ import { FooterSettings } from "./personalization/FooterSettings";
 import { IntegrationsSettings } from "./personalization/IntegrationsSettings";
 import { sanitizeIntegrations, validIntegrationId } from "@/lib/marketingIntegrations";
 import { StepsSettings } from "./personalization/StepsSettings";
+import { ClientAreaSettings } from "./personalization/ClientAreaSettings";
+import { defaultClientAreaTheme, sanitizeClientAreaTheme, validClientLogoUrl } from "@/lib/clientAreaTheme";
 import { type CustomizationData, defaultTypography, defaultStepsConfig } from "./personalization/types";
 
 interface LandingPageCustomizerProps {
@@ -35,6 +37,8 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
   const previewWrapRef = useRef<HTMLDivElement>(null);
   const previewFrameRef = useRef<HTMLIFrameElement>(null);
   const [activeTab, setActiveTab] = useState("body");
+  const [companyName, setCompanyName] = useState("");
+  const [fallbackLogoUrl, setFallbackLogoUrl] = useState<string | null>(null);
   const [previewWrapWidth, setPreviewWrapWidth] = useState(0);
   useEffect(() => {
     const el = previewWrapRef.current; if (!el) return;
@@ -87,6 +91,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
       typography: { ...defaultTypography, color: '#ffffff' }
     },
     extra: { integrations: {}, lead_form: { enabled: false, show_email: true, show_message: true } },
+    client_area: defaultClientAreaTheme,
     steps: defaultStepsConfig
   };
 
@@ -100,16 +105,21 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
 
   const fetchCustomization = async () => {
     try {
-      const { data, error } = await supabase
-        .from('company_customizations')
-        .select('theme')
-        .eq('company_id', companyId)
-        .maybeSingle();
+      const [{ data, error }, { data: companyRow }] = await Promise.all([
+        supabase.from('company_customizations').select('theme,logo_type,logo_url,logo_upload_path').eq('company_id', companyId).maybeSingle(),
+        supabase.from('companies').select('name,logo_url').eq('id', companyId).maybeSingle(),
+      ]);
+      setCompanyName(companyRow?.name || "");
+      setFallbackLogoUrl(
+        (data as any)?.logo_type === 'url' && (data as any)?.logo_url ? (data as any).logo_url
+        : (data as any)?.logo_type === 'upload' && (data as any)?.logo_upload_path
+          ? supabase.storage.from('company-logos').getPublicUrl((data as any).logo_upload_path).data.publicUrl
+          : companyRow?.logo_url || null);
 
       if (error && error.code !== 'PGRST116') throw error;
 
       if (data && data.theme) {
-        const theme:any=data.theme; setCustomization({ ...defaultData, ...theme, extra:{integrations:sanitizeIntegrations(theme.extra?.integrations),lead_form:theme.extra?.lead_form||defaultData.extra.lead_form} });
+        const theme:any=data.theme; setCustomization({ ...defaultData, ...theme, client_area: sanitizeClientAreaTheme(theme.client_area), extra:{integrations:sanitizeIntegrations(theme.extra?.integrations),lead_form:theme.extra?.lead_form||defaultData.extra.lead_form} });
       } else {
         setCustomization(defaultData);
       }
@@ -124,6 +134,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
   const saveCustomization = async () => {
     if (!customization) return;
     if (Object.entries(customization.extra.integrations||{}).some(([k,v])=>!validIntegrationId(k as any,v as string))) { toast({title:"ID inválido",description:"Confira os IDs em Integrações.",variant:"destructive"}); return; }
+    if (customization.client_area?.logo_url && !validClientLogoUrl(customization.client_area.logo_url)) { toast({title:"Logo inválida",description:"Na aba Área do cliente, o endereço da logo precisa começar com https:// (ou deixe vazio).",variant:"destructive"}); setActiveTab("client_area"); return; }
     setSaving(true);
     try {
       const { error } = await supabase
@@ -131,14 +142,14 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
         .upsert(
           {
             company_id: companyId,
-            theme: {...customization,extra:{integrations:sanitizeIntegrations(customization.extra.integrations),lead_form:customization.extra.lead_form}},
+            theme: {...customization,client_area:sanitizeClientAreaTheme(customization.client_area),extra:{integrations:sanitizeIntegrations(customization.extra.integrations),lead_form:customization.extra.lead_form}},
             updated_at: new Date().toISOString()
           },
           { onConflict: 'company_id' }
         );
 
       if (error) throw error;
-      toast({ title: "Sucesso", description: "Personalização salva!" });
+      toast({ title: "Sucesso", description: "Personalização salva e aplicada (landing e área do cliente)!" });
     } catch (error) {
       console.error('Error saving customization:', error);
       toast({ title: "Erro", description: "Erro ao salvar", variant: "destructive" });
@@ -203,18 +214,18 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
       <CardHeader className="flex flex-col items-stretch gap-3 px-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
         <div className="flex min-w-0 items-center gap-2">
           <Palette className="h-5 w-5 shrink-0" />
-          <CardTitle className="min-w-0 break-words text-xl leading-tight sm:text-2xl">Personalização da Landing Page</CardTitle>
+          <CardTitle className="min-w-0 break-words text-xl leading-tight sm:text-2xl">Personalização da Landing e da Área do Cliente</CardTitle>
           {isLocked && <Badge variant="secondary"><Lock className="w-3 h-3 mr-1" /> Bloqueado</Badge>}
         </div>
       </CardHeader>
       <CardContent className="min-w-0 px-4 sm:px-6">
-        <div ref={previewWrapRef} className="mb-4 h-[560px] w-full min-w-0 overflow-y-auto overflow-x-hidden rounded-lg border bg-muted/40">
+        {activeTab !== "client_area" && (<div ref={previewWrapRef} className="mb-4 h-[560px] w-full min-w-0 overflow-y-auto overflow-x-hidden rounded-lg border bg-muted/40">
           <iframe ref={previewFrameRef} title="Pré-visualização da landing page" sandbox="allow-same-origin" srcDoc={previewHtml} onLoad={() => scrollPreviewToTab(activeTab, "auto")}
             style={{ width: deviceWidth, height: 2400 }}
             className="block border-0 bg-white" />
-        </div>
+        </div>)}
         <Tabs value={activeTab} onValueChange={setActiveTab} className="min-w-0">
-          <TabsList className="grid h-auto w-full grid-cols-3 gap-1 sm:grid-cols-5 lg:grid-cols-9">
+          <TabsList className="grid h-auto w-full grid-cols-3 gap-1 sm:grid-cols-5 lg:grid-cols-10">
             <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="body">Corpo</TabsTrigger>
             <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="header">Header</TabsTrigger>
             <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="hero">Hero</TabsTrigger>
@@ -224,6 +235,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
             <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="footer">Rodapé</TabsTrigger>
             <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="steps">Steps</TabsTrigger>
             <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="extra">Integrações</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="client_area">Área do cliente</TabsTrigger>
           </TabsList>
 
           <TabsContent value="body" className="pt-4"><BodySettings config={customization.body as any} onChange={(val) => setCustomization((prev) => prev ? { ...prev, body: val as any } : prev)} disabled={isLocked} /></TabsContent>
@@ -235,6 +247,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
           <TabsContent value="footer" className="pt-4"><FooterSettings config={customization.footer as any} onChange={(val) => setCustomization((prev) => prev ? { ...prev, footer: val as any } : prev)} disabled={isLocked} /></TabsContent>
           <TabsContent value="steps" className="pt-4"><StepsSettings config={customization.steps || defaultStepsConfig} onChange={(val) => setCustomization((prev) => prev ? { ...prev, steps: val } : prev)} disabled={isLocked} /></TabsContent>
           <TabsContent value="extra" className="pt-4"><IntegrationsSettings config={customization.extra} onChange={(val:any) => setCustomization((prev) => prev ? { ...prev, extra: val } : prev)} disabled={isLocked} /></TabsContent>
+          <TabsContent value="client_area" className="pt-4"><ClientAreaSettings config={customization.client_area || defaultClientAreaTheme} onChange={(val) => setCustomization((prev) => prev ? { ...prev, client_area: val } : prev)} disabled={isLocked} companyId={companyId} companyName={companyName} fallbackLogoUrl={fallbackLogoUrl} /></TabsContent>
         </Tabs>
         <Button className="mt-4 w-full sm:w-auto" onClick={saveCustomization} disabled={saving || isLocked}><Save className="w-4 h-4 mr-2" />{saving ? "Salvando..." : "Salvar"}</Button>
       </CardContent>

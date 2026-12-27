@@ -6,6 +6,7 @@ import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { ClientSidebar } from "@/components/client/ClientSidebar";
 import { ClientNotificationsBell } from "@/components/client/ClientNotificationsBell";
 import { supabase } from "@/lib/supabaseClient";
+import { useClientAreaTheme } from "@/lib/clientAreaTheme";
 import { useToast } from "@/hooks/use-toast";
 import { Calendar, Clock, CheckCircle, XCircle, AlertCircle, RefreshCw, MoreVertical } from "lucide-react";
 import { 
@@ -33,6 +34,7 @@ export default function ClientDashboard() {
   const { slug } = useParams<{ slug: string }>();
   const navigate = useNavigate();
   const { toast } = useToast();
+  const clientArea = useClientAreaTheme(slug);
 
   const [company, setCompany] = useState<Company | null>(null);
   const [client, setClient] = useState<any>(null);
@@ -172,7 +174,7 @@ export default function ClientDashboard() {
   }
 
   return (
-    <SidebarProvider className="min-h-screen w-full flex">
+    <SidebarProvider className="client-area min-h-screen w-full flex" style={clientArea.style}>
           <ClientSidebar
             clientId={client?.id || ""}
             clientName={client?.name || null}
@@ -182,13 +184,15 @@ export default function ClientDashboard() {
             companyName={company?.name || ""}
             companyId={company?.id || ""}
             companyLogoUrl={(company as any)?.logo_url || null}
+            theme={clientArea.theme}
+            themeLogoUrl={clientArea.logoUrl}
           />
           <div className="flex flex-col flex-1 min-w-0 h-screen overflow-hidden bg-gradient-hero">
-            <header className="h-20 flex items-center border-b border-primary/20 bg-card/30 backdrop-blur-md px-6 shrink-0 w-full">
+            <header className="h-20 flex items-center border-b border-primary/20 backdrop-blur-md px-6 shrink-0 w-full" style={{ backgroundColor: clientArea.theme.header_background_color }}>
               <SidebarTrigger aria-label="Abrir menu" className="mr-3 shrink-0 text-foreground hover:bg-primary/10" />
           <div className="flex flex-col min-w-0">
-                <h1 className="text-xl font-bold text-gradient">Painel do Cliente</h1>
-                <p className="text-xs text-muted-foreground">Gerencie seus agendamentos na {company?.name}</p>
+                <h1 className="text-xl font-bold text-gradient">{clientArea.theme.texts.panel_title}</h1>
+                <p className="text-xs text-muted-foreground">{clientArea.theme.texts.panel_subtitle}{company?.name ? ` na ${company.name}` : ""}</p>
               </div>
               <div className="ml-auto shrink-0">
                 <ClientNotificationsBell companyId={company?.id} />
@@ -219,14 +223,14 @@ export default function ClientDashboard() {
                     Olá, <span className="text-neon">{client?.name?.split(' ')[0] || "Visitante"}</span>! 👋
                   </h2>
                   <p className="text-lg text-muted-foreground max-w-md">
-                    É bom ter você de volta. Que tal cuidar de você hoje e agendar um novo serviço?
+                    {clientArea.theme.texts.welcome_subtitle}
                   </p>
                   <button 
                     onClick={() => navigate(`/${slug}/agendar`)}
                     className="mt-4 px-6 py-3 bg-gradient-primary text-white rounded-xl font-bold shadow-neon hover:shadow-neon-strong transition-all duration-300 transform hover:-translate-y-1 active:scale-95 flex items-center gap-2 group/btn w-fit"
                   >
                     <Calendar className="w-5 h-5 group-hover/btn:rotate-12 transition-transform" />
-                    Novo Agendamento
+                    {clientArea.theme.texts.new_booking_label}
                   </button>
                 </div>
                 

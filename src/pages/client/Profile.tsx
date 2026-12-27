@@ -17,6 +17,7 @@ import { useToast } from "@/hooks/use-toast";
 import { formatCPF, cleanCPF, validateCPF } from "@/lib/cpfValidation";
 import { User, Mail, Phone, MapPin, Shield, Trash2, Save, Camera, RefreshCw, CreditCard } from "lucide-react";
 import { SavedCardsWallet } from "@/components/client/SavedCardsWallet";
+import { useClientAreaTheme } from "@/lib/clientAreaTheme";
 
 interface Company {
   id: string;
@@ -42,6 +43,7 @@ export default function ClientProfile() {
   const { slug } = useParams<{ slug: string }>();
   const navigate = useNavigate();
   const { toast } = useToast();
+  const clientArea = useClientAreaTheme(slug);
 
   const [company, setCompany] = useState<Company | null>(null);
   const [client, setClient] = useState<ClientData | null>(null);
@@ -241,7 +243,7 @@ export default function ClientProfile() {
   }
 
   return (
-    <SidebarProvider className="min-h-screen w-full flex">
+    <SidebarProvider className="client-area min-h-screen w-full flex" style={clientArea.style}>
       <ClientSidebar
             clientId={client?.id || ""}
             clientName={client?.name || null}
@@ -251,14 +253,16 @@ export default function ClientProfile() {
             companyName={company?.name || ""}
             companyId={company?.id || ""}
             companyLogoUrl={(company as any)?.logo_url || null}
+            theme={clientArea.theme}
+            themeLogoUrl={clientArea.logoUrl}
       />
 
       <div className="flex flex-col flex-1 min-w-0 h-screen overflow-hidden bg-gradient-hero">
-        <header className="h-20 flex items-center border-b border-primary/20 bg-card/30 backdrop-blur-md px-6 shrink-0 w-full">
+        <header className="h-20 flex items-center border-b border-primary/20 backdrop-blur-md px-6 shrink-0 w-full" style={{ backgroundColor: clientArea.theme.header_background_color }}>
           <SidebarTrigger aria-label="Abrir menu" className="mr-3 shrink-0 text-foreground hover:bg-primary/10" />
           <div className="flex flex-col min-w-0">
-            <h1 className="text-xl font-bold text-gradient">Meu Perfil</h1>
-            <p className="text-xs text-muted-foreground">Gerencie seus dados e privacidade</p>
+            <h1 className="text-xl font-bold text-gradient">{clientArea.theme.texts.profile_title}</h1>
+            <p className="text-xs text-muted-foreground">{clientArea.theme.texts.profile_subtitle}</p>
           </div>
           <div className="ml-auto shrink-0">
             <ClientNotificationsBell companyId={company?.id} />

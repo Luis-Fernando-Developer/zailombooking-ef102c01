@@ -19,6 +19,7 @@ import { ClientCancelDialog } from "./ClientCancelDialog";
 import { ClientNotificationsBell } from "./ClientNotificationsBell";
 import { Textarea } from "../ui/textarea";
 import { confirmationLabel } from "@/lib/completionConfirmation";
+import { useClientAreaTheme } from "@/lib/clientAreaTheme";
 
 interface Booking {
   id: string;
@@ -95,6 +96,7 @@ export default function ClientLayout() {
   const { slug } = useParams<{ slug: string }>();
   const navigate = useNavigate();
   const { toast } = useToast();
+  const clientArea = useClientAreaTheme(slug);
 
   const [company, setCompany] = useState<Company | null>(null);
   const [bookings, setBookings] = useState<Booking[]>([]);
@@ -330,7 +332,7 @@ export default function ClientLayout() {
   };
 
   return (
-    <SidebarProvider className="min-h-screen w-full flex">
+    <SidebarProvider className="client-area min-h-screen w-full flex" style={clientArea.style}>
       <ClientSidebar
         clientId={client?.id || "N/A"}
         clientName={client?.name || null}
@@ -340,14 +342,16 @@ export default function ClientLayout() {
         companyName={company?.name || ""}
         companyId={company?.id || ""}
         companyLogoUrl={(company as any)?.logo_url || null}
+        theme={clientArea.theme}
+        themeLogoUrl={clientArea.logoUrl}
       />
 
       <div className=" flex !flex-col flex-1 min-w-0 h-screen transition-[margin,width] duration-700 ease-[cubic-bezier(0.4,0,0.2,1)] relative overflow-hidden">
-        <header className="h-20 flex items-center border-b border-primary/20 bg-card/30 backdrop-blur-md px-6 shrink-0">
+        <header className="h-20 flex items-center border-b border-primary/20 backdrop-blur-md px-6 shrink-0" style={{ backgroundColor: clientArea.theme.header_background_color }}>
 
           <SidebarTrigger aria-label="Abrir menu" className="mr-3 shrink-0 text-foreground hover:bg-primary/10" />
           <div className="flex flex-col min-w-0">
-            <h1 className="text-xl font-bold text-gradient truncate">Meus Agendamentos</h1>
+            <h1 className="text-xl font-bold text-gradient truncate">{clientArea.theme.texts.bookings_title}</h1>
             <p className="text-xs text-muted-foreground">Histórico e gerenciamento</p>
           </div>
 
