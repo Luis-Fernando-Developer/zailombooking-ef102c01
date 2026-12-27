@@ -132,6 +132,9 @@ export default function SuperAdminDashboard() {
   const [editDialogOpen, setEditDialogOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [companyToDelete, setCompanyToDelete] = useState<Company | null>(null);
+  const [statusAction, setStatusAction] = useState<{company: Company; action: 'activate'|'pause'|'block'} | null>(null);
+  const [manualDays, setManualDays] = useState(7);
+  const [applyingStatus, setApplyingStatus] = useState(false);
   const [stats, setStats] = useState({
     totalCompanies: 0,
     activeCompanies: 0,
@@ -215,33 +218,31 @@ export default function SuperAdminDashboard() {
     }
   };
 
-  const updateCompanyStatus = async (companyId: string, newStatus: string) => {
+  const confirmStatusAction = async () => {
+    if (!statusAction || applyingStatus) return;
+    const { company, action } = statusAction;
+    const expected = action === 'activate' ? 'active' : action === 'pause' ? 'paused' : 'blocked';
+    setApplyingStatus(true);
     try {
-      const { error } = await supabase
-        .from('companies')
-        .update({ status: newStatus })
-        .eq('id', companyId);
-
+      const { data, error } = await supabase.rpc('admin_set_company_status', {
+        _company_id: company.id, _action: action, _manual_days: manualDays,
+      });
       if (error) throw error;
-
-      // Sincronizar status com o builder (paused/blocked → suspended)
-      syncBuilderPlan(companyId);
-
-      toast({
-        title: "Status atualizado",
-        description: "Status da empresa atualizado com sucesso.",
-      });
-
-      // Atualizar lista
+      if (!data?.ok || data.status !== expected) {
+        throw new Error(`O servidor não confirmou a ação (status: ${data?.status ?? 'sem resposta'}).`);
+      }
+      syncBuilderPlan(company.id);
       await fetchData();
-    } catch (error) {
-      console.error('Error updating company status:', error);
+      setStatusAction(null);
       toast({
-        title: "Erro",
-        description: "Erro ao atualizar status da empresa.",
-        variant: "destructive",
+        title: action === 'activate' ? "Empresa ativada" : action === 'pause' ? "Empresa pausada" : "Empresa bloqueada",
+        description: data.manual_until
+          ? `Liberação manual até ${new Date(data.manual_until).toLocaleDateString('pt-BR')}. A fatura vencida continua em aberto.`
+          : "Status confirmado pelo servidor.",
       });
-    }
+    } catch (error: any) {
+      toast({ title: "Não foi possível aplicar", description: error?.message || "Erro ao atualizar status.", variant: "destructive" });
+    } finally { setApplyingStatus(false); }
   };
 
   const handleEditCompany = (company: Company) => {
@@ -460,15 +461,15 @@ export default function SuperAdminDashboard() {
                               <Edit className="mr-2 h-4 w-4" />
                               Editar
                             </DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => updateCompanyStatus(company.id, 'active')}>
+                            <DropdownMenuItem onClick={() => { setManualDays(7); setStatusAction({ company, action: 'activate' }); }}>
                               <Play className="mr-2 h-4 w-4" />
                               Ativar
                             </DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => updateCompanyStatus(company.id, 'paused')}>
+                            <DropdownMenuItem onClick={() => { setManualDays(7); setStatusAction({ company, action: 'pause' }); }}>
                               <Pause className="mr-2 h-4 w-4" />
                               Pausar
                             </DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => updateCompanyStatus(company.id, 'blocked')}>
+                            <DropdownMenuItem onClick={() => { setManualDays(7); setStatusAction({ company, action: 'block' }); }}>
                               <Ban className="mr-2 h-4 w-4" />
                               Bloquear
                             </DropdownMenuItem>
@@ -504,6 +505,39 @@ export default function SuperAdminDashboard() {
           onOpenChange={setEditDialogOpen}
           onSuccess={fetchData}
         />
+
+        <AlertDialog open={!!statusAction} onOpenChange={(o) => { if (!o && !applyingStatus) setStatusAction(null); }}>
+          <AlertDialogContent className="bg-card border-primary/20">
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {statusAction?.action === 'activate' ? 'Ativar' : statusAction?.action === 'pause' ? 'Pausar' : 'Bloquear'} "{statusAction?.company.name}"?
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                {statusAction?.action === 'activate'
+                  ? 'Se houver fatura vencida, ela continua em aberto: a ativação vira liberação manual temporária pelo prazo abaixo.'
+                  : statusAction?.action === 'pause'
+                    ? 'A empresa para de operar (agendamentos e envios) até ser reativada. Faturas e dados são preservados.'
+                    : 'Bloqueio administrativo: a empresa para de operar até ser reativada. Faturas e dados são preservados.'}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            {statusAction?.action === 'activate' && (
+              <label className="flex items-center gap-2 text-sm">
+                Liberação manual por
+                <select className="bg-background border rounded px-2 py-1" value={manualDays}
+                  onChange={(e) => setManualDays(Number(e.target.value))}>
+                  {[3,7,15,30].map(d => <option key={d} value={d}>{d} dias</option>)}
+                </select>
+              </label>
+            )}
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={applyingStatus}>Cancelar</AlertDialogCancel>
+              <AlertDialogAction disabled={applyingStatus}
+                onClick={(e) => { e.preventDefault(); confirmStatusAction(); }}>
+                {applyingStatus ? 'Aplicando…' : 'Confirmar'}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
 
         {/* Delete Confirmation Dialog */}
         <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
