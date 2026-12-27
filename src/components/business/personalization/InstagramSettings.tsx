@@ -20,6 +20,18 @@ interface Props {
   companyId: string;
 }
 
+// Erro da busca sempre em português, sem código cru na tela.
+function instagramErrorText(raw: string): string {
+  const v = String(raw || "");
+  if (/perfil_nao_encontrado|not[_ ]?found|404/i.test(v))
+    return "Não conseguimos buscar esse perfil agora. Confira se o @ está certo e se o perfil é público; tentaremos de novo automaticamente e os posts salvos continuam no ar.";
+  if (/429|limit|login|401|403/i.test(v))
+    return "O Instagram limitou a busca agora. Os posts salvos continuam no ar e tentaremos de novo automaticamente.";
+  if (/^[a-z0-9_]+$/i.test(v.trim()))
+    return "A última busca não conseguiu atualizar. Os posts salvos continuam no ar e tentaremos de novo automaticamente.";
+  return v;
+}
+
 export function InstagramSettings({ config, onChange, disabled, companyId }: Props) {
   // Rascunho livre: username/title guardam o texto cru digitado. Sanitizar
   // a cada tecla apagava o campo ao digitar caractere especial no meio do
@@ -68,7 +80,7 @@ export function InstagramSettings({ config, onChange, disabled, companyId }: Pro
         body: { company_id: companyId, force: true },
       });
       if (error) throw error;
-      if ((data as any)?.error) setRefreshMsg((data as any).error);
+      if ((data as any)?.error) setRefreshMsg(instagramErrorText((data as any).error));
       else if ((data as any)?.refreshed) setRefreshMsg("Feed atualizado com os posts mais recentes.");
       else setRefreshMsg("Atualização recente demais: aguarde alguns minutos para buscar de novo.");
       await loadStatus();
@@ -182,7 +194,7 @@ export function InstagramSettings({ config, onChange, disabled, companyId }: Pro
           </p>
           {status?.last_error && (
             <p className="text-sm text-destructive">
-              Última busca não conseguiu atualizar ({status.last_error}). Os posts salvos continuam no ar.
+              {instagramErrorText(status.last_error)}
             </p>
           )}
           <Button type="button" variant="outline" disabled={disabled || refreshing} onClick={refreshNow}>

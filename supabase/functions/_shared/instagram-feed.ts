@@ -69,7 +69,11 @@ export function postsFromProfileHtml(html: string): InstagramPost[] {
   const text = html.replace(/\\\\"/g, '"').replace(/\\\\\//g, "/").replace(/\\"/g, '"').replace(/\\\//g, "/");
   const posts: InstagramPost[] = [];
   const seen = new Set<string>();
-  const re = /"shortcode"\s*:\s*"([A-Za-z0-9_-]+)"[\s\S]{0,300}?"display_url"\s*:\s*"(https:[^"]+)"/g;
+  // Âncora em shortcode_media: pega só o post principal, não os filhos
+  // de carrossel (edge_sidecar_to_children) como se fossem posts.
+  const anchored = /"shortcode_media"\s*:\s*\{[^{}]{0,240}?"shortcode"\s*:\s*"([A-Za-z0-9_-]+)"[\s\S]{0,300}?"display_url"\s*:\s*"(https:[^"]+)"/g;
+  const generic = /"shortcode"\s*:\s*"([A-Za-z0-9_-]+)"[\s\S]{0,300}?"display_url"\s*:\s*"(https:[^"]+)"/g;
+  const re = anchored.test(text) ? (anchored.lastIndex = 0, anchored) : generic;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) && posts.length < 9) {
     const shortcode = m[1];
@@ -96,6 +100,9 @@ function safeJsonString(v: string): string {
   try { return JSON.parse(`"${v}"`); } catch { return v; }
 }
 
+const DESKTOP_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
 const BROWSER_HEADERS = {
   "User-Agent":
     "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
@@ -112,36 +119,42 @@ export class InstagramFetchError extends Error {
 
 export async function fetchInstagramPosts(username: string): Promise<InstagramPost[]> {
   if (!validInstagramUsername(username)) {
-    throw new InstagramFetchError("Perfil do Instagram inválido.");
+    throw new InstagramFetchError("Perfil do Instagram inválido. Confira o @ informado.");
   }
+  const embed = (host: string, ua: string) => async () => {
+    const res = await fetch(`https://${host}/${encodeURIComponent(username)}/embed/`, {
+      headers: {
+        ...BROWSER_HEADERS, "User-Agent": ua, Accept: "text/html",
+        Referer: "https://www.instagram.com/",
+      },
+      redirect: "follow",
+    });
+    if (!res.ok) throw new InstagramFetchError("limitado", res.status);
+    return postsFromProfileHtml(await res.text());
+  };
   const attempts: Array<() => Promise<InstagramPost[]>> = [
+    embed("www.instagram.com", DESKTOP_UA),
+    embed("www.instagram.com", BROWSER_HEADERS["User-Agent"]),
     async () => {
       const res = await fetch(
         `https://www.instagram.com/api/v1/users/web_profile_info/?username=${encodeURIComponent(username)}`,
         { headers: { ...BROWSER_HEADERS, "x-ig-app-id": "936619743392459", Accept: "application/json" } },
       );
-      if (!res.ok) throw new InstagramFetchError(`Instagram respondeu ${res.status}.`, res.status);
+      if (!res.ok) throw new InstagramFetchError("limitado", res.status);
       return postsFromWebProfileInfo(await res.json());
     },
-    async () => {
-      const res = await fetch(`https://www.instagram.com/${encodeURIComponent(username)}/embed/`, {
-        headers: { ...BROWSER_HEADERS, Accept: "text/html" },
-      });
-      if (!res.ok) throw new InstagramFetchError(`Instagram respondeu ${res.status}.`, res.status);
-      return postsFromProfileHtml(await res.text());
-    },
   ];
-  let lastError: Error | null = null;
+  let sawEmpty = false;
   for (const attempt of attempts) {
     try {
       const posts = await attempt();
       if (posts.length) return posts.slice(0, 9);
-      lastError = new InstagramFetchError("Nenhum post público encontrado nesse perfil.");
-    } catch (e) {
-      lastError = e as Error;
-      // Limite na rota principal ainda tenta a página pública de embed
-      // uma vez; se ela também limitar, para e mantém o cache.
-    }
+      sawEmpty = true;
+    } catch { /* tenta a próxima rota; cache anterior é mantido */ }
   }
-  throw lastError ?? new InstagramFetchError("Não foi possível buscar o perfil agora.");
+  // Nunca afirmar "perfil não encontrado": sem login, o Instagram
+  // responde limite/login até para perfil público existente.
+  throw new InstagramFetchError(sawEmpty
+    ? "Não encontramos posts públicos nesse perfil agora. Confira se o @ está certo e se o perfil é público; tentaremos de novo automaticamente."
+    : "O Instagram limitou a busca agora. Os posts salvos continuam no ar e tentaremos de novo automaticamente.");
 }
