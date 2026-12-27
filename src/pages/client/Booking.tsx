@@ -2095,8 +2095,7 @@ export default function ClientBooking() {
                 toast({
                   title: "Pagamento recebido, mas não foi possível concluir o agendamento",
                   description:
-                    existingBookingError?.message ||
-                    "Tente novamente em alguns instantes.",
+                    "Não pague de novo: tente concluir novamente em instantes ou fale com a empresa.",
                   variant: "destructive",
                 });
                 return;
@@ -2203,36 +2202,31 @@ export default function ClientBooking() {
               const expired = detail.includes("hold_expired");
               const raw = `${detail} ${String((confirmError as any)?.message || "")}`.toLowerCase();
               const unavailable = /assinatura|plano|limite|suspens|subscription|plan_limit|booking_unavailable/.test(raw);
+              // Nunca mostrar erro cru (enum/SQL/inglês) ao cliente.
+              const rawMessage = String((confirmError as any)?.message || "").trim();
+              const knownPt = /^(Sessão|Reserva|Esta reserva|Pagamento|O tempo|Agendamento|Este agendamento)/.test(rawMessage);
               const message = unavailable
                 ? BOOKING_UNAVAILABLE_MESSAGE
                 : expired
                 ? "O tempo para concluir a reserva acabou. O horário foi liberado. Escolha outro horário."
-                : (String((confirmError as any)?.message || "").trim() || "Não foi possível concluir agora. Seu horário foi liberado e continua selecionado para tentar novamente.");
-
-              // Erro de confirmação não pode consumir o slot: libera o hold
-              // antes de recarregar a disponibilidade e mantém a seleção.
-              const { error: releaseError } = await supabase.rpc("release_booking_slot_hold", { p_hold_id: holdId });
-              if (releaseError) console.error("[ONLINE_PAYMENT] release hold failed:", releaseError.message);
+                : knownPt ? rawMessage
+                : "Pagamento recebido, mas não foi possível concluir o agendamento agora. Não pague de novo: tente concluir novamente em instantes ou fale com a empresa.";
+              console.error("[ONLINE_PAYMENT] confirm failed:", confirmError);
               toast({
                 title: "Não foi possível confirmar o agendamento",
                 description: message,
                 variant: "destructive",
               });
-              setPaymentDialog(prev => ({ ...prev, open: false }));
-              setCreatedBookingId(null);
+              // Pagamento já confirmado: NÃO liberar o hold nem voltar aos
+              // horários — mantém a confirmação para concluir sem pagar de novo.
+              setPaymentDialog(prev => ({ ...prev, open: false, hasPayment: true, openedOnce: true, paymentId }));
               if (unavailable) {
                 setAvailableDates([]); setAvailableTimes([]); setSelectedTime("");
                 setAvailabilityReason('booking_unavailable'); setBookingGate('blocked');
+              } else if (expired) {
+                setStep(4); setSelectedTime(""); await fetchAvailableTimes();
               } else {
-                setStep(4);
-                await fetchAvailableTimes();
-                if (expired) setSelectedTime("");
-                else if (selectedTime) {
-                  // Seleção nunca some: se a lista recarregada ainda não traz o
-                  // horário (hold liberando), ele continua visível/selecionado.
-                  setAvailableTimes(prev => prev.some(t => String(t).slice(0,5) === selectedTime) ? prev : [selectedTime, ...prev].sort());
-                  setSelectedTime(selectedTime);
-                }
+                setStep(6);
               }
               return;
             }

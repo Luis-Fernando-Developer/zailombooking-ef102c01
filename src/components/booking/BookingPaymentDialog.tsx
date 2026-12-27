@@ -415,7 +415,8 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
       const raw = String(e?.message || "");
       const unavailable = /assinatura|plano|limite|suspens|subscription|plan_limit|booking_unavailable/i.test(raw);
       if (unavailable) onBookingUnavailable?.();
-      toast({ title: "Erro", description: unavailable ? "Esta empresa não está realizando agendamentos online no momento." : raw, variant: "destructive" });
+      const knownPt = /[áàâãéêíóôõúç]|horário|pagamento|cartão|empresa|reserva/i.test(raw) && !/enum|invalid input|sql|function|relation|column/i.test(raw);
+      toast({ title: "Erro", description: unavailable ? "Esta empresa não está realizando agendamentos online no momento." : knownPt ? raw : "Não foi possível gerar o pagamento agora. Tente novamente em instantes.", variant: "destructive" });
     } finally { setLoading(false); }
   }
 
@@ -577,6 +578,16 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
                 <Button asChild><a href={payment.invoice_url} target="_blank" rel="noreferrer">Abrir pagamento PIX</a></Button>
                 <p className="text-xs text-muted-foreground flex items-center justify-center gap-1">
                   <Loader2 className="w-3 h-3 animate-spin" /> Aguardando confirmação...
+                </p>
+              </div>
+            )}
+
+            {!outcome && payment && payment.method === "PIX" && !payment.pix_qr_code && !payment.pix_payload && !payment.invoice_url && (
+              <div className="space-y-3 text-center">
+                <QrCode className="w-12 h-12 mx-auto text-primary" />
+                <p className="text-sm">Gerando o QR Code do Pix…</p>
+                <p className="text-xs text-muted-foreground flex items-center justify-center gap-1">
+                  <Loader2 className="w-3 h-3 animate-spin" /> Aguardando o código para pagamento. Não feche esta tela.
                 </p>
               </div>
             )}
