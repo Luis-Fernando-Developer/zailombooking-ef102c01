@@ -66,7 +66,7 @@ export async function applyZailomPayStatus(
     if (previousStatus === newStatus) {
       if (newStatus === "refunded") {
         await supabase.from("booking_payments")
-          .update({ refund_status: "refunded", refund_error: null }).eq("id", paymentRow.id);
+          .update({ refund_status: "refunded", refund_error: null, refund_next_attempt_at: null, refund_claimed_until: null }).eq("id", paymentRow.id);
         if (paymentRow.booking_id) {
           await supabase.from("bookings")
             .update({ refund_status: "refunded", refund_error: null, refund_updated_at: new Date().toISOString() })
@@ -80,7 +80,7 @@ export async function applyZailomPayStatus(
     const { error } = await supabase
       .from("booking_payments")
       .update(newStatus === "refunded"
-        ? { status: newStatus, refund_status: "refunded", refunded_at: new Date().toISOString(), refund_error: null }
+        ? { status: newStatus, refund_status: "refunded", refunded_at: new Date().toISOString(), refund_error: null, refund_next_attempt_at: null, refund_claimed_until: null }
         : { status: newStatus })
       .eq("id", paymentRow.id);
     if (error) throw new Error(`Falha ao atualizar pagamento do Zailom Pay: ${error.message}`);

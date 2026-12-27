@@ -21,12 +21,39 @@ export function refundLabel(status: RefundStatus): string | null {
   return status ? REFUND_LABEL[status] ?? null : null;
 }
 
+export const REFUND_PENDING: string[] = ["requested", "processing", "failed"];
+
+/** Aviso do CLIENTE: sem botão de retry em nenhum status. Antes de 24h
+ * do pedido só "em processamento"; depois de 24h sem sucesso, protocolo
+ * (que o servidor só entrega ao cliente dono após 24h) + contatar a
+ * empresa. Sucesso não mostra protocolo. */
+export function clientRefundNotice(
+  status: RefundStatus,
+  requestedAt?: string | null,
+  protocol?: string | null,
+  now: number = Date.now(),
+): string | null {
+  if (!status) return null;
+  if (REFUND_PENDING.includes(status)) {
+    const asked = requestedAt ? new Date(requestedAt).getTime() : NaN;
+    if (Number.isFinite(asked) && now - asked >= 24 * 3600_000) {
+      return protocol
+        ? `Estorno em processamento há mais de 24 horas. Protocolo ${protocol} — entre em contato com a empresa e informe esse protocolo.`
+        : "Estorno em processamento há mais de 24 horas. Entre em contato com a empresa para acompanhar o estorno.";
+    }
+    return "Estorno em processamento — pode levar até 24h. O valor volta pelo mesmo meio de pagamento.";
+  }
+  return refundLabel(status);
+}
+
 export interface CancelBookingResult {
   booking_id: string;
   booking_status: string;
   refund_status: RefundStatus;
   refund_message: string;
   already_cancelled: boolean;
+  refund_protocol?: string | null;
+  refund_requested_at?: string | null;
 }
 
 async function invokeOnce(action: string, bookingId: string, reason?: string) {
@@ -74,7 +101,8 @@ async function invoke(action: string, bookingId: string, reason?: string): Promi
 export const cancelBookingWithRefund = (bookingId: string, reason?: string) =>
   invoke("cancel", bookingId, reason);
 
-/** Tenta o estorno de novo (mesma chave idempotente no servidor). */
+/** EMPRESA tenta o estorno de novo. Cliente não tem retry: o servidor
+ * recusa e a tentativa automática cuida disso (protocolo após 24h). */
 export const retryBookingRefund = (bookingId: string) =>
   invoke("retry_refund", bookingId);
 

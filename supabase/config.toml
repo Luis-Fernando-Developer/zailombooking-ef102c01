@@ -77,3 +77,8 @@ verify_jwt = true
 # booking-cancel: cancelar + estorno online; JWT do usuario obrigatorio.
 [functions.booking-cancel]
 verify_jwt = true
+
+# booking-refund-retry: retry automatico do estorno; cron com
+# x-cron-secret (REFUND_CRON_SECRET) a cada 1 minuto, sem JWT de usuario.
+[functions.booking-refund-retry]
+verify_jwt = false

@@ -20,7 +20,7 @@ import { ClientNotificationsBell } from "./ClientNotificationsBell";
 import { Textarea } from "../ui/textarea";
 import { confirmationLabel } from "@/lib/completionConfirmation";
 import { useClientAreaTheme } from "@/lib/clientAreaTheme";
-import { cancelBookingWithRefund, retryBookingRefund, refundLabel } from "@/lib/refundStatus";
+import { cancelBookingWithRefund, clientRefundNotice } from "@/lib/refundStatus";
 
 interface Booking {
   id: string;
@@ -114,6 +114,7 @@ export default function ClientLayout() {
   const [showContest, setShowContest] = useState<Record<string, boolean>>({});
   const [confirmationBusy, setConfirmationBusy] = useState<string | null>(null);
   const [attendanceCodes, setAttendanceCodes] = useState<Record<string, any>>({});
+  const [refundInfo, setRefundInfo] = useState<Record<string, any>>({});
   const [issuedCodes, setIssuedCodes] = useState<Record<string, string>>({});
 
   useEffect(() => {
@@ -209,6 +210,12 @@ export default function ClientLayout() {
       const codeMap: Record<string, any> = {};
       for (const row of codeRows || []) codeMap[row.booking_id] = row;
       setAttendanceCodes(codeMap);
+      // Protocolo do estorno: o servidor só entrega ao cliente dono
+      // após 24h sem sucesso (antes disso vem null, não é só esconder).
+      const { data: refundRows } = await supabase.rpc('refund_protocols_for_client');
+      const refundMap: Record<string, any> = {};
+      for (const row of refundRows || []) refundMap[row.booking_id] = row;
+      setRefundInfo(refundMap);
     } catch (error) {
       console.error("Erro ao buscar dados do cliente/agendamentos:", error);
       toast({
@@ -235,6 +242,13 @@ export default function ClientLayout() {
         )
       );
       setCancelBooking(null);
+      if (result.refund_status) {
+        setRefundInfo(prev => ({ ...prev, [bookingId]: {
+          booking_id: bookingId, refund_status: result.refund_status,
+          refund_requested_at: result.refund_requested_at ?? null,
+          refund_protocol: result.refund_protocol ?? null,
+        } }));
+      }
       toast({ title: "Agendamento cancelado", description: result.refund_message });
     } catch (error: any) {
       toast({
@@ -242,20 +256,6 @@ export default function ClientLayout() {
         description: error?.message || "Não foi possível cancelar o agendamento.",
         variant: "destructive"
       });
-    } finally {
-      setRefundBusyId(null);
-    }
-  };
-
-  const handleRetryRefund = async (bookingId: string) => {
-    if (refundBusyId) return;
-    setRefundBusyId(bookingId);
-    try {
-      const result = await retryBookingRefund(bookingId);
-      setBookings(prev => prev.map(b => b.id === bookingId ? { ...b, refund_status: result.refund_status } : b));
-      toast({ title: refundLabel(result.refund_status) || "Estorno", description: result.refund_message });
-    } catch (error: any) {
-      toast({ title: "Erro", description: error?.message || "Não foi possível pedir o estorno agora.", variant: "destructive" });
     } finally {
       setRefundBusyId(null);
     }
@@ -456,16 +456,18 @@ export default function ClientLayout() {
                                 {statusLabels[booking.booking_status]?.label ||
                                   booking.booking_status}
                               </Badge>
-                              {refundLabel((booking as any).refund_status) && (
-                                <Badge variant="outline" className="px-3 py-0.5 rounded-full text-[10px] font-black uppercase tracking-tighter">
-                                  {refundLabel((booking as any).refund_status)}
+                              {clientRefundNotice(
+                                (booking as any).refund_status,
+                                refundInfo[booking.id]?.refund_requested_at ?? (booking as any).refund_requested_at,
+                                refundInfo[booking.id]?.refund_protocol,
+                              ) && (
+                                <Badge variant="outline" className="px-3 py-0.5 rounded-full text-[10px] font-black uppercase tracking-tighter whitespace-normal text-left">
+                                  {clientRefundNotice(
+                                    (booking as any).refund_status,
+                                    refundInfo[booking.id]?.refund_requested_at ?? (booking as any).refund_requested_at,
+                                    refundInfo[booking.id]?.refund_protocol,
+                                  )}
                                 </Badge>
-                              )}
-                              {['failed','requested'].includes(String((booking as any).refund_status || '')) && (
-                                <Button size="sm" variant="outline" disabled={refundBusyId === booking.id}
-                                  onClick={() => handleRetryRefund(booking.id)}>
-                                  {refundBusyId === booking.id ? "Pedindo estorno..." : "Tentar estorno novamente"}
-                                </Button>
                               )}
                             </div>
 

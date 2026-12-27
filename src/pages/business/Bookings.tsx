@@ -101,6 +101,8 @@ export default function BusinessBookings() {
   const [reallocateBooking, setReallocateBooking] = useState<any>(null);
   const [confirmations, setConfirmations] = useState<Record<string, any>>({});
   const [attendanceCodes, setAttendanceCodes] = useState<Record<string, any>>({});
+  const [refundProtocols, setRefundProtocols] = useState<Record<string, any>>({});
+  const [protocolSearchIds, setProtocolSearchIds] = useState<string[] | null>(null);
   const [issuedCodes, setIssuedCodes] = useState<Record<string, string>>({});
   const [attendanceSearch, setAttendanceSearch] = useState("");
   const [attendanceResults, setAttendanceResults] = useState<any[] | null>(null);
@@ -123,7 +125,21 @@ export default function BusinessBookings() {
 
   useEffect(() => {
     applyFilters();
-  }, [bookings, filters, focusBookingId]);
+  }, [bookings, filters, focusBookingId, refundProtocols, protocolSearchIds]);
+
+  // Busca por protocolo de estorno (EST-...) no servidor, só do tenant.
+  useEffect(() => {
+    const q = filters.search.trim().toUpperCase();
+    if (!company?.id || !q.startsWith('EST')) { setProtocolSearchIds(null); return; }
+    let alive = true;
+    const t = setTimeout(async () => {
+      const { data } = await supabase.rpc('refund_protocols_for_company', {
+        p_company_id: company.id, p_search: q,
+      });
+      if (alive) setProtocolSearchIds((data || []).map((r: any) => r.booking_id));
+    }, 300);
+    return () => { alive = false; clearTimeout(t); };
+  }, [filters.search, company?.id]);
 
   async function fetchData() {
     console.log('fetchData chamado');
@@ -271,6 +287,14 @@ export default function BusinessBookings() {
       const codeMap: Record<string, any> = {};
       for (const row of codeRows || []) codeMap[row.booking_id] = row;
       setAttendanceCodes(codeMap);
+      // Protocolo de estorno da empresa (desde o início), escopado ao
+      // tenant e à permissão no servidor.
+      const { data: refundRows } = await supabase.rpc('refund_protocols_for_company', {
+        p_company_id: companyId, p_search: null,
+      });
+      const refundMap: Record<string, any> = {};
+      for (const row of refundRows || []) refundMap[row.booking_id] = row;
+      setRefundProtocols(refundMap);
       if (settingsRow?.auto_confirm_hours) setAutoHours(String(settingsRow.auto_confirm_hours));
     } catch (err) {
       console.error('Unexpected error fetching bookings:', err);
@@ -301,7 +325,9 @@ export default function BusinessBookings() {
           String(booking.client?.cpf ?? '').replace(/\D/g, '').includes(searchDigits)) ||
         booking.service?.name?.toLowerCase().includes(searchLower) ||
         booking.combo?.name?.toLowerCase().includes(searchLower) ||
-        booking.employee?.name?.toLowerCase().includes(searchLower)
+        booking.employee?.name?.toLowerCase().includes(searchLower) ||
+        String(refundProtocols[booking.id]?.refund_protocol ?? '').toLowerCase().includes(searchLower) ||
+        (protocolSearchIds?.includes(booking.id) ?? false)
       );
     }
     if (focusBookingId) {
@@ -894,7 +920,7 @@ description: "É sempre a mesma senha deste agendamento: vale na chegada e na sa
           <CardContent>
             <div className="w-full flex flex-col sm:grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
               <Input
-                placeholder="Buscar cliente, serviço..."
+                placeholder="Buscar cliente, serviço ou protocolo de estorno (EST-...)"
                 value={filters.search}
                 onChange={(e) => setFilters(prev => ({ ...prev, search: e.target.value }))}
                 className="bg-background/50 w-full"
@@ -1343,6 +1369,12 @@ description: "É sempre a mesma senha deste agendamento: vale na chegada e na sa
                       {booking.booking_status === 'cancelled' && refundLabel(booking.refund_status) && (
                         <div className="mt-4 space-y-2 rounded-lg border border-primary/30 p-3">
                           <p className="text-sm font-medium">{refundLabel(booking.refund_status)}</p>
+                          {['failed', 'requested', 'processing'].includes(booking.refund_status) &&
+                            refundProtocols[booking.id]?.refund_protocol && (
+                            <p className="text-xs text-muted-foreground">
+                              Protocolo do estorno: <span className="font-mono font-medium text-foreground">{refundProtocols[booking.id].refund_protocol}</span>
+                            </p>
+                          )}
                           {booking.refund_error && <p className="text-xs text-muted-foreground">{booking.refund_error}</p>}
                           {['failed', 'requested', 'processing'].includes(booking.refund_status) && (
                             <Button size="sm" className="min-h-[44px]" disabled={statusBusyId === booking.id}

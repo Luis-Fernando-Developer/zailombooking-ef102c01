@@ -5,7 +5,14 @@ import {
   mapZailomPayRefundStatus,
   refundZailomPayCharge,
 } from "../supabase/functions/_shared/zailom-pay.ts";
-import { cancelBookingWithRefund } from "../supabase/functions/_shared/booking-cancel.ts";
+import {
+  cancelBookingWithRefund,
+  refundIdempotencyKey,
+  refundNextAttemptAt,
+  isAmbiguousRefundError,
+  REFUND_BACKOFF_MINUTES,
+} from "../supabase/functions/_shared/booking-cancel.ts";
+import { ZailomPayError } from "../supabase/functions/_shared/zailom-pay.ts";
 
 assert.equal(mapZailomPayRefundStatus("refunded"), "refunded");
 assert.equal(mapZailomPayRefundStatus("processing"), "processing");
@@ -94,5 +101,44 @@ state.booking_payments[0] = { id: "p2", booking_id: "b1", company_id: "c1", prov
 const r4 = await cancelBookingWithRefund(fakeAdmin(state), config, { bookingId: "b1", fetchImpl: payOk as any });
 assert.equal(r4.refund_status, "manual");
 assert.equal(payCalls, 1);
+
+// Backoff espaçado com teto, sem rajada.
+assert.deepEqual(REFUND_BACKOFF_MINUTES, [1, 5, 15, 30, 60, 120, 240, 360]);
+const t0 = Date.parse("2026-12-27T12:00:00Z");
+assert.equal(refundNextAttemptAt(0, t0, () => 0.5), new Date(t0 + 60_000).toISOString());
+assert.equal(refundNextAttemptAt(99, t0, () => 0.5), new Date(t0 + 360 * 60_000).toISOString());
+
+// Ambíguo = processing/mesma chave; failed provado = chave nova.
+assert.equal(isAmbiguousRefundError(new ZailomPayError("timeout", 503, "zailom_pay_timeout")), true);
+assert.equal(isAmbiguousRefundError(new ZailomPayError("recusado", 422, "refund_failed")), false);
+assert.equal(
+  refundIdempotencyKey("b1", { id: "p1", refund_status: "processing", refund_attempts: 3, refund_idempotency_key: "booking-refund:b1:p1" }),
+  "booking-refund:b1:p1",
+);
+assert.notEqual(
+  refundIdempotencyKey("b1", { id: "p1", refund_status: "failed", refund_attempts: 1, refund_idempotency_key: "booking-refund:b1:p1" }),
+  "booking-refund:b1:p1",
+);
+
+// Rede cai no pedido: fica processing (não failed), agenda retry e a
+// próxima tentativa repete a MESMA chave idempotente.
+state.bookings[0].booking_status = "cancelled";
+state.booking_payments[0] = { id: "p3", booking_id: "b1", company_id: "c1", provider: "zailom_pay", provider_payment_id: "chg_3", status: "confirmed", amount: 50, external_reference: "ref-b1", refund_status: null, refund_attempts: 0, refund_auto_attempts: 0, metadata: {} };
+const payDown = async () => { throw new TypeError("fetch failed"); };
+const r5 = await cancelBookingWithRefund(fakeAdmin(state), config, { bookingId: "b1", fetchImpl: payDown as any });
+assert.equal(r5.refund_status, "processing");
+assert.ok(state.booking_payments[0].refund_next_attempt_at);
+const keyAfterAmbiguous = state.booking_payments[0].refund_idempotency_key;
+let retryKey: string | null = null;
+const payCapture = async (_url: string, init: any) => {
+  retryKey = init.headers["Idempotency-Key"];
+  return new Response(JSON.stringify({ refund: { id: "ref_3", status: "refunded", amount: 50 } }),
+    { status: 200, headers: { "Content-Type": "application/json" } });
+};
+const r6 = await cancelBookingWithRefund(fakeAdmin(state), config, { bookingId: "b1", fetchImpl: payCapture as any });
+assert.equal(retryKey, keyAfterAmbiguous);
+assert.equal(r6.refund_status, "refunded");
+assert.equal(r6.refund_protocol, null); // sucesso não exibe protocolo
+assert.equal(state.booking_payments[0].refund_next_attempt_at, null);
 
 console.log("test-booking-cancel-refund: OK");

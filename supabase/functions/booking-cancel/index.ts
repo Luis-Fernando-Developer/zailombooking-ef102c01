@@ -3,8 +3,10 @@
 // verify_jwt = true (config.toml) + sessão conferida aqui.
 // Quem pode: o cliente dono do agendamento, ou a empresa com
 // bookings.cancel / bookings.edit / bookings.manage_all (ou
-// bookings.manage_own no próprio atendimento). Retry de estorno:
-// cliente dono ou bookings.refund/finance.manage. Confirmar devolução
+// bookings.manage_own no próprio atendimento). Retry de estorno: SÓ
+// empresa (bookings.refund/finance.manage) — cliente não tem botão nem
+// retry; a tentativa automática (booking-refund-retry) cuida disso e o
+// protocolo só chega ao cliente dono após 24h sem sucesso. Confirmar devolução
 // no local: só empresa (bookings.refund/finance.manage/manage_all).
 // Body: { action?: "cancel"|"retry_refund"|"manual_returned",
 //         booking_id, reason? }
@@ -87,8 +89,8 @@ Deno.serve(async (req) => {
       return json({ data: await markManualRefundReturned(admin, bookingId) });
     }
     if (action === "retry_refund") {
-      if (!isClientOwner && !companyCanRefund) {
-        return json({ error: "Você não tem permissão para pedir o estorno deste agendamento." }, 403);
+      if (!companyCanRefund) {
+        return json({ error: "O estorno é tentado automaticamente e pode levar até 24 horas. Se passar desse prazo, entre em contato com a empresa." }, 403);
       }
     } else if (!isClientOwner && !companyCanCancel) {
       return json({ error: "Você não tem permissão para cancelar este agendamento." }, 403);
@@ -105,6 +107,24 @@ Deno.serve(async (req) => {
       bookingId,
       reason: typeof body.reason === "string" ? body.reason : null,
     });
+    // Audiência: empresa vê o protocolo desde o início. Cliente dono só
+    // recebe o protocolo do servidor após 24h sem sucesso (não é só
+    // esconder na tela) e a mensagem dele nunca manda tentar de novo.
+    if (isClientOwner && !companyCanRefund) {
+      const pending = ["requested", "processing", "failed"].includes(result.refund_status ?? "");
+      const asked = result.refund_requested_at ? new Date(result.refund_requested_at).getTime() : NaN;
+      const over24h = Number.isFinite(asked) && Date.now() - asked >= 24 * 3600_000;
+      if (pending && over24h && result.refund_protocol) {
+        result.refund_message =
+          `Estorno em processamento há mais de 24 horas. Protocolo ${result.refund_protocol} — entre em contato com a empresa e informe esse protocolo.`;
+      } else {
+        result.refund_protocol = null;
+        if (pending) {
+          result.refund_message =
+            "Agendamento cancelado. Estorno em processamento — pode levar até 24h. O valor volta pelo mesmo meio de pagamento.";
+        }
+      }
+    }
     // Notificação de cancelamento (best-effort), igual às telas antigas.
     if (!result.already_cancelled) {
       admin.functions.invoke("notify-booking-event", {

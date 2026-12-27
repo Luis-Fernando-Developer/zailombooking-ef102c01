@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 import { AlertTriangle, Calendar, Clock, DollarSign } from "lucide-react";
-import { cancelBookingWithRefund, refundLabel } from "@/lib/refundStatus";
+import { cancelBookingWithRefund, clientRefundNotice } from "@/lib/refundStatus";
 import { bookingTimeHHMM } from "@/lib/bookingTime";
 
 interface ClientCancelDialogProps {
@@ -122,7 +122,7 @@ export function ClientCancelDialog({
 
             {booking.payment_method === 'online' && ['confirmed','paid'].includes(String(booking.payment_status||'').toLowerCase()) && (
               <div className="p-3 bg-muted rounded-lg border text-sm">
-                Pagamento online confirmado: ao cancelar, o estorno é solicitado automaticamente e volta pelo mesmo meio de pagamento. Você acompanha o estado do estorno na lista de agendamentos.
+                Pagamento online confirmado: ao cancelar, o estorno é solicitado automaticamente, pode levar até 24h e volta pelo mesmo meio de pagamento. Você acompanha o estado do estorno na lista de agendamentos.
               </div>
             )}
             {booking.payment_method === 'local' && String(booking.payment_status||'').toLowerCase() === 'confirmed' && (
@@ -130,8 +130,8 @@ export function ClientCancelDialog({
                 Pagamento feito no local: a devolução é manual, direto com a empresa. Não há estorno online.
               </div>
             )}
-            {refundLabel(booking.refund_status) && (
-              <div className="p-3 bg-muted rounded-lg border text-sm">{refundLabel(booking.refund_status)}</div>
+            {clientRefundNotice(booking.refund_status, booking.refund_requested_at) && (
+              <div className="p-3 bg-muted rounded-lg border text-sm">{clientRefundNotice(booking.refund_status, booking.refund_requested_at)}</div>
             )}
 
             {/* Warning message */}

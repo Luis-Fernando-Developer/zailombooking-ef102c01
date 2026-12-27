@@ -39,13 +39,50 @@ export interface CancelResult {
   refund_status: RefundStatus;
   refund_message: string;
   already_cancelled: boolean;
+  /** Protocolo estável (EST-...). Quem expõe decide: empresa desde o
+   * início; cliente dono só após 24h sem sucesso; sucesso não exibe. */
+  refund_protocol: string | null;
+  refund_requested_at: string | null;
+}
+
+/** Backoff da tentativa automática (minutos), teto 6h, com jitter.
+ * Sem rajada: 1m, 5m, 15m, 30m, 1h, 2h, 4h, 6h... */
+export const REFUND_BACKOFF_MINUTES = [1, 5, 15, 30, 60, 120, 240, 360];
+export function refundNextAttemptAt(
+  autoAttempts: number,
+  now: number = Date.now(),
+  rand: () => number = Math.random,
+): string {
+  const idx = Math.min(Math.max(0, Math.floor(autoAttempts) || 0), REFUND_BACKOFF_MINUTES.length - 1);
+  const base = REFUND_BACKOFF_MINUTES[idx] * 60_000;
+  const jitter = base * 0.2 * (rand() * 2 - 1);
+  return new Date(now + Math.max(30_000, base + jitter)).toISOString();
+}
+
+const PROVEN_FAILED_CODES = new Set([
+  "refund_failed", "refund_refused", "refund_partial_failed",
+  "insufficient_balance_for_refund", "refund_not_allowed", "charge_not_paid",
+  "charge_not_found", "invalid_transition", "refund_amount_not_supported",
+  "charge_reference_required", "charge_reference_conflict",
+  "zailom_pay_bad_key", "zailom_pay_bad_url", "zailom_pay_insecure_url",
+]);
+/** Erro ambíguo (timeout/rede/5xx/resposta ilegível): o Pay pode ter
+ * criado o estorno. Fica 'processing' e o retry automático repete a
+ * MESMA chave (replay/reconciliação, sem duplicar). Chave nova só após
+ * 'failed' provado. */
+export function isAmbiguousRefundError(e: unknown): boolean {
+  if (e instanceof ZailomPayError) {
+    if (PROVEN_FAILED_CODES.has(e.code)) return false;
+    return e.status >= 500 || !PROVEN_FAILED_CODES.has(e.code);
+  }
+  return true;
 }
 
 export const REFUND_MESSAGE: Record<string, string> = {
   requested: "Estorno solicitado. Aguardando a confirmação do Zailom Pay.",
   processing: "Estorno em processamento no Zailom Pay. O valor volta pelo mesmo meio de pagamento assim que for confirmado.",
   refunded: "Estorno realizado. O valor foi devolvido pelo mesmo meio de pagamento.",
-  failed: "O estorno não foi confirmado pelo Zailom Pay. Ele continua pendente: tente novamente pelo botão de estorno.",
+  failed: "O estorno não foi confirmado pelo Zailom Pay. Ele continua pendente e será tentado novamente automaticamente; a empresa também pode tentar pelo botão de estorno.",
   manual: "Pagamento feito no local: a devolução é manual, direto com a empresa (dinheiro, maquininha ou Pix da empresa). Não há estorno online.",
   manual_returned: "Devolução no local confirmada pela empresa.",
   none: "Agendamento cancelado. Não havia pagamento confirmado para estornar.",
@@ -94,11 +131,12 @@ function aggregate(statuses: (string | null)[]): RefundStatus {
   return null;
 }
 
-async function mirrorBookingRefund(admin: any, bookingId: string, status: RefundStatus, error: string | null) {
+async function mirrorBookingRefund(admin: any, bookingId: string, status: RefundStatus, error: string | null, requestedAt?: string | null) {
   const { error: mErr } = await admin.from("bookings").update({
     refund_status: status,
     refund_error: error,
     refund_updated_at: new Date().toISOString(),
+    ...(requestedAt ? { refund_requested_at: requestedAt } : {}),
   }).eq("id", bookingId);
   if (mErr) console.error("[BOOKING_CANCEL] espelho final:", mErr.message);
 }
@@ -181,6 +219,14 @@ export async function cancelBookingWithRefund(
 
   const statuses: (string | null)[] = [];
   let firstError: string | null = null;
+  let refundProtocol: string | null = null;
+  let refundRequestedAt: string | null = null;
+  for (const p of onlinePaid) {
+    refundProtocol ??= typeof p.refund_protocol === "string" ? p.refund_protocol : null;
+    if (p.refund_requested_at && (!refundRequestedAt || p.refund_requested_at < refundRequestedAt)) {
+      refundRequestedAt = p.refund_requested_at;
+    }
+  }
 
   for (const p of localPaid) {
     if (lower(p.refund_status) === "manual_returned") { statuses.push("manual_returned"); continue; }
@@ -198,6 +244,7 @@ export async function cancelBookingWithRefund(
       if (lower(p.refund_status) !== "refunded") {
         await admin.from("booking_payments").update({
           refund_status: "refunded", refunded_at: p.refunded_at ?? new Date().toISOString(),
+          refund_next_attempt_at: null, refund_claimed_until: null,
         }).eq("id", p.id);
       }
       statuses.push("refunded"); continue;
@@ -206,19 +253,34 @@ export async function cancelBookingWithRefund(
     // Claim do estorno: grava a chave da tentativa + contagem antes de
     // chamar o Pay, para retry (clique, webhook, API) nunca gerar
     // segundo estorno nem ficar preso no failed da tentativa anterior.
+    const nowMs = Date.now();
+    const requestedAt = p.refund_requested_at ?? new Date(nowMs).toISOString();
+    refundRequestedAt ??= requestedAt;
     const { data: claimedPay } = await admin.from("booking_payments").update({
       refund_status: "requested",
       refund_idempotency_key: key,
       refund_amount: Number(p.amount ?? 0),
-      refund_requested_at: p.refund_requested_at ?? new Date().toISOString(),
+      refund_requested_at: requestedAt,
       refund_attempts: Number(p.refund_attempts ?? 0) + 1,
+      refund_last_attempt_at: new Date(nowMs).toISOString(),
+      // Lease + próxima tentativa: se este processo morrer no meio, o
+      // retry automático retoma depois do lease, sem rajada nem duplicar.
+      refund_claimed_until: new Date(nowMs + 10 * 60_000).toISOString(),
+      refund_next_attempt_at: refundNextAttemptAt(Number(p.refund_auto_attempts ?? 0), nowMs),
       refund_error: null,
-    }).eq("id", p.id).neq("status", "refunded").select("id");
+    }).eq("id", p.id).neq("status", "refunded")
+      .select("id, refund_protocol, refund_requested_at");
     if (!claimedPay?.length) { statuses.push(lower(p.refund_status) || "requested"); continue; }
+    refundProtocol ??= claimedPay[0]?.refund_protocol ?? null;
+    const nextAttempt = () =>
+      refundNextAttemptAt(Number(p.refund_auto_attempts ?? 0));
 
     if (!config) {
       const msg = "O Zailom Pay não está configurado no servidor, então o estorno ainda não foi pedido. Configure e tente novamente.";
-      await admin.from("booking_payments").update({ refund_status: "failed", refund_error: msg }).eq("id", p.id);
+      await admin.from("booking_payments").update({
+        refund_status: "failed", refund_error: msg,
+        refund_next_attempt_at: nextAttempt(), refund_claimed_until: null,
+      }).eq("id", p.id);
       statuses.push("failed"); firstError ??= msg; continue;
     }
     try {
@@ -236,6 +298,7 @@ export async function cancelBookingWithRefund(
           refund_status: "refunded", refund_id: refund.id,
           refund_amount: refund.amount ?? Number(p.amount ?? 0),
           refunded_at: new Date().toISOString(), refund_error: null,
+          refund_next_attempt_at: null, refund_claimed_until: null,
         }).eq("id", p.id);
         await refreshWallet(admin, booking.company_id);
         statuses.push("refunded");
@@ -244,29 +307,36 @@ export async function cancelBookingWithRefund(
           "O Zailom Pay recusou o estorno agora. Ele continua pendente: tente novamente.";
         await admin.from("booking_payments").update({
           refund_status: "failed", refund_id: refund.id, refund_error: msg,
+          refund_next_attempt_at: nextAttempt(), refund_claimed_until: null,
         }).eq("id", p.id);
         statuses.push("failed"); firstError ??= msg;
       } else {
         await admin.from("booking_payments").update({
           refund_status: "processing", refund_id: refund.id, refund_error: null,
+          refund_next_attempt_at: nextAttempt(), refund_claimed_until: null,
         }).eq("id", p.id);
         statuses.push("processing");
       }
     } catch (e) {
-      // Falha de rede/recusa: NÃO finge. Fica falho e visível p/ retry
-      // com chave nova derivada da tentativa (se o Pay processou e a
-      // resposta se perdeu, ele devolve o estorno vivo/confirmado em
-      // vez de criar outro).
+      // Ambíguo (timeout/rede/5xx): o Pay pode ter criado o estorno —
+      // fica 'processing' e o retry automático repete a MESMA chave.
+      // Recusa provada: 'failed', e só aí a próxima tentativa deriva
+      // chave nova. Nunca finge sucesso.
+      const ambiguous = isAmbiguousRefundError(e);
       const msg = e instanceof ZailomPayError
         ? e.message
-        : "Não foi possível confirmar o estorno no Zailom Pay agora. Ele continua pendente: tente novamente.";
-      await admin.from("booking_payments").update({ refund_status: "failed", refund_error: msg }).eq("id", p.id);
-      statuses.push("failed"); firstError ??= msg;
+        : "Não foi possível confirmar o estorno no Zailom Pay agora. Ele continua em processamento e será tentado novamente automaticamente.";
+      await admin.from("booking_payments").update({
+        refund_status: ambiguous ? "processing" : "failed", refund_error: msg,
+        refund_next_attempt_at: nextAttempt(), refund_claimed_until: null,
+      }).eq("id", p.id);
+      statuses.push(ambiguous ? "processing" : "failed"); firstError ??= msg;
     }
   }
 
   const refundStatus = aggregate(statuses);
-  await mirrorBookingRefund(admin, booking.id, refundStatus, firstError);
+  await mirrorBookingRefund(admin, booking.id, refundStatus, firstError, refundRequestedAt);
+  const pendingOnline = ["requested", "processing", "failed"].includes(refundStatus ?? "");
   return {
     booking_id: booking.id,
     booking_status: "cancelled",
@@ -275,6 +345,9 @@ export async function cancelBookingWithRefund(
       ? `Agendamento cancelado, mas o estorno não foi confirmado: ${firstError}`
       : REFUND_MESSAGE[refundStatus ?? "none"],
     already_cancelled: already,
+    // Sucesso invalida o protocolo: não exibir mais.
+    refund_protocol: pendingOnline ? refundProtocol : null,
+    refund_requested_at: refundRequestedAt,
   };
 }
 
@@ -305,5 +378,6 @@ export async function markManualRefundReturned(admin: any, bookingId: string): P
   return {
     booking_id: bookingId, booking_status: "cancelled", refund_status: status,
     refund_message: REFUND_MESSAGE.manual_returned, already_cancelled: true,
+    refund_protocol: null, refund_requested_at: null,
   };
 }
