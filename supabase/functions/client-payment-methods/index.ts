@@ -83,7 +83,7 @@ serve(async (req) => {
       });
       if (!payer) return json({ error: "Preencha nome e CPF/CNPJ do titular do cartão." }, 400);
       const { card, validation } = await addZailomPayCustomerCard(
-        payConfig, externalCustomerId, { token, payer });
+        payConfig, externalCustomerId, { token, card_type: body.card_type, payer });
       return json({ card, validation });
     }
 

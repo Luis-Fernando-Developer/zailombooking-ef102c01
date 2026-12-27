@@ -1175,6 +1175,8 @@ export interface ZailomPayCardValidation {
   amount_minor: number;
   currency: string;
   refunded_automatically: boolean;
+  card_type?: string;
+  debit_supported?: boolean;
   refunded?: boolean;
   refund_pending?: boolean;
   message: string;
@@ -1190,6 +1192,8 @@ export interface ZailomPayTokenizerConfig {
 
 export interface ZailomPaySavedCard {
   id: string;
+  /** Só "credit" é salvo/usável online; débito só local/maquininha. */
+  card_type: "credit" | "debit";
   brand: string | null;
   last4: string;
   holder_name: string | null;
@@ -1202,6 +1206,7 @@ export interface ZailomPayCardChargeInput {
   token?: string;
   card_id?: string;
   save?: boolean;
+  card_type: "credit";
   external_customer_id: string;
 }
 
@@ -1251,6 +1256,21 @@ export function sanitizeCardPayer(payer: unknown): {
  * externalCustomerId vem da sessão autenticada; qualquer valor do corpo é
  * ignorado. Retorna null quando não há cartão (PIX/boleto/hosted checkout).
  */
+export const DEBIT_NOT_SUPPORTED_MESSAGE =
+  "Cartão de débito não pode ser salvo nem usado no pagamento online. " +
+  "Débito só no local, na maquininha da empresa. Online, use cartão " +
+  "de crédito ou outro método aceito pela empresa (PIX ou boleto). " +
+  "Nada foi cobrado nem salvo.";
+
+/** card_type declarado: ausente/crédito = credit; débito recusa claro. */
+export function normalizeDeclaredCardType(value: unknown): "credit" {
+  const v = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (!v || v === "credit" || v === "credit_card") return "credit";
+  if (v === "debit" || v === "debit_card")
+    throw new ZailomPayError(DEBIT_NOT_SUPPORTED_MESSAGE, 422, "debit_card_not_supported");
+  throw new ZailomPayError("Tipo de cartão inválido. Só cartão de crédito pode ser salvo.", 400, "invalid_card_type");
+}
+
 export function validateZailomPayCardInput(input: {
   card: unknown;
   legacySavedCardId?: unknown;
@@ -1266,8 +1286,9 @@ export function validateZailomPayCardInput(input: {
   const method = String(input.method || "").toUpperCase();
   if (method === "DEBIT_CARD") {
     // Z2PAY não documenta débito tokenizado/salvo: só credit_card.
-    throw new ZailomPayError("Cartão de débito não é aceito no pagamento online. Use cartão de crédito ou PIX; nada foi cobrado.", 422, "debit_card_not_supported");
+    throw new ZailomPayError(DEBIT_NOT_SUPPORTED_MESSAGE, 422, "debit_card_not_supported");
   }
+  normalizeDeclaredCardType(raw.card_type);
   if (method !== "CREDIT_CARD") {
     throw new ZailomPayError("Cartão salvo/token só pode ser usado em pagamento com cartão de crédito.", 400, "card_method_mismatch");
   }
@@ -1293,6 +1314,7 @@ export function validateZailomPayCardInput(input: {
     ...(token ? { token } : {}),
     ...(cardId ? { card_id: cardId } : {}),
     ...(token ? { save } : {}),
+    card_type: "credit" as const,
     external_customer_id: input.externalCustomerId,
   };
 }
@@ -1323,8 +1345,10 @@ export function normalizeZailomPayCard(payload: unknown): ZailomPaySavedCard | n
   const { month, year } = parseCardExp(card);
   const brand = String(card.brand ?? card.card_brand ?? "").trim();
   const holder = String(card.holder_name ?? card.holder ?? "").trim();
+  const declaredType = String(card.card_type ?? card.cardType ?? card.type ?? "").trim().toLowerCase();
   return {
     id,
+    card_type: declaredType === "debit" || declaredType === "debit_card" ? "debit" : "credit",
     brand: brand || null,
     last4,
     holder_name: holder || null,
@@ -1354,6 +1378,8 @@ export function normalizeCardValidation(raw: unknown): ZailomPayCardValidation |
     amount_minor: v.amount_minor,
     currency: String(v.currency ?? "BRL"),
     refunded_automatically: v.refunded_automatically !== false,
+    ...(typeof v.card_type === "string" ? { card_type: v.card_type } : {}),
+    ...(typeof v.debit_supported === "boolean" ? { debit_supported: v.debit_supported } : {}),
     ...(typeof v.refunded === "boolean" ? { refunded: v.refunded } : {}),
     ...(typeof v.refund_pending === "boolean" ? { refund_pending: v.refund_pending } : {}),
     message: v.message.slice(0, 300),
@@ -1399,7 +1425,7 @@ export async function listZailomPayCustomerCards(
 export async function addZailomPayCustomerCard(
   config: ZailomPayConfig,
   externalCustomerId: string,
-  input: { token: string; payer: NonNullable<ReturnType<typeof sanitizeCardPayer>> },
+  input: { token: string; card_type?: unknown; payer: NonNullable<ReturnType<typeof sanitizeCardPayer>> },
   fetchImpl: FetchLike = fetch,
 ): Promise<{ card: ZailomPaySavedCard; validation: ZailomPayCardValidation | null }> {
   const payload = await requestJson(
@@ -1408,7 +1434,11 @@ export async function addZailomPayCustomerCard(
     {
       method: "POST",
       headers: payHeaders(config),
-      body: JSON.stringify({ token: input.token, payer: input.payer }),
+      body: JSON.stringify({
+        token: input.token,
+        card_type: normalizeDeclaredCardType(input.card_type),
+        payer: input.payer,
+      }),
     },
     15000,
     { surfacePayMessage: true },

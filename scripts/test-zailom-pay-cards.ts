@@ -37,11 +37,14 @@ await check("PAN/CVV no corpo é detectado em qualquer nível", () => {
 await check("validação do bloco card: token, salvo, erros e external id da sessão", () => {
   assert.deepEqual(
     validateZailomPayCardInput({ card: { token: "tok_abcdefgh", save: true, external_customer_id: "outro" }, method: "CREDIT_CARD", externalCustomerId: "user-1" }),
-    { token: "tok_abcdefgh", save: true, external_customer_id: "user-1" },
+    { token: "tok_abcdefgh", save: true, card_type: "credit", external_customer_id: "user-1" },
   );
   // Débito tokenizado/salvo não é documentado na Z2PAY: recusa específica.
   assert.throws(
     () => validateZailomPayCardInput({ card: null, legacySavedCardId: "crd_abc", method: "DEBIT_CARD", externalCustomerId: "user-1" }),
+    (e: any) => e.code === "debit_card_not_supported" && /maquininha/.test(e.message));
+  assert.throws(
+    () => validateZailomPayCardInput({ card: { token: "tok_abcdefgh", save: true, card_type: "debit" }, method: "CREDIT_CARD", externalCustomerId: "user-1" }),
     (e: any) => e.code === "debit_card_not_supported");
   assert.equal(validateZailomPayCardInput({ card: null, method: "PIX", externalCustomerId: "user-1" }), null);
   assert.throws(() => validateZailomPayCardInput({ card: { token: "tok_abcdefgh", card_id: "crd_1" }, method: "CREDIT_CARD", externalCustomerId: "u" }));
@@ -66,6 +69,7 @@ await check("cartões mascarados normalizam exp em string ou campos", () => {
   assert.equal(cards.length, 2);
   assert.deepEqual([cards[0].exp_month, cards[0].exp_year], [12, 2030]);
   assert.equal(cards[1].status, "active");
+  assert.equal(cards[0].card_type, "credit"); // ausente no Pay antigo = crédito
 });
 
 await check("proxy Pay: config, listar, adicionar e excluir nos endpoints do contrato", async () => {
@@ -90,7 +94,13 @@ await check("proxy Pay: config, listar, adicionar e excluir nos endpoints do con
         message: "Cartão validado, R$ 1,23 já estornado." } }));
   assert.equal(added.card.id, "crd_9");
   assert.equal(added.validation?.refunded, true);
-  assert.deepEqual(JSON.parse(calls[2].init.body), { token: "tok_abcdefgh", payer: { name: "Ana", document: "12345678909" } });
+  assert.equal(added.card.card_type, "credit");
+  assert.deepEqual(JSON.parse(calls[2].init.body), { token: "tok_abcdefgh", card_type: "credit", payer: { name: "Ana", document: "12345678909" } });
+  await assert.rejects(
+    addZailomPayCustomerCard(config, "user-1",
+      { token: "tok_abcdefgh", card_type: "debit", payer: { name: "Ana", document: "12345678909" } },
+      fakeFetch({})),
+    (e: any) => e.code === "debit_card_not_supported");
 
   await deleteZailomPayCustomerCard(config, "user-1", "crd_9", fakeFetch({ success: true }));
   assert.equal(calls[3].url, "https://pay.example.com/v1/customers/user-1/cards/crd_9");

@@ -315,14 +315,23 @@ Cartão salvo volta pelo Zailom Pay/Z2PAY, sem Asaas e sem PAN/CVV no Booking:
   sem cobrar não valida). Recusado → `card_validation_refused`, nada
   salvo nem cobrado; `save-card` devolve `{ card, validation }`.
   Só cartão de **crédito** salva/cobra — débito tokenizado/salvo não
-  é documentado na Z2PAY.
+  é documentado na Z2PAY. A tela **não oferece salvar débito** e avisa
+  que débito só no local, na maquininha da empresa (online: crédito,
+  PIX ou boleto aceitos). `card_validation` traz também
+  `card_type:"credit"` e `debit_supported:false`; o resultado da
+  validação volta em `validation.message` e a tela mostra ao cliente.
 - Carteira do cliente (painel do cliente e checkout), mesmo proxy:
-  `GET/POST /v1/customers/:externalId/cards` (adicionar com `{ token, payer }`)
-  e `DELETE /v1/customers/:externalId/cards/:cardId`. `externalId` é sempre o
-  id do usuário autenticado no Booking, derivado no servidor. Cartões voltam
-  mascarados (`id/brand/last4/holder_name/exp/status`); o Booking não grava
-  tabela local de cartões.
+  `GET/POST /v1/customers/:externalId/cards` (adicionar com
+  `{ token, card_type:"credit", payer }`; `card_type:"debit"` recusa
+  `422 debit_card_not_supported` antes de gastar o token, no Booking e
+  no Pay) e `DELETE /v1/customers/:externalId/cards/:cardId`.
+  `externalId` é sempre o id do usuário autenticado no Booking,
+  derivado no servidor. Cartões voltam mascarados com
+  `card_type:"credit"` persistido no Pay (migration 021)
+  (`id/card_type/brand/last4/holder_name/exp/status`); o Booking não
+  grava tabela local de cartões.
 - Cobrança com cartão novo ou salvo: `booking-create-payment` repassa
-  `card: { token?, card_id?, save?, external_customer_id }` na criação da
+  `card: { token?, card_id?, save?, card_type:"credit", external_customer_id }`
+  na criação da
   cobrança, depois de validar método, sessão e (para `card_id`) que o cartão
   é do próprio cliente e está ativo na carteira dele no Pay.

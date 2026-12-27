@@ -88,6 +88,10 @@ const KEY_TO_METHOD: Record<string, string> = { pix: "PIX", credit_card: "CREDIT
 export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amount, payerInitial, onPaid, allowPayLater, onPayLater, onSlotUnavailable, onBookingUnavailable, onPaymentCreated, bookingData, couponCode }: Props) {
   const { toast } = useToast();
   const [methods, setMethods] = useState<string[]>([]);
+  // Débito não existe online (sem tokenização/salvo na Z2PAY): se a
+  // empresa marcou débito, ele não vira opção aqui — só o aviso de
+  // que débito é no local, na maquininha.
+  const [debitOffered, setDebitOffered] = useState(false);
   const [selected, setSelected] = useState<string>("PIX");
   const [payer, setPayer] = useState(payerInitial);
   const [loading, setLoading] = useState(false);
@@ -105,7 +109,7 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [newCard, setNewCard] = useState<NewCardInput>(emptyNewCard);
   const [saveNewCard, setSaveNewCard] = useState(true);
-  const isCardMethod = selected === "CREDIT_CARD" || selected === "DEBIT_CARD";
+  const isCardMethod = selected === "CREDIT_CARD";
 
   // Mantém activeBookingId em sync com prop
   useEffect(() => {
@@ -125,9 +129,11 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
         .eq("company_id", companyId)
         .maybeSingle();
       const linked = !!data?.wallet_public_code && !!data?.online_wallet_code && String(data.online_wallet_code).toUpperCase() === String(data.wallet_public_code).toUpperCase();
-      if (!data || data.payment_mode === "none" || !linked) { setMethods([]); return; }
+      if (!data || data.payment_mode === "none" || !linked) { setMethods([]); setDebitOffered(false); return; }
       const acc = (data.accepted_methods || {}) as Record<string, boolean>;
-      const list = Object.entries(acc).filter(([, v]) => v).map(([k]) => KEY_TO_METHOD[k]).filter(Boolean);
+      const all = Object.entries(acc).filter(([, v]) => v).map(([k]) => KEY_TO_METHOD[k]).filter(Boolean);
+      setDebitOffered(all.includes("DEBIT_CARD"));
+      const list = all.filter((m) => m !== "DEBIT_CARD");
       setMethods(list);
       if (list.length) setSelected(list[0]);
     })();
@@ -345,7 +351,7 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
         } else {
           const token = await tokenizeCard(companyId, newCard);
           setNewCard(emptyNewCard);
-          card = { token, save: saveNewCard };
+          card = { token, save: saveNewCard, card_type: "credit" };
         }
       }
 
@@ -463,7 +469,11 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
 
             {!outcome && !methods.length && (
               <p className="text-sm text-muted-foreground">
-                {amount === 0 ? "Este benefício é gratuito. Confirme para reservar seu horário." : "Esta empresa não aceita pagamento online."}
+                {amount === 0
+                  ? "Este benefício é gratuito. Confirme para reservar seu horário."
+                  : debitOffered
+                    ? "Cartão de débito não é aceito no pagamento online: débito só no local, na maquininha da empresa. Online, esta empresa não tem outro método ativo no momento."
+                    : "Esta empresa não aceita pagamento online."}
               </p>
             )}
 
@@ -482,6 +492,13 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
                       );
                     })}
                   </RadioGroup>
+                  {debitOffered && (
+                    <p className="mt-2 text-xs text-muted-foreground" role="note">
+                      Cartão de débito não é aceito no pagamento online: débito só
+                      no local, na maquininha da empresa. Online, use um dos
+                      métodos acima.
+                    </p>
+                  )}
                 </div>
 
 
@@ -499,10 +516,14 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
                         <NewCardFields value={newCard} onChange={setNewCard} idPrefix="checkout-card" />
                         <label className="flex items-center gap-2 text-sm cursor-pointer">
                           <Checkbox checked={saveNewCard} onCheckedChange={(v) => setSaveNewCard(v === true)} />
-                          Salvar este cartão para os próximos pagamentos
+                          Salvar este cartão de crédito para os próximos pagamentos
                         </label>
                         <p className="text-xs text-muted-foreground">
-                          Os dados do cartão são validados direto pelo provedor de pagamento, no seu navegador.
+                          Só cartão de crédito pode ser salvo. Débito só no local, na
+                          maquininha da empresa. Se este pagamento for aprovado, o
+                          cartão fica salvo; se for recusado, ele não é salvo. Os
+                          dados do cartão são validados direto pelo provedor de
+                          pagamento, no seu navegador.
                         </p>
                       </div>
                     )}

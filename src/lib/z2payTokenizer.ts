@@ -6,7 +6,21 @@ import { supabase } from "@/lib/supabaseClient";
 
 const TOKENIZER_CDN = "https://cdn.z2pay.com/assets/tokenizer.js";
 
-type TokenizerConfig = { company_id: string; environment: string; api_base_url: string };
+export type CardValidationNotice = {
+  amount_minor: number; currency: string; refunded_automatically: boolean;
+  card_type?: string; debit_supported?: boolean; message: string;
+};
+type TokenizerConfig = {
+  company_id: string; environment: string; api_base_url: string;
+  card_validation?: CardValidationNotice | null;
+};
+export const CARD_VALIDATION_FALLBACK =
+  "Só cartão de crédito pode ser salvo para pagar online. Cartão de " +
+  "débito não é aceito no pagamento online: débito só no local, na " +
+  "maquininha da empresa (ou use PIX, boleto ou crédito, se a empresa " +
+  "aceitar). Para validar o cartão de crédito, faremos uma cobrança " +
+  "temporária de R$ 1,23, estornada automaticamente em seguida. Se o " +
+  "cartão for recusado, ele não será salvo e nada será cobrado.";
 
 declare global {
   interface Window {
@@ -54,6 +68,16 @@ async function tokenizerConfig(companyId: string): Promise<TokenizerConfig> {
   const config = data.config as TokenizerConfig;
   configCache.set(companyId, config);
   return config;
+}
+
+/** Aviso card_validation do Pay p/ mostrar ANTES de salvar (fallback igual). */
+export async function getCardValidationNotice(companyId: string): Promise<string> {
+  try {
+    const config = await tokenizerConfig(companyId);
+    return config.card_validation?.message || CARD_VALIDATION_FALLBACK;
+  } catch {
+    return CARD_VALIDATION_FALLBACK;
+  }
 }
 
 export interface NewCardInput {
