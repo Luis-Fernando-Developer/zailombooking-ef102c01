@@ -189,6 +189,8 @@ export default function BillingManagement() {
     if (open?.pix_payload) setPixInvoice(open);
     const next = new URLSearchParams(searchParams);
     next.delete("regularize");
+    // Sem PIX pronto, mostra a fatura na lista (botao Gerar cobranca).
+    if (open && !open.pix_payload) next.set("tab", "invoices");
     setSearchParams(next, { replace: true });
   }, [invoices, loading]);
 
@@ -228,11 +230,37 @@ export default function BillingManagement() {
 
       // Webhook perdido nao esconde fatura vencida: concilia com o
       // Asaas (e cria a do ciclo vencido se faltar) antes de listar.
+      // invoke nao lanca em erro HTTP: sem checar o retorno, a falha
+      // some e a fatura vencida simplesmente nao aparece.
       try {
-        await supabase.functions.invoke("asaas-change-plan", {
-          body: { action: "sync_invoices", company_id: comp.id },
+        const { data: syncData, error: syncError } =
+          await supabase.functions.invoke("asaas-change-plan", {
+            body: { action: "sync_invoices", company_id: comp.id },
+          });
+        const syncFail =
+          syncError?.message ||
+          (syncData as any)?.error ||
+          ((syncData as any)?.sync_errors?.length
+            ? (syncData as any).sync_errors.join("; ")
+            : null);
+        if (syncFail) {
+          console.error("[BillingManagement] sync_invoices:", syncFail);
+          toast({
+            title: "Não foi possível sincronizar a fatura",
+            description:
+              "A fatura vencida pode não aparecer. Tente recarregar; se continuar, avise o suporte.",
+            variant: "destructive",
+          });
+        }
+      } catch (e: any) {
+        console.error("[BillingManagement] sync_invoices:", e);
+        toast({
+          title: "Não foi possível sincronizar a fatura",
+          description:
+            "A fatura vencida pode não aparecer. Tente recarregar; se continuar, avise o suporte.",
+          variant: "destructive",
         });
-      } catch { /* lista o que ja existe */ }
+      }
 
       const [
         { data: sub },

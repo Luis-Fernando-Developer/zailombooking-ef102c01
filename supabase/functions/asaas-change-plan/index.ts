@@ -178,6 +178,7 @@ serve(async (req) => {
       // sem fatura pagavel. Importa cobrancas da recorrencia e, se ainda
       // faltar a do ciclo vencido, cria fatura+PIX idempotentes.
       let imported = 0;
+      const syncErrors: string[] = [];
       if (ASAAS_API_KEY && sub.asaas_subscription_id) {
         try {
           const list = await asaasCall(ASAAS_API_KEY,
@@ -191,8 +192,12 @@ serve(async (req) => {
               _status: p.status ?? null,
             });
             if (!error) imported++;
+            else syncErrors.push(`importar ${p.id}: ${error.message}`);
           }
-        } catch (e) { console.warn(`[SYNC_INVOICES][${rid}] Asaas:`, (e as Error).message); }
+        } catch (e) {
+          console.warn(`[SYNC_INVOICES][${rid}] Asaas:`, (e as Error).message);
+          syncErrors.push(`Asaas: ${(e as Error).message}`);
+        }
       }
       const { data: ensured, error: ensureErr } = await admin.rpc(
         "ensure_overdue_subscription_invoice", { _company_id: company.id });
@@ -258,6 +263,7 @@ serve(async (req) => {
             }
           } catch (e) {
             console.warn(`[SYNC_INVOICES][${rid}] gerar PIX:`, (e as Error).message);
+            syncErrors.push(`gerar PIX: ${(e as Error).message}`);
             const meta = { ...(invoice.metadata ?? {}) }; delete meta.asaas_claim;
             await admin.from("company_invoices").update({ metadata: meta })
               .eq("id", invoice.id).is("asaas_payment_id", null);
@@ -265,7 +271,8 @@ serve(async (req) => {
         }
       }
       return json({ ok: true, imported, invoice_id: invoice?.id ?? null,
-        invoice_status: invoice?.status ?? null });
+        invoice_status: invoice?.status ?? null,
+        reason: ensured?.reason ?? null, sync_errors: syncErrors });
     }
     if (!newPlanId) return json({ error: "new_plan_id é obrigatório." }, 400);
     const { data: newPlan } = await admin
