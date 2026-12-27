@@ -21,7 +21,7 @@ export function InstagramFeedSection({ companyId, config, titleStyle, sectionSty
   const [posts, setPosts] = useState<InstagramPost[]>([]);
 
   useEffect(() => {
-    if (!cfg.enabled || !companyId) return;
+    if (!cfg.enabled || !cfg.username || !companyId) return;
     let cancelled = false;
     supabaseClient.functions
       .invoke("instagram-feed", { body: { company_id: companyId } })
@@ -34,7 +34,7 @@ export function InstagramFeedSection({ companyId, config, titleStyle, sectionSty
     return () => { cancelled = true; };
   }, [companyId, cfg.enabled, cfg.username]);
 
-  if (!cfg.enabled || posts.length === 0) return null;
+  if (!cfg.enabled || !cfg.username || posts.length === 0) return null;
 
   const profileUrl = `https://www.instagram.com/${cfg.username}/`;
 
@@ -43,7 +43,7 @@ export function InstagramFeedSection({ companyId, config, titleStyle, sectionSty
       <div className="mx-auto max-w-5xl">
         <div className="mb-10 text-center">
           <h2 style={titleStyle} className="mb-3 text-3xl font-bold">
-            {cfg.title || "Siga a gente no Instagram"}
+            {cfg.title?.trim() || "Siga a gente no Instagram"}
           </h2>
           <a
             href={profileUrl}

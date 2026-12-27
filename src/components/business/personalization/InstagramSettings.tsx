@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -27,7 +27,13 @@ export function InstagramSettings({ config, onChange, disabled, companyId }: Pro
   const [refreshing, setRefreshing] = useState(false);
   const [refreshMsg, setRefreshMsg] = useState("");
 
-  useEffect(() => { setProfileInput(cfg.username ? `@${cfg.username}` : ""); }, [cfg.username]);
+  const emittedUsername = useRef(cfg.username);
+  useEffect(() => {
+    if (cfg.username !== emittedUsername.current) {
+      emittedUsername.current = cfg.username;
+      setProfileInput(cfg.username ? `@${cfg.username}` : "");
+    }
+  }, [cfg.username]);
 
   const loadStatus = async () => {
     const { data } = await supabase
@@ -97,7 +103,8 @@ export function InstagramSettings({ config, onChange, disabled, companyId }: Pro
           onChange={(e) => {
             setProfileInput(e.target.value);
             const username = parseInstagramUsername(e.target.value);
-            set({ username: validInstagramUsername(username) ? username : "" });
+            emittedUsername.current = validInstagramUsername(username) ? username : "";
+            set({ username: emittedUsername.current });
           }}
           placeholder="@suaempresa ou instagram.com/suaempresa"
         />
@@ -109,6 +116,11 @@ export function InstagramSettings({ config, onChange, disabled, companyId }: Pro
         <p className="text-sm text-muted-foreground">
           O perfil precisa ser público. Não precisa conectar conta nem senha.
         </p>
+        {cfg.enabled && !cfg.username && !profileInvalid && (
+          <p className="text-sm text-amber-700 dark:text-amber-300">
+            Feed ativado: informe o perfil acima para poder salvar.
+          </p>
+        )}
       </div>
 
       <div className="space-y-1">

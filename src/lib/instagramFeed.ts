@@ -43,9 +43,12 @@ export function sanitizeInstagramFeed(raw: any): InstagramFeedConfig {
   const username = parseInstagramUsername(String(cfg.username ?? cfg.profile_url ?? ""));
   const refresh = Number(cfg.refresh_hours);
   return {
-    enabled: cfg.enabled === true && validInstagramUsername(username),
+    // enabled é a intenção da empresa (rascunho): pode ligar antes de
+    // informar o perfil. Quem exige username válido é salvar (toast),
+    // a seção pública e o servidor — nunca o toggle.
+    enabled: cfg.enabled === true,
     username: validInstagramUsername(username) ? username : "",
-    title: String(cfg.title ?? "").replace(/[<>{}]/g, "").trim().slice(0, 80),
+    title: String(cfg.title ?? "").replace(/[<>{}]/g, "").slice(0, 80),
     refresh_hours: (INSTAGRAM_REFRESH_OPTIONS as readonly number[]).includes(refresh)
       ? (refresh as 6 | 12 | 24)
       : DEFAULT_INSTAGRAM_REFRESH_HOURS,
