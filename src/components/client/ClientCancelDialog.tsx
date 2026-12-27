@@ -87,8 +87,9 @@ export function ClientCancelDialog({
     }
     // Calculate from start and end time if available
     if (booking?.start_time && booking?.end_time) {
-      const [startH, startM] = booking.start_time.split(':').map(Number);
-      const [endH, endM] = booking.end_time.split(':').map(Number);
+      const hm = (v: string) => (v.includes('T') ? v.split('T')[1] : v).split(':').map(Number);
+      const [startH, startM] = hm(booking.start_time);
+      const [endH, endM] = hm(booking.end_time);
       return (endH * 60 + endM) - (startH * 60 + startM);
     }
     return 0;
@@ -112,8 +113,8 @@ export function ClientCancelDialog({
             {/* Booking summary */}
             <div className="p-4 bg-background/50 rounded-lg border border-primary/20 space-y-3">
               <div>
-                <h4 className="font-semibold text-lg">{booking.service?.name || 'Serviço'}</h4>
-                {booking.service?.description && (
+                <h4 className="font-semibold text-lg">{(booking.combo_id ? booking.combo?.name : null) || booking.service?.name || 'Serviço'}</h4>
+                {!booking.combo_id && booking.service?.description && (
                   <p className="text-sm text-muted-foreground">{booking.service.description}</p>
                 )}
               </div>
@@ -127,10 +128,10 @@ export function ClientCancelDialog({
                   <Clock className="w-4 h-4 text-muted-foreground" />
                   <span>{getBookingTime()} ({getDuration()} minutos)</span>
                 </div>
-                {booking.price && (
+                {(booking.total_price ?? booking.price) != null && (
                   <div className="flex items-center gap-2">
                     <DollarSign className="w-4 h-4 text-muted-foreground" />
-                    <span>R$ {Number(booking.price).toFixed(2)}</span>
+                    <span>R$ {Number(booking.total_price ?? booking.price).toFixed(2)}</span>
                   </div>
                 )}
               </div>

@@ -29,6 +29,9 @@ interface Booking {
   booking_status: string;
   notes?: string;
   service_id: string;
+  combo_id?: string | null;
+  total_price?: number | null;
+  combo?: { name: string } | null;
   employee_id?: string;
   service: {
     name: string;
@@ -179,6 +182,7 @@ export default function ClientLayout() {
         .select(`
           *,
           service:services(name, description, duration_minutes, price),
+          combo:service_combos(name),
           employee:employees(name),
           company:companies(name, slug, logo_url, min_reschedule_hours, allow_client_reschedule, allow_client_cancel)
         `)
@@ -322,6 +326,15 @@ export default function ClientLayout() {
   };
 
 
+  const bookingTitle = (b: Booking) => (b.combo_id ? b.combo?.name : null) || b.service?.name || 'Serviço';
+  const bookingDuration = (b: Booking) => {
+    const [sh, sm] = parseBookingTime(b.start_time);
+    const [eh, em] = parseBookingTime(b.end_time);
+    const diff = (eh * 60 + em) - (sh * 60 + sm);
+    return diff > 0 ? diff : (b.service?.duration_minutes || 30);
+  };
+  const bookingTotal = (b: Booking) => Number(b.total_price ?? b.service?.price ?? 0);
+
   const formatLongDate = (date: string, time: string) => {
     if (!date) return "";
     const [y, m, d] = date.split('T')[0].split('-').map(Number);
@@ -416,7 +429,7 @@ export default function ClientLayout() {
                           <div className="min-w-0 space-y-2">
                             <div className="flex flex-wrap items-center gap-3">
                               <h3 className="font-bold text-xl group-hover:text-primary transition-colors">
-                                {booking.service?.name}
+                                {bookingTitle(booking)}
                               </h3>
                               <Badge
                                 variant={
@@ -452,11 +465,11 @@ export default function ClientLayout() {
                               </div>
                               <div className="flex items-center gap-2 text-sm text-muted-foreground">
                                 <Clock className="h-4 w-4" />
-                                {booking.service?.duration_minutes || 30} min
+                                {bookingDuration(booking)} min
                               </div>
                               <div className="flex items-center gap-2 text-sm font-bold text-green-500">
                                 <DollarSign className="h-4 w-4" />
-                                R$ {(booking.service?.price || 0).toFixed(2)}
+                                R$ {bookingTotal(booking).toFixed(2)}
                               </div>
                             </div>
                           </div>

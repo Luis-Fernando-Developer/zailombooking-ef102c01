@@ -144,6 +144,9 @@ export function ClientRescheduleDialog({
         service_id: booking.service_id,
         employee: booking.employee ?? null,
         service: booking.service ?? null,
+        combo_id: booking.combo_id ?? null,
+        combo: booking.combo ?? null,
+        total_price: booking.total_price ?? null,
       };
 
       const { error } = await supabase.rpc('client_reschedule_booking', {
@@ -171,7 +174,7 @@ export function ClientRescheduleDialog({
       // Fetch updated booking to send accurate current state
       const { data: updated } = await supabase
         .from('bookings')
-        .select('id, booking_date, start_time, end_time, employee_id, service_id, employee:employees(id,name), service:services(id,name)')
+        .select('id, booking_date, start_time, end_time, employee_id, service_id, combo_id, total_price, employee:employees(id,name), service:services(id,name), combo:service_combos(name)')
         .eq('id', booking.id)
         .maybeSingle();
 
@@ -181,7 +184,7 @@ export function ClientRescheduleDialog({
             booking_id: booking.id,
             change_type: 'reschedule',
             previous: previousSnapshot,
-            current: updated ?? { booking_date: newDate, start_time: startTime, employee_id: booking.employee_id, service_id: booking.service_id, service: booking.service, employee: booking.employee },
+            current: updated ?? { booking_date: newDate, start_time: startTime, employee_id: booking.employee_id, service_id: booking.service_id, service: booking.service, combo_id: booking.combo_id, combo: booking.combo, total_price: booking.total_price, employee: booking.employee },
           },
         });
         if (notifError) {
@@ -226,7 +229,7 @@ export function ClientRescheduleDialog({
         {/* Current booking info */}
         {booking && (
           <div className="p-3 bg-background/50 rounded-lg border border-primary/20 mb-4">
-            <p className="text-sm font-medium">{booking.service?.name}</p>
+            <p className="text-sm font-medium">{(booking.combo_id ? booking.combo?.name : null) || booking.service?.name}</p>
             <p className="text-xs text-muted-foreground">
               Data atual: {booking.booking_date} às {(booking.start_time?.includes('T') ? booking.start_time.split('T')[1] : booking.start_time)?.slice(0, 5)}
             </p>
@@ -336,7 +339,7 @@ export function ClientRescheduleDialog({
               <div className="space-y-2 text-sm">
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Serviço:</span>
-                  <span className="font-medium">{booking?.service?.name}</span>
+                  <span className="font-medium">{(booking?.combo_id ? booking?.combo?.name : null) || booking?.service?.name}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Nova data:</span>

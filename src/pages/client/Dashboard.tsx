@@ -91,7 +91,7 @@ export default function ClientDashboard() {
       // Get bookings stats
       const { data: bookings } = await supabase
         .from('bookings')
-        .select('booking_status, booking_date, start_time, service:services(name), employee:employees(name)')
+        .select('booking_status, booking_date, start_time, end_time, combo_id, total_price, service:services(name), combo:service_combos(name), employee:employees(name)')
         .eq('client_id', clientData.id);
 
       if (bookings) {
@@ -309,7 +309,7 @@ export default function ClientDashboard() {
                               <Calendar className="w-6 h-6 text-primary" />
                             </div>
                             <div className="space-y-1">
-                              <h4 className="font-bold text-lg group-hover:text-primary transition-colors">{booking.service?.name}</h4>
+                              <h4 className="font-bold text-lg group-hover:text-primary transition-colors">{(booking.combo_id ? booking.combo?.name : null) || booking.service?.name}</h4>
                               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
                                 <span className="flex items-center gap-1.5">
                                   <Clock className="w-4 h-4" />
