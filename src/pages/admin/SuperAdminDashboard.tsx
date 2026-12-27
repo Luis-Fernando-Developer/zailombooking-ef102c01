@@ -414,35 +414,35 @@ export default function SuperAdminDashboard() {
               <CardContent>
                 <div className="space-y-4">
                   {companies.map((company) => (
-                    <div key={company.id} className="flex flex-col relative gap-3 items-start lg:flex-row justify-between p-4 px-4 pt-10 border border-primary/20 rounded-lg bg-background/30 ">
-                      <div className="flex items-center space-x-4 ">
-                        <div className="w-12 h-12 bg-gradient-primary rounded-lg flex items-center justify-center">
+                    <div key={company.id} className="flex min-w-0 flex-col relative gap-4 items-stretch lg:flex-row justify-between p-4 pt-10 border border-primary/20 rounded-lg bg-background/30 overflow-hidden">
+                      <div className="flex min-w-0 items-start gap-3 sm:items-center sm:gap-4">
+                        <div className="w-12 h-12 shrink-0 bg-gradient-primary rounded-lg flex items-center justify-center">
                           <Building2 className="w-6 h-6 text-white" />
                         </div>
-                        <div className="flex flex-col">
-                          <h3 className="font-semibold">{company.name} </h3>
-                          <p className="text-sm text-muted-foreground">{company.owner_name}</p>
-                          <p className="text-sm text-muted-foreground">{company.owner_email}</p>
+                        <div className="flex min-w-0 flex-1 flex-col">
+                          <h3 className="font-semibold break-words pr-8">{company.name} </h3>
+                          <p className="text-sm text-muted-foreground break-words">{company.owner_name}</p>
+                          <p className="text-sm text-muted-foreground break-all">{company.owner_email}</p>
                         </div>
                       </div>
 
-                      <div className="flex items-center space-x-6  w-full justify-between">
-                        <div className="text-center">
+                      <div className="grid w-full min-w-0 grid-cols-1 gap-3 border-t border-primary/10 pt-3 sm:grid-cols-3 sm:gap-4 lg:w-auto lg:min-w-[34rem] lg:border-t-0 lg:pt-0">
+                        <div className="min-w-0 text-left sm:text-center">
                           <p className="text-sm font-medium">Plano</p>
                           <p className="text-xs text-muted-foreground">
                             {company.company_subscriptions?.[0]?.subscription_plans?.name || "Sem Plano"} · {periodLabel(company.company_subscriptions?.[0]?.billing_period)}{company.company_subscriptions?.[0]?.pending_plan_change ? ` → ${periodLabel(company.company_subscriptions[0].pending_plan_change.billing_period)} agendado` : ''}
                           </p>
-                          <p className="text-[11px] text-muted-foreground">
-                            {company.company_subscriptions?.[0]?.paid_until ? `Pago até ${new Date(company.company_subscriptions[0].paid_until).toLocaleDateString('pt-BR')}` : 'Sem ciclo pago'}
-                            {company.next_invoice ? ` · Fatura ${company.next_invoice.status==='overdue'?'vencida':'pendente'} ${new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(Number(company.next_invoice.amount||0))} (${new Date(company.next_invoice.due_date+'T12:00:00').toLocaleDateString('pt-BR')})` : ' · Sem fatura aberta'}
-                            {(company.company_subscriptions?.[0]?.discount_percentage??0)>0 ? ` · Desconto ${company.company_subscriptions?.[0]?.discount_percentage}% (${company.company_subscriptions?.[0]?.discount_cycles_remaining??0} ciclo(s))` : ''}
-                          </p>
+                          <div className="mt-1 space-y-0.5 text-[11px] leading-snug text-muted-foreground">
+                            <p>{company.company_subscriptions?.[0]?.paid_until ? `Pago até ${new Date(company.company_subscriptions[0].paid_until).toLocaleDateString('pt-BR')}` : 'Sem ciclo pago'}</p>
+                            <p>{company.next_invoice ? `Fatura ${company.next_invoice.status==='overdue'?'vencida':'pendente'} ${new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(Number(company.next_invoice.amount||0))} (${new Date(company.next_invoice.due_date+'T12:00:00').toLocaleDateString('pt-BR')})` : 'Sem fatura aberta'}</p>
+                            {(company.company_subscriptions?.[0]?.discount_percentage??0)>0 ? <p>{`Desconto ${company.company_subscriptions?.[0]?.discount_percentage}% (${company.company_subscriptions?.[0]?.discount_cycles_remaining??0} ciclo(s))`}</p> : null}
+                          </div>
                         </div>
-                        <div className="text-center">
+                        <div className="flex min-w-0 items-center justify-between gap-3 text-left sm:block sm:text-center">
                           <p className="text-sm font-medium">Status</p>
                           {getStatusBadge(company.derived_status ?? deriveStatus(company))}
                         </div>
-                        <div className="text-center">
+                        <div className="flex min-w-0 items-center justify-between gap-3 text-left sm:block sm:text-center">
                           <p className="text-sm font-medium">Receita</p>
                           <p className="text-xs text-muted-foreground">{new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(company.revenue || 0)}</p>
                         </div>
