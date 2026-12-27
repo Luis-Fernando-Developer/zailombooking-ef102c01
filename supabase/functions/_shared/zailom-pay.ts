@@ -299,6 +299,10 @@ async function requestJson(
       customer_not_found: "Sua carteira de cartões ainda não foi criada. Adicione um cartão para continuar.",
       tokenizer_not_configured: "O cadastro de cartão está indisponível neste ambiente agora. Pague no local ou tente novamente em instantes.",
       card_limit_reached: "Você atingiu o limite de cartões salvos. Remova um cartão para adicionar outro.",
+      card_validation_refused: "O cartão foi recusado na validação de R$ 1,23 e não foi salvo. Nada foi cobrado. Confira os dados, o limite e tente outro cartão de crédito.",
+      card_validation_refund_failed: "O cartão foi validado e salvo, mas o estorno dos R$ 1,23 não foi confirmado agora. Não cadastre o cartão de novo; se o valor não voltar, fale com o suporte.",
+      card_validation_inconclusive: "A validação do cartão ficou inconclusiva e ele não foi salvo. Se aparecer R$ 1,23 na fatura, ele será estornado automaticamente.",
+      card_validation_unavailable: "Não foi possível validar o cartão agora. Nada foi cobrado nem salvo; tente novamente em instantes.",
     };
     const payMessage = typeof payload?.error === "string"
       ? payload.error
@@ -1167,10 +1171,21 @@ export async function cancelZailomPayWithdrawal(
 // não grava tabela local de cartões (sem PAN, sem CVV, sem token salvo).
 // ============================================================================
 
+export interface ZailomPayCardValidation {
+  amount_minor: number;
+  currency: string;
+  refunded_automatically: boolean;
+  refunded?: boolean;
+  refund_pending?: boolean;
+  message: string;
+}
+
 export interface ZailomPayTokenizerConfig {
   company_id: string;
   environment: string;
   api_base_url: string;
+  /** Aviso da validação R$ 1,23 + estorno, p/ a tela mostrar antes de salvar. */
+  card_validation: ZailomPayCardValidation | null;
 }
 
 export interface ZailomPaySavedCard {
@@ -1249,8 +1264,12 @@ export function validateZailomPayCardInput(input: {
     : legacyId ? { card_id: legacyId } : null;
   if (!raw) return null;
   const method = String(input.method || "").toUpperCase();
-  if (method !== "CREDIT_CARD" && method !== "DEBIT_CARD") {
-    throw new ZailomPayError("Cartão salvo/token só pode ser usado em pagamento com cartão. Escolha cartão de crédito ou débito.", 400, "card_method_mismatch");
+  if (method === "DEBIT_CARD") {
+    // Z2PAY não documenta débito tokenizado/salvo: só credit_card.
+    throw new ZailomPayError("Cartão de débito não é aceito no pagamento online. Use cartão de crédito ou PIX; nada foi cobrado.", 422, "debit_card_not_supported");
+  }
+  if (method !== "CREDIT_CARD") {
+    throw new ZailomPayError("Cartão salvo/token só pode ser usado em pagamento com cartão de crédito.", 400, "card_method_mismatch");
   }
   if (!input.externalCustomerId) {
     throw new ZailomPayError("Faça login para pagar com cartão salvo ou salvar o cartão.", 401, "card_auth_required");
@@ -1328,6 +1347,19 @@ const payHeaders = (config: ZailomPayConfig) => ({
   "Content-Type": "application/json",
 });
 
+export function normalizeCardValidation(raw: unknown): ZailomPayCardValidation | null {
+  const v = (raw && typeof raw === "object" ? raw : null) as Record<string, any> | null;
+  if (!v || !Number.isInteger(v.amount_minor) || typeof v.message !== "string") return null;
+  return {
+    amount_minor: v.amount_minor,
+    currency: String(v.currency ?? "BRL"),
+    refunded_automatically: v.refunded_automatically !== false,
+    ...(typeof v.refunded === "boolean" ? { refunded: v.refunded } : {}),
+    ...(typeof v.refund_pending === "boolean" ? { refund_pending: v.refund_pending } : {}),
+    message: v.message.slice(0, 300),
+  };
+}
+
 export async function getZailomPayTokenizerConfig(
   config: ZailomPayConfig,
   fetchImpl: FetchLike = fetch,
@@ -1345,6 +1377,7 @@ export async function getZailomPayTokenizerConfig(
     company_id: companyId,
     environment: String(cfg?.environment ?? config.environment ?? "sandbox"),
     api_base_url: apiBaseUrl.replace(/\/+$/, ""),
+    card_validation: normalizeCardValidation(cfg?.card_validation),
   };
 }
 
@@ -1368,7 +1401,7 @@ export async function addZailomPayCustomerCard(
   externalCustomerId: string,
   input: { token: string; payer: NonNullable<ReturnType<typeof sanitizeCardPayer>> },
   fetchImpl: FetchLike = fetch,
-): Promise<ZailomPaySavedCard> {
+): Promise<{ card: ZailomPaySavedCard; validation: ZailomPayCardValidation | null }> {
   const payload = await requestJson(
     fetchImpl,
     `${config.apiUrl}/v1/customers/${encodeURIComponent(externalCustomerId)}/cards`,
@@ -1384,7 +1417,7 @@ export async function addZailomPayCustomerCard(
   if (!card) {
     throw new ZailomPayError("O cartão foi enviado, mas não foi possível confirmar o cadastro. Atualize a carteira antes de tentar de novo.", 503, "zailom_pay_bad_response");
   }
-  return card;
+  return { card, validation: normalizeCardValidation(payload?.validation) };
 }
 
 export async function deleteZailomPayCustomerCard(

@@ -308,7 +308,14 @@ Cartão salvo volta pelo Zailom Pay/Z2PAY, sem Asaas e sem PAN/CVV no Booking:
 - Config pública do Tokenizer vem do Pay via proxy autenticado
   `client-payment-methods` (ação `tokenizer-config`):
   `GET /v1/payment-methods/tokenizer-config` →
-  `{ company_id, environment, api_base_url }`.
+  `{ company_id, environment, api_base_url, card_validation }`.
+  `card_validation.message` é o aviso que a tela mostra **antes** de
+  salvar: validação real com cobrança temporária de **R$ 1,23**
+  estornada automaticamente (a Z2PAY não tem pré-autorização e salvar
+  sem cobrar não valida). Recusado → `card_validation_refused`, nada
+  salvo nem cobrado; `save-card` devolve `{ card, validation }`.
+  Só cartão de **crédito** salva/cobra — débito tokenizado/salvo não
+  é documentado na Z2PAY.
 - Carteira do cliente (painel do cliente e checkout), mesmo proxy:
   `GET/POST /v1/customers/:externalId/cards` (adicionar com `{ token, payer }`)
   e `DELETE /v1/customers/:externalId/cards/:cardId`. `externalId` é sempre o

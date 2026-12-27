@@ -39,10 +39,10 @@ await check("validação do bloco card: token, salvo, erros e external id da ses
     validateZailomPayCardInput({ card: { token: "tok_abcdefgh", save: true, external_customer_id: "outro" }, method: "CREDIT_CARD", externalCustomerId: "user-1" }),
     { token: "tok_abcdefgh", save: true, external_customer_id: "user-1" },
   );
-  assert.deepEqual(
-    validateZailomPayCardInput({ card: null, legacySavedCardId: "crd_abc", method: "DEBIT_CARD", externalCustomerId: "user-1" }),
-    { card_id: "crd_abc", external_customer_id: "user-1" },
-  );
+  // Débito tokenizado/salvo não é documentado na Z2PAY: recusa específica.
+  assert.throws(
+    () => validateZailomPayCardInput({ card: null, legacySavedCardId: "crd_abc", method: "DEBIT_CARD", externalCustomerId: "user-1" }),
+    (e: any) => e.code === "debit_card_not_supported");
   assert.equal(validateZailomPayCardInput({ card: null, method: "PIX", externalCustomerId: "user-1" }), null);
   assert.throws(() => validateZailomPayCardInput({ card: { token: "tok_abcdefgh", card_id: "crd_1" }, method: "CREDIT_CARD", externalCustomerId: "u" }));
   assert.throws(() => validateZailomPayCardInput({ card: { card_id: "crd_1" }, method: "PIX", externalCustomerId: "u" }));
@@ -71,8 +71,11 @@ await check("cartões mascarados normalizam exp em string ou campos", () => {
 await check("proxy Pay: config, listar, adicionar e excluir nos endpoints do contrato", async () => {
   calls.length = 0;
   const cfg = await getZailomPayTokenizerConfig(config,
-    fakeFetch({ company_id: "comp_1", environment: "sandbox", api_base_url: "https://api.z2pay.example/" }));
+    fakeFetch({ company_id: "comp_1", environment: "sandbox", api_base_url: "https://api.z2pay.example/",
+      card_validation: { amount_minor: 123, currency: "BRL", refunded_automatically: true,
+        message: "cobrança temporária de R$ 1,23, estornada automaticamente" } }));
   assert.equal(cfg.company_id, "comp_1");
+  assert.equal(cfg.card_validation?.amount_minor, 123);
   assert.equal(calls[0].url, "https://pay.example.com/v1/payment-methods/tokenizer-config");
 
   const cards = await listZailomPayCustomerCards(config, "user-1",
@@ -82,8 +85,11 @@ await check("proxy Pay: config, listar, adicionar e excluir nos endpoints do con
 
   const added = await addZailomPayCustomerCard(config, "user-1",
     { token: "tok_abcdefgh", payer: { name: "Ana", document: "12345678909" } },
-    fakeFetch({ card: { id: "crd_9", brand: "visa", last4: "4242", exp: "12/2030", status: "active" } }));
-  assert.equal(added.id, "crd_9");
+    fakeFetch({ card: { id: "crd_9", brand: "visa", last4: "4242", exp: "12/2030", status: "active" },
+      validation: { amount_minor: 123, currency: "BRL", refunded_automatically: true, refunded: true,
+        message: "Cartão validado, R$ 1,23 já estornado." } }));
+  assert.equal(added.card.id, "crd_9");
+  assert.equal(added.validation?.refunded, true);
   assert.deepEqual(JSON.parse(calls[2].init.body), { token: "tok_abcdefgh", payer: { name: "Ana", document: "12345678909" } });
 
   await deleteZailomPayCustomerCard(config, "user-1", "crd_9", fakeFetch({ success: true }));
