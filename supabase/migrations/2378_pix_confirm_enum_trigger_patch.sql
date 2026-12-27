@@ -1,3 +1,4 @@
+-- DO NOT APPLY: falhou no guard (rollback) em 27/12; substituida pela 2379.
 -- 2378: Pix pago sem booking por enum booking_status vazio (27/12 09:31).
 -- Reprodução anon exata no vivo: confirm_online_booking_payment retornou
 -- 22P02 invalid input value for enum booking_status: "". O insert da 2377
