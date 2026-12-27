@@ -33,6 +33,8 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
   const [saving, setSaving] = useState(false);
   const [authUser, setAuthUser] = useState<User | null>(null);
   const previewWrapRef = useRef<HTMLDivElement>(null);
+  const previewFrameRef = useRef<HTMLIFrameElement>(null);
+  const [activeTab, setActiveTab] = useState("body");
   const [previewWrapWidth, setPreviewWrapWidth] = useState(0);
   useEffect(() => {
     const el = previewWrapRef.current; if (!el) return;
@@ -146,32 +148,49 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
   };
 
   const deviceWidth = previewWrapWidth || 390;
-  const previewScale = 1;
+  const scrollPreviewToTab = (tab: string, behavior: ScrollBehavior = "smooth") => {
+    const wrap = previewWrapRef.current; const doc = previewFrameRef.current?.contentDocument;
+    const el = doc?.getElementById(`preview-${tab}`) as HTMLElement | null;
+    if (wrap && el) wrap.scrollTo({ top: Math.max(0, el.offsetTop - 8), behavior });
+  };
+  useEffect(() => { const t = setTimeout(() => scrollPreviewToTab(activeTab), 60); return () => clearTimeout(t); }, [activeTab]);
   const previewHtml = useMemo(() => {
     if (!customization) return "";
     const c: any = customization;
-    const esc = (v: any) => String(v ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;");
-    const heroBg = c.hero?.background_type === "gradient" && c.hero?.background_gradient
-      ? `linear-gradient(${c.hero.background_gradient.angle ?? 135}deg, ${(c.hero.background_gradient.colors||[]).join(",")})`
-      : (c.hero?.background_color || "#3b82f6");
-    const extra = c.extra?.lead_form?.enabled ? `<section><h2>${esc(c.extra.lead_form.title||"Fale com a gente")}</h2><div class="card">Formulário de contato</div></section>` : "";
-    return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
-      *{box-sizing:border-box}body{margin:0;font-family:${esc(c.body?.font_family||"Inter")},sans-serif;background:${esc(c.body?.background_color||"#fff")}}
-      header{padding:16px 24px;background:${esc(c.header?.background_color||"#3b82f6")};color:${esc(c.header?.menu_typography?.color||"#fff")};display:flex;justify-content:space-between;align-items:center}
-      .hero{padding:64px 24px;text-align:center;background:${heroBg};color:${esc(c.hero?.title_typography?.color||"#fff")}}
-      .hero h1{font-size:${Number(c.hero?.title_typography?.size)||48}px;margin:0 0 12px}.hero p{font-size:${Number(c.hero?.description_typography?.size)||18}px;color:${esc(c.hero?.description_typography?.color||"#e2e8f0")}}
-      .btn{display:inline-block;margin-top:16px;padding:12px 24px;border-radius:8px;background:${esc(c.hero?.buttons?.background_color||"#fff")};color:${esc(c.hero?.buttons?.typography?.color||"#3b82f6")};font-weight:600}
-      section{padding:48px 24px}section h2{text-align:center}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;max-width:1000px;margin:24px auto}
-      .card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:20px;text-align:center}
-      footer{padding:24px;text-align:center;background:${esc(c.footer?.background_color||"#1e293b")};color:${esc(c.footer?.typography?.color||"#fff")}}
-      @media(max-width:700px){.grid{grid-template-columns:1fr}.hero h1{font-size:32px}}
-    </style></head><body>
-      <header><strong>Sua Empresa</strong><span>Início&nbsp;&nbsp;Serviços&nbsp;&nbsp;Profissionais</span></header>
-      ${c.hero?.show === false ? "" : `<div class="hero"><h1>${esc(c.hero?.title_typography?.text||"Agendamentos Inteligentes")}</h1><p>${esc(c.hero?.description_typography?.text||"")}</p><span class="btn">${esc(c.hero?.buttons?.typography?.text||"Agendar Agora")}</span></div>`}
-      <section style="background:${esc(c.services?.background_color||"#f8fafc")}"><h2>${esc(c.services?.title_typography?.text||"Nossos Serviços")}</h2><div class="grid"><div class="card">Serviço 1</div><div class="card">Serviço 2</div><div class="card">Serviço 3</div></div></section>
-      <section style="background:${esc(c.professionals?.background_color||"#fff")}"><h2>${esc(c.professionals?.title_typography?.text||"Profissionais")}</h2><div class="grid"><div class="card">Profissional 1</div><div class="card">Profissional 2</div><div class="card">Profissional 3</div></div></section>
-      ${extra}
-      <footer>Sua Empresa</footer></body></html>`;
+    const esc = (v: any) => String(v ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/"/g,"&quot;");
+    const num = (v:any,d:number)=>Number.isFinite(Number(v))?Number(v):d;
+    const grad=(g:any)=>g?.type==="radial"?`radial-gradient(circle,${(g.colors||[]).map(esc).join(",")})`:`linear-gradient(${num(g?.angle,135)}deg,${(g?.colors||[]).map(esc).join(",")})`;
+    const bg=(o:any,d="#fff")=>o?.background_type==="gradient"&&o?.background_gradient?grad(o.background_gradient):esc(o?.background_color||d);
+    const typo=(t:any,d:any={})=>{t={...d,...(t||{})};const base=`font-family:'${esc(t.family||c.body?.default_font_family||c.body?.font_family||"Inter")}',sans-serif;font-size:${num(t.size,16)}px;font-weight:${esc(t.weight||"400")};text-align:${esc(t.alignment||"left")};line-height:${num(t.lineHeight,1.2)};letter-spacing:${num(t.letterSpacing,0)}px;`;
+      return t.colorType==="gradient"&&t.gradient?base+`background:${grad(t.gradient)};-webkit-background-clip:text;background-clip:text;color:transparent;`:base+`color:${esc(t.color||c.body?.default_text_color||"#111827")};`;};
+    const btn=(b:any,d="#3b82f6")=>b?`display:inline-block;background:${bg(b,d)};border-radius:${num(b.border_radius,8)}px;padding:${num(b.padding_v,10)}px ${num(b.padding_h,24)}px;${typo(b.typography,{color:"#fff",weight:"600",alignment:"center"})}`:"";
+    const card=(k:any)=>k?`background:${bg(k,"#fff")};border-radius:${num(k.border_radius,12)}px;${k.has_border===false?"border:none;":`border:${num(k.border_width,1)}px solid ${esc(k.border_color||"#e2e8f0")};`}${k.has_shadow?`box-shadow:${num(k.shadow_offset_x,0)}px ${num(k.shadow_offset_y,4)}px ${num(k.shadow_blur,12)}px ${num(k.shadow_spread,0)}px ${esc(k.shadow_color||"rgba(0,0,0,.15)")};`:""}`:"background:#fff;border:1px solid #e2e8f0;border-radius:12px";
+    const badge=(b:any,label:string)=>b?`<span style="${btn(b,"#1e293b")}">${label}</span>`:"";
+    const section=(id:string,o:any,fallback:string,inner:string)=>o?.show===false?`<section id="preview-${id}" style="background:${bg(o,"#f8fafc")}"><p class="hidden-note">Seção oculta na landing</p></section>`:`<section id="preview-${id}" style="background:${bg(o,"#f8fafc")}"><h2 style="${typo(o?.title_typography,{size:32,weight:"700",alignment:"center"})}">${esc(o?.title_typography?.text||fallback)}</h2>${inner}</section>`;
+    const serviceCards=[1,2,3].map(i=>`<div class="card" style="${card(c.services?.cards)}"><h3 style="${typo(c.services?.cards?.title_typography,{size:18,weight:"600",alignment:"center"})}">Serviço ${i}</h3><p style="${typo(c.services?.cards?.description_typography,{size:14,alignment:"center"})}">Descrição do serviço</p><p style="${typo(c.services?.cards?.price_typography,{size:16,weight:"700",alignment:"center"})}">R$ 50,00</p>${i===1?badge(c.services?.badge_combos,"Combo"):""}</div>`).join("");
+    const proCards=[1,2,3].map(i=>`<div class="card" style="${card(c.professionals?.cards)}"><h3 style="${typo(c.professionals?.cards?.title_typography,{size:18,weight:"600",alignment:"center"})}">Profissional ${i}</h3><p style="${typo(c.professionals?.cards?.description_typography,{size:14,alignment:"center"})}">Especialista</p>${c.professionals?.badge?.enabled?badge(c.professionals.badge,"Destaque"):""}</div>`).join("");
+    const aboutInner=`${c.about?.show_description===false?"":`<p style="${typo(c.about?.description_typography,{size:16,alignment:"center"})}">Conheça nossa empresa e nossa história.</p>`}<div class="grid">${c.about?.show_business_hours?`<div class="card" style="${card(c.about?.cards)}"><p style="${typo(c.about?.cards?.description_typography,{size:14,alignment:"center"})}">Seg–Sex · 9h às 18h</p></div>`:""}${c.about?.show_map?`<div class="card" style="${card(c.about?.cards)}"><p style="${typo(c.about?.cards?.description_typography,{size:14,alignment:"center"})}">Mapa da empresa</p></div>`:""}</div>`;
+    const st=c.steps?.services||{};
+    const steps=`<section id="preview-steps" style="background:${bg(c.body,"#fff")}"><div style="max-width:560px;margin:auto;padding:24px;background:${st.container_background_type==="gradient"?grad(st.container_background_gradient):esc(st.container_background_color||"#fff")};border-radius:${num(st.container_border_radius,12)}px;border:1px solid #e2e8f0"><h2 style="${typo(st.title_typography,{size:24,weight:"700",alignment:"center"})}">Escolha o serviço</h2><p style="${typo(st.description_typography,{size:14,alignment:"center"})}">Passo de agendamento</p><p style="color:${esc(st.check_color||"#3b82f6")};text-align:center;font-size:24px">✓</p><div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap"><span style="${btn(st.back_button,"#e2e8f0")}">Voltar</span><span style="${btn(st.continue_button)}">Continuar</span><span style="${btn(st.secondary_button,"#f1f5f9")}">Entrar</span></div><div style="display:flex;gap:6px;justify-content:center;margin-top:16px"><span class="slot" style="background:${esc(st.available_date_color||"#3b82f6")};color:#fff;border-radius:${num(st.slot_border_radius,8)}px">12</span><span class="slot" style="background:${esc(st.current_date_color||"#8b5cf6")};color:#fff;border-radius:${num(st.slot_border_radius,8)}px">13</span><span class="slot" style="background:${esc(st.unavailable_date_color||"#cbd5e1")};border-radius:${num(st.slot_border_radius,8)}px">14</span><span class="slot" style="background:${esc(st.slot_selected_color||"#3b82f6")};color:#fff;border-radius:${num(st.slot_border_radius,8)}px">09:00</span></div></div></section>`;
+    const lead=c.extra?.lead_form;
+    const extra=lead?.enabled?`<section id="preview-extra"><h2 style="${typo(null,{size:28,weight:"700",alignment:"center"})};color:#111827">${esc(lead.title||"Fale com a gente")}</h2><p style="text-align:center">${esc(lead.description||"")}</p><div class="card" style="max-width:420px;margin:auto">Nome<br><br>Telefone${lead.show_email?"<br><br>E-mail":""}${lead.show_message?"<br><br>Mensagem":""}<br><br><span style="${btn({background_color:"#3b82f6",typography:{color:"#fff",weight:"600"}})}">${esc(lead.button_text||"Quero contato")}</span></div></section>`:`<section id="preview-extra"><p class="hidden-note">Formulário de contato desativado</p></section>`;
+    const families=[...new Set(JSON.stringify(c).match(/"family":"([^"]+)"/g)?.map(x=>x.slice(10,-1))||[])].filter(f=>/^[A-Za-z ]+$/.test(f));
+    const fontLink=families.length?`<link href="https://fonts.googleapis.com/css2?${families.map(f=>"family="+encodeURIComponent(f).replace(/%20/g,"+")).join("&")}&display=swap" rel="stylesheet">`:"";
+    return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${fontLink}<style>
+      *{box-sizing:border-box}body{margin:0;font-family:'${esc(c.body?.default_font_family||c.body?.font_family||"Inter")}',sans-serif;font-size:${num(c.body?.default_font_size,16)}px;color:${esc(c.body?.default_text_color||"#111827")};background:${bg(c.body,"#fff")}}
+      .wrap{max-width:${num(c.body?.max_width,1200)}px;margin:auto}header{position:${c.header?.position==="fixed"?"sticky":"relative"};top:0;z-index:2;padding:16px 24px;background:${bg(c.header,"#3b82f6")};display:flex;justify-content:space-between;align-items:center;gap:12px}
+      .hero{padding:64px 24px;text-align:center;background:${bg(c.hero,"#3b82f6")}}section{padding:48px 24px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;max-width:1000px;margin:24px auto}
+      .card{padding:20px;text-align:center}footer{padding:24px;text-align:center}.hidden-note{text-align:center;opacity:.55}.slot{padding:8px 10px}
+      @media(max-width:700px){.grid{grid-template-columns:1fr}header{flex-wrap:wrap}}
+    </style></head><body><div class="wrap" id="preview-body">
+      <header id="preview-header"><strong style="${typo(c.header?.menu_typography,{color:"#fff",weight:"700"})}">Sua Empresa</strong><span style="${typo(c.header?.menu_typography,{color:"#fff"})}">Início&nbsp;&nbsp;Serviços&nbsp;&nbsp;Profissionais</span><span style="${btn(c.header?.cta_button||c.header?.buttons,"#fff")}">Agendar</span></header>
+      ${c.hero?.show===false?`<div class="hero" id="preview-hero"><p class="hidden-note">Hero oculto na landing</p></div>`:`<div class="hero" id="preview-hero"><h1 style="${typo(c.hero?.title_typography,{size:48,weight:"700",color:"#fff",alignment:"center"})};margin:0 0 12px">${esc(c.hero?.title_typography?.text||"Agendamentos Inteligentes")}</h1><p style="${typo(c.hero?.description_typography,{size:18,color:"#e2e8f0",alignment:"center"})};margin:0">${esc(c.hero?.description_typography?.text||"")}</p><span style="${btn(c.hero?.cta_button||c.hero?.buttons,"#fff")};margin-top:16px">${esc((c.hero?.cta_button||c.hero?.buttons)?.typography?.text||"Agendar Agora")}</span></div>`}
+      ${section("services",c.services,"Nossos Serviços",`<div class="grid">${serviceCards}</div>`)}
+      ${section("professionals",c.professionals,"Profissionais",`<div class="grid">${proCards}</div>`)}
+      ${section("about",c.about,"Sobre a Empresa",aboutInner)}
+      ${steps}${extra}
+      <footer id="preview-footer" style="background:${bg(c.footer,"#1e293b")}"><h3 style="${typo(c.footer?.title_typography||c.footer?.typography,{color:"#fff",weight:"700",alignment:"center"})}">Sua Empresa</h3><p style="${typo(c.footer?.text_typography||c.footer?.typography,{color:"#fff",alignment:"center"})}">Todos os direitos reservados</p></footer>
+    </div></body></html>`;
   }, [customization]);
 
   if (permissionsLoading) return <div className="p-8 text-center">Carregando permissões...</div>;
@@ -189,14 +208,12 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
         </div>
       </CardHeader>
       <CardContent className="min-w-0 px-4 sm:px-6">
-        <div ref={previewWrapRef} className="mb-4 w-full min-w-0 overflow-hidden rounded-lg border bg-muted/40">
-          <div style={{ height: 560 * previewScale }} className="relative w-full overflow-hidden">
-            <iframe title="Pré-visualização da landing page" sandbox="" srcDoc={previewHtml}
-              style={{ width: deviceWidth, height: 560, transform: `scale(${previewScale})`, transformOrigin: "top left" }}
-              className="absolute left-0 top-0 border-0 bg-white" />
-          </div>
+        <div ref={previewWrapRef} className="mb-4 h-[560px] w-full min-w-0 overflow-y-auto overflow-x-hidden rounded-lg border bg-muted/40">
+          <iframe ref={previewFrameRef} title="Pré-visualização da landing page" sandbox="allow-same-origin" srcDoc={previewHtml} onLoad={() => scrollPreviewToTab(activeTab, "auto")}
+            style={{ width: deviceWidth, height: 2400 }}
+            className="block border-0 bg-white" />
         </div>
-        <Tabs defaultValue="body" className="min-w-0">
+        <Tabs value={activeTab} onValueChange={setActiveTab} className="min-w-0">
           <TabsList className="grid h-auto w-full grid-cols-3 gap-1 sm:grid-cols-5 lg:grid-cols-9">
             <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="body">Corpo</TabsTrigger>
             <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="header">Header</TabsTrigger>
@@ -209,15 +226,15 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
             <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="extra">Integrações</TabsTrigger>
           </TabsList>
 
-          <TabsContent value="body" className="pt-4"><BodySettings config={customization.body as any} onChange={(val) => setCustomization({ ...customization, body: val as any })} disabled={isLocked} /></TabsContent>
-          <TabsContent value="header" className="pt-4"><HeaderSettings config={customization.header as any} onChange={(val) => setCustomization({ ...customization, header: val as any })} disabled={isLocked} /></TabsContent>
-          <TabsContent value="hero" className="pt-4"><HeroSettings config={customization.hero as any} onChange={(val) => setCustomization({ ...customization, hero: val as any })} disabled={isLocked} /></TabsContent>
-          <TabsContent value="services" className="pt-4"><ServicesSettings config={customization.services} onChange={(val) => setCustomization({ ...customization, services: val })} disabled={isLocked} /></TabsContent>
-          <TabsContent value="professionals" className="pt-4"><ProfessionalsSettings config={customization.professionals} onChange={(val) => setCustomization({ ...customization, professionals: val })} disabled={isLocked} /></TabsContent>
-          <TabsContent value="about" className="pt-4"><AboutSettings config={customization.about} onChange={(val) => setCustomization({ ...customization, about: val })} disabled={isLocked} /></TabsContent>
-          <TabsContent value="footer" className="pt-4"><FooterSettings config={customization.footer as any} onChange={(val) => setCustomization({ ...customization, footer: val as any })} disabled={isLocked} /></TabsContent>
-          <TabsContent value="steps" className="pt-4"><StepsSettings config={customization.steps || defaultStepsConfig} onChange={(val) => setCustomization({ ...customization, steps: val })} disabled={isLocked} /></TabsContent>
-          <TabsContent value="extra" className="pt-4"><IntegrationsSettings config={customization.extra} onChange={(val:any) => setCustomization({ ...customization, extra: val })} disabled={isLocked} /></TabsContent>
+          <TabsContent value="body" className="pt-4"><BodySettings config={customization.body as any} onChange={(val) => setCustomization((prev) => prev ? { ...prev, body: val as any } : prev)} disabled={isLocked} /></TabsContent>
+          <TabsContent value="header" className="pt-4"><HeaderSettings config={customization.header as any} onChange={(val) => setCustomization((prev) => prev ? { ...prev, header: val as any } : prev)} disabled={isLocked} /></TabsContent>
+          <TabsContent value="hero" className="pt-4"><HeroSettings config={customization.hero as any} onChange={(val) => setCustomization((prev) => prev ? { ...prev, hero: val as any } : prev)} disabled={isLocked} /></TabsContent>
+          <TabsContent value="services" className="pt-4"><ServicesSettings config={customization.services} onChange={(val) => setCustomization((prev) => prev ? { ...prev, services: val } : prev)} disabled={isLocked} /></TabsContent>
+          <TabsContent value="professionals" className="pt-4"><ProfessionalsSettings config={customization.professionals} onChange={(val) => setCustomization((prev) => prev ? { ...prev, professionals: val } : prev)} disabled={isLocked} /></TabsContent>
+          <TabsContent value="about" className="pt-4"><AboutSettings config={customization.about} onChange={(val) => setCustomization((prev) => prev ? { ...prev, about: val } : prev)} disabled={isLocked} /></TabsContent>
+          <TabsContent value="footer" className="pt-4"><FooterSettings config={customization.footer as any} onChange={(val) => setCustomization((prev) => prev ? { ...prev, footer: val as any } : prev)} disabled={isLocked} /></TabsContent>
+          <TabsContent value="steps" className="pt-4"><StepsSettings config={customization.steps || defaultStepsConfig} onChange={(val) => setCustomization((prev) => prev ? { ...prev, steps: val } : prev)} disabled={isLocked} /></TabsContent>
+          <TabsContent value="extra" className="pt-4"><IntegrationsSettings config={customization.extra} onChange={(val:any) => setCustomization((prev) => prev ? { ...prev, extra: val } : prev)} disabled={isLocked} /></TabsContent>
         </Tabs>
         <Button className="mt-4 w-full sm:w-auto" onClick={saveCustomization} disabled={saving || isLocked}><Save className="w-4 h-4 mr-2" />{saving ? "Salvando..." : "Salvar"}</Button>
       </CardContent>
