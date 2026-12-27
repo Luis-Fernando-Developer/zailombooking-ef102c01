@@ -1026,19 +1026,39 @@ export default function ClientBooking() {
   const cfgLogin = steps.login || {};
   const cfgConfirm = steps.confirmation || {};
 
-  const stepContainerBase = (cfg: any): React.CSSProperties => ({
-    background: cfg?.container_background_type === 'gradient' && cfg?.container_background_gradient
+  const luminance = (hex?: string) => {
+    const m = String(hex || '').trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+    if (!m) return null;
+    const h = m[1].length === 3 ? m[1].split('').map(c => c + c).join('') : m[1];
+    const [r, g, b] = [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const stepContainerBase = (cfg: any): React.CSSProperties => {
+    const bg = cfg?.container_background_type === 'gradient' && cfg?.container_background_gradient
       ? `linear-gradient(${cfg.container_background_gradient.angle || 0}deg, ${cfg.container_background_gradient.colors?.join(', ') || ''})`
-      : cfg?.container_background_color || '#ffffff',
-    borderRadius: cfg?.container_border_radius != null ? `${cfg.container_border_radius}px` : '12px',
-  });
+      : cfg?.container_background_color || '#ffffff';
+    const lum = luminance(cfg?.container_background_color || '#ffffff');
+    // Fundo claro nunca pode herdar texto branco da personalização (confirmação ilegível).
+    return {
+      background: bg,
+      color: lum != null && lum > 0.55 ? '#0f172a' : undefined,
+      borderRadius: cfg?.container_border_radius != null ? `${cfg.container_border_radius}px` : '12px',
+    };
+  };
 
   const stepBtnStyle = (cfg: any, isHover = false): React.CSSProperties => {
     if (!cfg) return { backgroundColor: '#3b82f6', color: '#fff', borderRadius: '8px', padding: '10px 24px' };
     return getButtonStyles(cfg, isHover);
   };
 
-  const stepTitleStyle = (cfg: any): React.CSSProperties => getTypographyStyles(cfg, customization?.body);
+  const stepTitleStyle = (cfg: any, containerCfg?: any): React.CSSProperties => {
+    const style: any = { ...getTypographyStyles(cfg, customization?.body) };
+    const bgLum = luminance(containerCfg?.container_background_color || '#ffffff');
+    const fgLum = luminance(style.color);
+    if (bgLum != null && bgLum > 0.55 && (fgLum == null || fgLum > 0.55)) style.color = '#0f172a';
+    if (bgLum != null && bgLum <= 0.35 && fgLum != null && fgLum <= 0.35) style.color = '#f8fafc';
+    return style;
+  };
   const stepCheckColor = (cfg: any) => cfg?.check_color || '#3b82f6';
 
   const isPayLater = paymentDialog._clientId != null && createdBookingId == null;
@@ -1092,12 +1112,12 @@ export default function ClientBooking() {
     switch (step) {
       case 1:
         return (
-          <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20" style={stepContainerBase(cfgServices)}>
+          <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20 [&_.text-muted-foreground]:text-inherit [&_.text-muted-foreground]:opacity-70" style={stepContainerBase(cfgServices)}>
             <CardHeader>
-              <CardTitle style={stepTitleStyle(cfgServices.title_typography)}>
+              <CardTitle style={stepTitleStyle(cfgServices.title_typography, cfgServices)}>
                 {cfgServices.title_typography?.text || 'Escolha o Serviço'}
               </CardTitle>
-              <CardDescription style={stepTitleStyle(cfgServices.description_typography)}>
+              <CardDescription style={stepTitleStyle(cfgServices.description_typography, cfgServices)}>
                 {cfgServices.description_typography?.text || 'Selecione o serviço desejado'}
               </CardDescription>
             </CardHeader>
@@ -1207,12 +1227,12 @@ export default function ClientBooking() {
 
       case 2:
         return (
-          <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20" style={stepContainerBase(cfgProfessional)}>
+          <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20 [&_.text-muted-foreground]:text-inherit [&_.text-muted-foreground]:opacity-70" style={stepContainerBase(cfgProfessional)}>
             <CardHeader>
-              <CardTitle style={stepTitleStyle(cfgProfessional.title_typography)}>
+              <CardTitle style={stepTitleStyle(cfgProfessional.title_typography, cfgProfessional)}>
                 {cfgProfessional.title_typography?.text || 'Escolha o Profissional'}
               </CardTitle>
-              <CardDescription style={stepTitleStyle(cfgProfessional.description_typography)}>
+              <CardDescription style={stepTitleStyle(cfgProfessional.description_typography, cfgProfessional)}>
                 {cfgProfessional.description_typography?.text || 'Selecione quem irá realizar o atendimento'}
               </CardDescription>
             </CardHeader>
@@ -1287,12 +1307,12 @@ export default function ClientBooking() {
 
       case 3:
         return (
-          <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20" style={stepContainerBase(cfgCalendar)}>
+          <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20 [&_.text-muted-foreground]:text-inherit [&_.text-muted-foreground]:opacity-70" style={stepContainerBase(cfgCalendar)}>
             <CardHeader>
-              <CardTitle style={stepTitleStyle(cfgCalendar.title_typography)}>
+              <CardTitle style={stepTitleStyle(cfgCalendar.title_typography, cfgCalendar)}>
                 {cfgCalendar.title_typography?.text || 'Escolha a Data'}
               </CardTitle>
-              <CardDescription style={stepTitleStyle(cfgCalendar.description_typography)}>
+              <CardDescription style={stepTitleStyle(cfgCalendar.description_typography, cfgCalendar)}>
                 {cfgCalendar.description_typography?.text || 'Selecione uma data disponível'}
               </CardDescription>
             </CardHeader>
@@ -1376,12 +1396,12 @@ export default function ClientBooking() {
 
       case 4:
         return (
-          <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20" style={stepContainerBase(cfgSlots)}>
+          <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20 [&_.text-muted-foreground]:text-inherit [&_.text-muted-foreground]:opacity-70" style={stepContainerBase(cfgSlots)}>
             <CardHeader>
-              <CardTitle style={stepTitleStyle(cfgSlots.title_typography)}>
+              <CardTitle style={stepTitleStyle(cfgSlots.title_typography, cfgSlots)}>
                 {cfgSlots.title_typography?.text || 'Escolha o Horário'}
               </CardTitle>
-              <CardDescription style={stepTitleStyle(cfgSlots.description_typography)}>
+              <CardDescription style={stepTitleStyle(cfgSlots.description_typography, cfgSlots)}>
                 {cfgSlots.description_typography?.text || 'Selecione um horário disponível'}
               </CardDescription>
             </CardHeader>
@@ -1444,12 +1464,12 @@ export default function ClientBooking() {
       case 5:
         if (user && client) {
           return (
-            <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20" style={stepContainerBase(cfgLogin)}>
+            <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20 [&_.text-muted-foreground]:text-inherit [&_.text-muted-foreground]:opacity-70" style={stepContainerBase(cfgLogin)}>
               <CardHeader>
-                <CardTitle style={stepTitleStyle(cfgLogin.title_typography)}>
+                <CardTitle style={stepTitleStyle(cfgLogin.title_typography, cfgLogin)}>
                   {cfgLogin.title_typography?.text || 'Confirmação dos Dados'}
                 </CardTitle>
-                <CardDescription style={stepTitleStyle(cfgLogin.description_typography)}>
+                <CardDescription style={stepTitleStyle(cfgLogin.description_typography, cfgLogin)}>
                   {cfgLogin.description_typography?.text || 'Confirme seus dados para o agendamento'}
                 </CardDescription>
               </CardHeader>
@@ -1577,12 +1597,12 @@ export default function ClientBooking() {
           );
         } else {
           return (
-            <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20" style={stepContainerBase(cfgLogin)}>
+            <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20 [&_.text-muted-foreground]:text-inherit [&_.text-muted-foreground]:opacity-70" style={stepContainerBase(cfgLogin)}>
               <CardHeader className="text-center">
-                <CardTitle style={stepTitleStyle(cfgLogin.title_typography)}>
+                <CardTitle style={stepTitleStyle(cfgLogin.title_typography, cfgLogin)}>
                   {cfgLogin.title_typography?.text || 'Acesso Necessário'}
                 </CardTitle>
-                <CardDescription style={stepTitleStyle(cfgLogin.description_typography)}>
+                <CardDescription style={stepTitleStyle(cfgLogin.description_typography, cfgLogin)}>
                   {cfgLogin.description_typography?.text || 'Para continuar com o agendamento, faça login ou crie sua conta'}
                 </CardDescription>
               </CardHeader>
@@ -1642,15 +1662,15 @@ export default function ClientBooking() {
 
       case 6:
         return (
-          <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20" style={stepContainerBase(cfgConfirm)}>
+          <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20 [&_.text-muted-foreground]:text-inherit [&_.text-muted-foreground]:opacity-70" style={stepContainerBase(cfgConfirm)}>
             <CardHeader className="text-center">
               <div className="w-16 h-16 bg-green-500/20 rounded-full flex items-center justify-center mx-auto mb-4">
                 <Check className="w-8 h-8 text-green-500" />
               </div>
-              <CardTitle style={stepTitleStyle(cfgConfirm.title_typography)}>
+              <CardTitle style={stepTitleStyle(cfgConfirm.title_typography, cfgConfirm)}>
                 {cfgConfirm.title_typography?.text || 'Agendamento Confirmado!'}
               </CardTitle>
-              <CardDescription style={stepTitleStyle(cfgConfirm.description_typography)}>
+              <CardDescription style={stepTitleStyle(cfgConfirm.description_typography, cfgConfirm)}>
                 {cfgConfirm.description_typography?.text || 'Seu agendamento foi registrado com sucesso'}
               </CardDescription>
             </CardHeader>
@@ -2187,11 +2207,12 @@ export default function ClientBooking() {
                 ? BOOKING_UNAVAILABLE_MESSAGE
                 : expired
                 ? "O tempo para concluir a reserva acabou. O horário foi liberado. Escolha outro horário."
-                : "Não foi possível concluir agora. Seu horário foi liberado e continua selecionado para tentar novamente.";
+                : (String((confirmError as any)?.message || "").trim() || "Não foi possível concluir agora. Seu horário foi liberado e continua selecionado para tentar novamente.");
 
               // Erro de confirmação não pode consumir o slot: libera o hold
               // antes de recarregar a disponibilidade e mantém a seleção.
-              await supabase.rpc("release_booking_slot_hold", { p_hold_id: holdId });
+              const { error: releaseError } = await supabase.rpc("release_booking_slot_hold", { p_hold_id: holdId });
+              if (releaseError) console.error("[ONLINE_PAYMENT] release hold failed:", releaseError.message);
               toast({
                 title: "Não foi possível confirmar o agendamento",
                 description: message,
@@ -2206,6 +2227,12 @@ export default function ClientBooking() {
                 setStep(4);
                 await fetchAvailableTimes();
                 if (expired) setSelectedTime("");
+                else if (selectedTime) {
+                  // Seleção nunca some: se a lista recarregada ainda não traz o
+                  // horário (hold liberando), ele continua visível/selecionado.
+                  setAvailableTimes(prev => prev.some(t => String(t).slice(0,5) === selectedTime) ? prev : [selectedTime, ...prev].sort());
+                  setSelectedTime(selectedTime);
+                }
               }
               return;
             }
