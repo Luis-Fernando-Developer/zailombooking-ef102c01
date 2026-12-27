@@ -10,7 +10,7 @@ import { supabase } from "@/lib/supabaseClient";
 
 const ClienteMenuItems = [
   { title: 'Dashboard', url: '/client/dashboard', icon: LayoutDashboard, current: true },
-  { title: 'Meus Agendamentos', url: '/agendamentos', icon: Calendar, current: false },
+  { title: 'Meus Agendamentos', url: '/client/agendamentos', icon: Calendar, current: false },
   { title: 'Prêmios e Brindes', url: '/client/premios', icon: Gift, current: false },
   { title: 'Meu Perfil', url: '/client/perfil', icon: User, current: false },
 ];

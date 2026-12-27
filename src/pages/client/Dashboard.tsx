@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { SidebarProvider } from "@/components/ui/sidebar";
+import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { ClientSidebar } from "@/components/client/ClientSidebar";
 import { ClientNotificationsBell } from "@/components/client/ClientNotificationsBell";
 import { supabase } from "@/lib/supabaseClient";
@@ -185,7 +185,8 @@ export default function ClientDashboard() {
           />
           <div className="flex flex-col flex-1 min-w-0 h-screen overflow-hidden bg-gradient-hero">
             <header className="h-20 flex items-center border-b border-primary/20 bg-card/30 backdrop-blur-md px-6 shrink-0 w-full">
-              <div className="flex flex-col min-w-0">
+              <SidebarTrigger aria-label="Abrir menu" className="mr-3 shrink-0 text-foreground hover:bg-primary/10" />
+          <div className="flex flex-col min-w-0">
                 <h1 className="text-xl font-bold text-gradient">Painel do Cliente</h1>
                 <p className="text-xs text-muted-foreground">Gerencie seus agendamentos na {company?.name}</p>
               </div>
