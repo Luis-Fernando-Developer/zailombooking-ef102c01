@@ -509,7 +509,7 @@ const getEmployeeBusy: Handler = async (ctx, req, { id }) => {
     .eq("employee_id", id)
     .gte("booking_date", from)
     .lte("booking_date", to)
-    .not("booking_status", "in", "(cancelled,canceled,rejected,no_show)")
+    .not("booking_status", "in", "(cancelled,rejected,no_show)") // enum sem "canceled"
     .order("booking_date")
     .order("start_time");
   if (error) return err(error.message, 500);

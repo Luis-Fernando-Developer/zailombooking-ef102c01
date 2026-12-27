@@ -421,12 +421,14 @@ serve(async (req) => {
     if (!permission.allowed) return permissionDeniedResponse(permission, corsHeaders)
 
     const allowedPaymentStatuses = ['pending', 'confirmed', 'paid', 'refunded', 'failed']
-    const allowedBookingStatuses = ['pending', 'confirmed', 'cancelled', 'canceled', 'completed', 'no_show']
+    // Enum booking_status não tem 'canceled' (1 L): aceita na entrada, grava 'cancelled'.
+    const allowedBookingStatuses = ['pending', 'confirmed', 'cancelled', 'completed', 'no_show']
     const paymentStatus = allowedPaymentStatuses.includes(String(payment_status_input))
       ? String(payment_status_input)
       : 'pending'
-    const bookingStatus = allowedBookingStatuses.includes(String(booking_status_input))
-      ? String(booking_status_input)
+    const bookingStatusInput = String(booking_status_input) === 'canceled' ? 'cancelled' : String(booking_status_input)
+    const bookingStatus = allowedBookingStatuses.includes(bookingStatusInput)
+      ? bookingStatusInput
       : 'confirmed'
 
     let clientId = client_id_input || null

@@ -152,7 +152,7 @@ export async function cancelBookingWithRefund(
       booking_status: "cancelled",
       cancellation_reason: input.reason?.trim() || "Cancelado",
     }).eq("id", booking.id)
-      .not("booking_status", "in", "(cancelled,canceled,completed,no_show)")
+      .not("booking_status", "in", "(cancelled,completed,no_show)") // enum booking_status não tem "canceled" (1 L): incluí-lo faz o PostgREST recusar o UPDATE inteiro
       .select("id");
     if (cErr) throw new Error(`Falha ao cancelar agendamento: ${cErr.message}`);
     if (!claimed?.length) {
