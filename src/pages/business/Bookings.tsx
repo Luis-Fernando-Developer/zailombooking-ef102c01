@@ -484,7 +484,7 @@ export default function BusinessBookings() {
     setConfirmationBusy(bookingId);
     const { data, error } = await supabase.rpc('booking_attendance_code_issue', {
       p_booking_id: bookingId,
-      p_regenerate: regenerate,
+      p_regenerate: false, // senha única: nunca regenera
     });
     setConfirmationBusy(null);
     if (error || !data?.length) {
@@ -494,15 +494,13 @@ export default function BusinessBookings() {
     if (data[0].code) {
       setIssuedCodes(prev => ({ ...prev, [bookingId]: data[0].code }));
       toast({
-        title: regenerate ? "Nova senha gerada" : "Senha de atendimento gerada",
-        description: regenerate
-          ? "A senha anterior parou de valer. Informe a nova ao cliente."
-          : "Informe a senha ao cliente: ela vale na chegada e na saída.",
+        title: "Senha de atendimento",
+description: "É sempre a mesma senha deste agendamento: vale na chegada e na saída.",
       });
     } else {
       toast({
         title: "Este agendamento já tem senha",
-        description: "Ela foi enviada ao cliente no agendamento. Se ele perdeu, gere uma nova (a anterior para de valer).",
+        description: "Ela é a mesma desde o agendamento e aparece no painel do cliente.",
       });
     }
     await refreshAfterAttendance();
@@ -523,16 +521,14 @@ export default function BusinessBookings() {
     if (confirmationBusy) return;
     let code = issuedCodes[bookingId] || existingCode || undefined;
     if (!code) {
-      if (hasCode && !window.confirm(
-        "Este agendamento já tem uma senha enviada ao cliente, mas ela não aparece nesta tela. Imprimir gera uma NOVA senha e a anterior para de valer. Continuar?",
-      )) return;
+      // Senha única: imprimir busca a MESMA senha, nunca gera outra.
       setConfirmationBusy(bookingId);
       const { data, error } = await supabase.rpc('booking_attendance_code_issue', {
-        p_booking_id: bookingId, p_regenerate: hasCode,
+        p_booking_id: bookingId, p_regenerate: false,
       });
       setConfirmationBusy(null);
       if (error || !data?.[0]?.code) {
-        toast({ title: "Não foi possível gerar a senha para imprimir", description: error?.message, variant: "destructive" });
+        toast({ title: "Não foi possível buscar a senha para imprimir", description: error?.message, variant: "destructive" });
         return;
       }
       code = data[0].code;

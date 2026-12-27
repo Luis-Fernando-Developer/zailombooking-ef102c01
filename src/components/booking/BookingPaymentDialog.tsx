@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 import { Loader2, QrCode, CreditCard, Receipt, CheckCircle2, Copy } from "lucide-react";
+import { QRCodeSVG } from "qrcode.react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { SavedCardsWallet, NewCardFields, emptyNewCard } from "@/components/client/SavedCardsWallet";
 import { tokenizeCard, validateNewCard, type NewCardInput } from "@/lib/z2payTokenizer";
@@ -570,9 +571,13 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
 
             {!outcome && payment && payment.method === "PIX" && (payment.pix_qr_code || payment.pix_payload) && (
               <div className="space-y-3 text-center">
-                {payment.pix_qr_code && (
+                {payment.pix_payload ? (
+                  <div className="mx-auto w-56 h-56 bg-white p-2 rounded-lg flex items-center justify-center">
+                    <QRCodeSVG value={payment.pix_payload} size={208} bgColor="#ffffff" fgColor="#000000" />
+                  </div>
+                ) : payment.pix_qr_code && (
                   <img
-                    src={payment.pix_qr_code.startsWith('data:') ? payment.pix_qr_code : `data:image/png;base64,${payment.pix_qr_code}`}
+                    src={payment.pix_qr_code.startsWith('data:') || payment.pix_qr_code.startsWith('http') ? payment.pix_qr_code : `data:image/png;base64,${payment.pix_qr_code}`}
                     alt="QR PIX"
                     className="mx-auto w-56 h-56 bg-white p-2 rounded-lg"
                   />

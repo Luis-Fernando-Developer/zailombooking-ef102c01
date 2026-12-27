@@ -277,7 +277,7 @@ export default function ClientLayout() {
     setConfirmationBusy(bookingId);
     const { data, error } = await supabase.rpc('booking_attendance_code_issue', {
       p_booking_id: bookingId,
-      p_regenerate: regenerate,
+      p_regenerate: false, // senha única: nunca regenera
     });
     setConfirmationBusy(null);
     if (error || !data?.length) {
@@ -287,7 +287,7 @@ export default function ClientLayout() {
     if (data[0].code) {
       setIssuedCodes(prev => ({ ...prev, [bookingId]: data[0].code }));
       toast({
-        title: regenerate ? 'Nova senha gerada' : 'Senha de atendimento gerada',
+        title: 'Sua senha de atendimento',
         description: regenerate
           ? 'A senha anterior parou de valer. Use a nova na chegada e na saída.'
           : 'Informe a senha na chegada e na saída.',
@@ -507,10 +507,10 @@ export default function ClientLayout() {
                       {['pending', 'confirmed'].includes(booking.booking_status) && (
                         <div className="mt-6 space-y-3 rounded-xl border border-primary/20 p-4">
                           <p className="text-sm font-medium">Senha de atendimento</p>
-                          {issuedCodes[booking.id] ? (
+                          {(issuedCodes[booking.id] || (booking as any).attendance_code) ? (
                             <>
                               <p className="text-3xl font-bold tracking-[0.3em]">
-                                {issuedCodes[booking.id]}
+                                {issuedCodes[booking.id] || (booking as any).attendance_code}
                               </p>
                               <p className="text-sm text-muted-foreground">
                                 Informe esta senha na chegada e na saída.
@@ -519,15 +519,14 @@ export default function ClientLayout() {
                           ) : attendanceCodes[booking.id] ? (
                             <>
                               <p className="text-sm text-muted-foreground">
-                                Sua senha foi enviada no agendamento (tela, e-mail
-                                e WhatsApp, quando disponíveis). Informe na
-                                chegada e na saída; sem ela, a equipe localiza
-                                você pelo nome ou CPF.
+                                Sua senha é sempre a mesma deste agendamento.
+                                Toque para mostrar de novo; sem ela, a equipe
+                                localiza você pelo nome ou CPF.
                               </p>
                               <Button variant="outline" className="min-h-[44px]"
                                 disabled={confirmationBusy === booking.id}
-                                onClick={() => issueAttendanceCode(booking.id, true)}>
-                                {confirmationBusy === booking.id ? 'Gerando...' : 'Perdi a senha: gerar nova'}
+                                onClick={() => issueAttendanceCode(booking.id, false)}>
+                                {confirmationBusy === booking.id ? 'Buscando...' : 'Mostrar minha senha'}
                               </Button>
                             </>
                           ) : (
