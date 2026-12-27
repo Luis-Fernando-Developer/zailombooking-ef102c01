@@ -14,6 +14,8 @@ import { CreditCard, Loader2, Plus, Trash2 } from "lucide-react";
 // Número/CVV são tokenizados no navegador direto na Z2PAY e limpos dos
 // campos logo em seguida; ao Booking vai apenas o token.
 
+export type CardType = "credit" | "debit";
+
 export type SavedCard = {
   id: string;
   brand: string | null;
@@ -22,12 +24,21 @@ export type SavedCard = {
   exp_month: number | null;
   exp_year: number | null;
   status: string;
+  card_type?: string | null;
+};
+
+const cardTypeLabel = (cardType?: string | null): string | null => {
+  const normalized = String(cardType || "").trim().toLowerCase();
+  if (normalized === "credit" || normalized === "credit_card") return "Crédito";
+  if (normalized === "debit" || normalized === "debit_card") return "Débito";
+  return null;
 };
 
 export type CardPayer = { name: string; email?: string; phone?: string; cpf_cnpj?: string };
 
 type Props = {
   companyId: string;
+  companyName?: string | null;
   mode?: "manage" | "select";
   selectedCardId?: string | null;
   onSelectCard?: (id: string | null) => void;
@@ -104,7 +115,7 @@ async function callWallet(companyId: string, action: string, extra: Record<strin
   return data;
 }
 
-export function SavedCardsWallet({ companyId, mode = "manage", selectedCardId = null, onSelectCard, onCardsChanged, payerInitial }: Props) {
+export function SavedCardsWallet({ companyId, companyName, mode = "manage", selectedCardId = null, onSelectCard, onCardsChanged, payerInitial }: Props) {
   const { toast } = useToast();
   const [cards, setCards] = useState<SavedCard[]>([]);
   const [loading, setLoading] = useState(true);
@@ -113,6 +124,9 @@ export function SavedCardsWallet({ companyId, mode = "manage", selectedCardId = 
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [form, setForm] = useState<NewCardInput>(emptyNewCard);
+  const [cardType, setCardType] = useState<CardType>("credit");
+  const [fetchedCompanyName, setFetchedCompanyName] = useState("");
+  const displayCompanyName = (companyName || fetchedCompanyName || "").trim();
   const didInitialSelection = useRef(false);
   const callbacks = useRef({ onSelectCard, onCardsChanged });
   callbacks.current = { onSelectCard, onCardsChanged };
@@ -140,6 +154,16 @@ export function SavedCardsWallet({ companyId, mode = "manage", selectedCardId = 
 
   useEffect(() => { void loadCards(); }, [loadCards]);
 
+  // Nome da empresa atual para o aviso do formulário. Quem já tem o nome
+  // (ex.: Meu Perfil) passa por prop; no checkout, busca pelo companyId.
+  useEffect(() => {
+    if (companyName?.trim() || !companyId) return;
+    let cancelled = false;
+    supabase.from("companies").select("name").eq("id", companyId).maybeSingle()
+      .then(({ data }) => { if (!cancelled && data?.name) setFetchedCompanyName(data.name); });
+    return () => { cancelled = true; };
+  }, [companyId, companyName]);
+
   useEffect(() => {
     if (selectedCardId && cards.length && !cards.some((card) => card.id === selectedCardId)) {
       callbacks.current.onSelectCard?.(null);
@@ -155,12 +179,17 @@ export function SavedCardsWallet({ companyId, mode = "manage", selectedCardId = 
       return;
     }
     setSaving(true);
+    const selectedCardType = cardType;
     try {
       const token = await tokenizeCard(companyId, form);
       // Número/CVV fora da tela antes de qualquer chamada ao Booking.
       setForm(emptyNewCard);
       const data = await callWallet(companyId, "save-card", {
         token,
+        // Tipo escolhido pelo cliente. O contrato atual com o Pay ainda é
+        // só { token, payer }: persistir/devolver card_type é pendência
+        // do backend (client-payment-methods + Pay), sem afetar o token.
+        card_type: selectedCardType,
         payer: {
           name: payerInitial?.name || form.holder.trim(),
           email: payerInitial?.email || undefined,
@@ -198,6 +227,7 @@ export function SavedCardsWallet({ companyId, mode = "manage", selectedCardId = 
 
   const openDialog = () => {
     setForm({ ...emptyNewCard, holder: payerInitial?.name || "", document: (payerInitial?.cpf_cnpj || "").replace(/\D/g, "") });
+    setCardType("credit");
     setDialogOpen(true);
   };
 
@@ -236,6 +266,7 @@ export function SavedCardsWallet({ companyId, mode = "manage", selectedCardId = 
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
                   <span>{card.brand || "Cartão"} •••• {card.last4}</span>
+                  {cardTypeLabel(card.card_type) && <Badge variant="secondary">{cardTypeLabel(card.card_type)}</Badge>}
                   {card.status !== "active" && <Badge variant="secondary">Inativo</Badge>}
                 </div>
                 <p className="text-xs text-muted-foreground">
@@ -282,10 +313,33 @@ export function SavedCardsWallet({ companyId, mode = "manage", selectedCardId = 
             <DialogTitle>Adicionar cartão</DialogTitle>
             <DialogDescription>
               Os dados do cartão são validados direto pelo provedor de pagamento, no seu navegador.
-              O Zailom não recebe nem armazena o número completo nem o código de segurança.
+              A {displayCompanyName || "empresa"} não recebe nem armazena o número completo nem o código de segurança.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={saveCard} className="space-y-4">
+            <div className="space-y-2">
+              <Label>Tipo do cartão</Label>
+              <RadioGroup
+                value={cardType}
+                onValueChange={(value) => setCardType(value as CardType)}
+                className="grid grid-cols-2 gap-2"
+                aria-label="Tipo do cartão"
+              >
+                {([
+                  { value: "credit", label: "Crédito" },
+                  { value: "debit", label: "Débito" },
+                ] as const).map((option) => (
+                  <label
+                    key={option.value}
+                    htmlFor={`saved-card-type-${option.value}`}
+                    className={`flex cursor-pointer items-center gap-2 rounded-lg border p-3 text-sm ${cardType === option.value ? "border-primary bg-primary/5 font-medium" : ""}`}
+                  >
+                    <RadioGroupItem value={option.value} id={`saved-card-type-${option.value}`} />
+                    {option.label}
+                  </label>
+                ))}
+              </RadioGroup>
+            </div>
             <NewCardFields value={form} onChange={setForm} idPrefix="saved-card" />
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setDialogOpen(false)} disabled={saving}>Cancelar</Button>

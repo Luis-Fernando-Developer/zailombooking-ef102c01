@@ -452,6 +452,7 @@ export default function ClientProfile() {
                     <CardContent className="p-6">
                       <SavedCardsWallet
                         companyId={company.id}
+                        companyName={company.name}
                         mode="manage"
                         payerInitial={{
                           name: client?.name || formData.name,

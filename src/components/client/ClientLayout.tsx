@@ -404,12 +404,12 @@ export default function ClientLayout() {
                     className="group overflow-hidden bg-card/40 border-primary/10 hover:border-primary/30 transition-all duration-300 card-glow"
                   >
                     <div className="p-6">
-                      <div className="flex flex-col lg:flex-row justify-between gap-6">
-                        <div className="flex gap-5">
+                      <div className="flex flex-row items-start justify-between gap-3 sm:gap-6">
+                        <div className="flex min-w-0 flex-1 gap-3 sm:gap-5">
                           <div className="w-16 h-16 bg-gradient-to-br from-primary/20 to-neon-pink/20 rounded-2xl flex items-center justify-center flex-shrink-0 group-hover:scale-105 transition-transform">
                             <Calendar className="w-8 h-8 text-primary" />
                           </div>
-                          <div className="space-y-2">
+                          <div className="min-w-0 space-y-2">
                             <div className="flex flex-wrap items-center gap-3">
                               <h3 className="font-bold text-xl group-hover:text-primary transition-colors">
                                 {booking.service?.name}
@@ -433,9 +433,9 @@ export default function ClientLayout() {
                               </Badge>
                             </div>
 
-                            <div className="flex items-center gap-2 text-sm bg-background/40 px-3 py-1 rounded-lg w-fit">
-                              <Calendar className="h-4 w-4 text-primary" />
-                              <span className="font-medium text-foreground">
+                            <div className="flex max-w-full items-center gap-2 text-sm bg-background/40 px-3 py-1 rounded-lg w-fit">
+                              <Calendar className="h-4 w-4 shrink-0 text-primary" />
+                              <span className="min-w-0 font-medium text-foreground">
                                 {formatLongDate(booking.booking_date, booking.start_time)}
                               </span>
                             </div>
@@ -458,10 +458,10 @@ export default function ClientLayout() {
                           </div>
                         </div>
 
-                        <div className="flex items-start shrink-0">
+                        <div className="-mr-2 -mt-2 flex shrink-0 items-start">
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
-                              <button className="p-2 hover:bg-primary/10 rounded-full transition-colors outline-none">
+                              <button type="button" aria-label="Ações do agendamento" className="p-2 hover:bg-primary/10 rounded-full transition-colors outline-none">
                                 <MoreVertical className="h-5 w-5 text-muted-foreground" />
                               </button>
                             </DropdownMenuTrigger>
