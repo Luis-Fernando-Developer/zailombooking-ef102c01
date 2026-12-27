@@ -111,6 +111,30 @@ Status aceitos: `pending`, `processing`, `waiting_payment` (aguardando);
 `charged_back` (estornado); `cancelled`, `expired` (cancelado);
 `failed`, `refused` (falhou).
 
+### Estornar cobrança (cancelamento de agendamento pago online)
+
+`POST /v1/charges/{id}/refund` — estorno **total** da cobrança paga,
+pedido pelo Booking quando cliente/empresa/API cancelam um agendamento
+pago online (Pix/cartão). Pagamento no local não passa por aqui.
+
+- Headers: `Authorization: Bearer <chave do produto>` e
+  `Idempotency-Key: booking-refund:{booking_id}:{booking_payment_id}`
+  (estável: retry com a mesma chave devolve o **mesmo** estorno, nunca
+  um segundo).
+- Body: `{ "amount": 100.00, "reason": "Agendamento cancelado",
+  "external_reference": "<referência da cobrança>" }`.
+- Resposta `200/201/202`: `{ "refund": { "id": "...", "charge_id": "...",
+  "status": "refunded|processing|pending|failed", "amount": 100.00 } }`
+  (também aceito `charge.status = "refunded"` como prova).
+- O Pay reverte a divisão/saldos dos recebedores e devolve ao cliente
+  pelo mesmo meio; se o saldo já foi sacado, responde erro claro
+  (`insufficient_balance_for_refund`) ou `processing` — nunca sucesso
+  sem prova. Erros conhecidos: `refund_not_allowed`, `charge_not_paid`,
+  `already_refunded`, `refund_failed`.
+- A confirmação assíncrona continua pelo webhook `charge.refunded`.
+  Enquanto não houver prova, o Booking mostra "Estorno solicitado /
+  em processamento / falhou" e permite tentar de novo com a mesma chave.
+
 ## Webhook que o Zailom Pay precisa enviar
 
 Destino: Edge Function `zailom-pay-webhook` do Booking
@@ -151,9 +175,12 @@ pagamento local. Nesses casos o evento não é consumido.
   cobrança pendente existente devolvida em vez de duplicada, webhook pelo
   `id` do evento, repasse pela trava única por agendamento e índices
   únicos parciais da migration 2311.
-- **Estorno** volta pelo webhook (`charge.refunded`): o Booking marca o
-  pagamento como estornado e reverte o registro do repasse; o dinheiro em si
-  é o Pay quem devolve.
+- **Estorno**: cancelamento de agendamento pago online pede o estorno em
+  `POST /v1/charges/{id}/refund` (acima) e a prova volta na resposta e/ou
+  pelo webhook (`charge.refunded`): o Booking marca o pagamento como
+  estornado e reverte o registro do repasse/carteira; o dinheiro em si é
+  o Pay quem devolve. Falha/processando fica visível com retry idempotente,
+  nunca sucesso falso. Pago no local é devolução manual da empresa.
 - **Pay fora do ar** não confirma nada: o checkout mostra erro claro e o
   cliente pode tentar de novo; nenhum pagamento nasce confirmado sem webhook
   assinado ou consulta de status confirmando.

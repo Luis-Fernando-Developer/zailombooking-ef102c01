@@ -63,12 +63,25 @@ export async function applyZailomPayStatus(
   }
 
   if (newStatus === "refunded" || newStatus === "cancelled" || newStatus === "failed") {
-    if (previousStatus === newStatus) return result;
+    if (previousStatus === newStatus) {
+      if (newStatus === "refunded") {
+        await supabase.from("booking_payments")
+          .update({ refund_status: "refunded", refund_error: null }).eq("id", paymentRow.id);
+        if (paymentRow.booking_id) {
+          await supabase.from("bookings")
+            .update({ refund_status: "refunded", refund_error: null, refund_updated_at: new Date().toISOString() })
+            .eq("id", paymentRow.booking_id);
+        }
+      }
+      return result;
+    }
     // Cancelado/falho não desfaz confirmação; estorno desfaz.
     if (alreadyConfirmed && newStatus !== "refunded") return result;
     const { error } = await supabase
       .from("booking_payments")
-      .update({ status: newStatus })
+      .update(newStatus === "refunded"
+        ? { status: newStatus, refund_status: "refunded", refunded_at: new Date().toISOString(), refund_error: null }
+        : { status: newStatus })
       .eq("id", paymentRow.id);
     if (error) throw new Error(`Falha ao atualizar pagamento do Zailom Pay: ${error.message}`);
     result.applied = true;
@@ -84,7 +97,7 @@ export async function applyZailomPayStatus(
       if (paymentRow.booking_id) {
         const { error: bookingError } = await supabase
           .from("bookings")
-          .update({ payment_status: "refunded" })
+          .update({ payment_status: "refunded", refund_status: "refunded", refund_error: null, refund_updated_at: new Date().toISOString() })
           .eq("id", paymentRow.booking_id);
         if (bookingError) throw new Error(`Falha ao estornar agendamento do Zailom Pay: ${bookingError.message}`);
       }

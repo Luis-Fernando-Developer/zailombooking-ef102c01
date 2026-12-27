@@ -22,6 +22,8 @@
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient as createSupabaseClient, SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { zailomPayConfigFromEnv } from "../_shared/zailom-pay.ts";
+import { cancelBookingWithRefund } from "../_shared/booking-cancel.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -815,19 +817,24 @@ const getBooking: Handler = async (ctx, _req, { id }) => {
 
 const cancelBooking: Handler = async (ctx, req, { id }) => {
   const body = await req.json().catch(() => ({}));
-  const { data, error } = await ctx.sb
-    .from("bookings")
-    .update({
-      booking_status: "cancelled",
-      cancellation_reason: body.reason ?? "cancelled_via_api",
-    })
-    .eq("company_id", ctx.companyId)
-    .eq("id", id)
-    .select()
-    .single();
-  if (error) return err(error.message, 500);
-  fireBookingNotification(id, "booking_cancelled");
-  return json({ data });
+  // Mesmo caminho da tela: pago online gera estorno automático no
+  // Zailom Pay (idempotente); pago no local vira devolução manual.
+  const { data: existing } = await ctx.sb.from("bookings")
+    .select("id").eq("company_id", ctx.companyId).eq("id", id).maybeSingle();
+  if (!existing) return err("Booking not found", 404);
+  let config = null;
+  try { config = zailomPayConfigFromEnv((n) => Deno.env.get(n)); } catch { /* estorno fica falho/visível */ }
+  try {
+    const result = await cancelBookingWithRefund(ctx.sb, config, {
+      bookingId: id,
+      reason: typeof body.reason === "string" ? body.reason : "Cancelado via API",
+    });
+    const { data } = await ctx.sb.from("bookings").select("*").eq("id", id).single();
+    if (!result.already_cancelled) fireBookingNotification(id, "booking_cancelled");
+    return json({ data: { ...data, refund_status: result.refund_status, refund_message: result.refund_message } });
+  } catch (e: any) {
+    return err(e?.message ?? "cancel_failed", Number(e?.status) || 500);
+  }
 };
 
 const confirmBooking: Handler = async (ctx, _req, { id }) => {

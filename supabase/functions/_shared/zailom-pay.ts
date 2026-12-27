@@ -9,6 +9,7 @@
 // docs/zailom-pay-contrato.md. Resumo:
 //   POST {ZAILOM_PAY_API_URL}/v1/charges          cria cobrança (idempotente)
 //   GET  {ZAILOM_PAY_API_URL}/v1/charges/{id}     consulta status
+//   POST {ZAILOM_PAY_API_URL}/v1/charges/{id}/refund  estorno total idempotente
 //   GET  .../v1/payment-methods/tokenizer-config  config pública do Tokenizer
 //   GET/POST .../v1/customers/{externalId}/cards  cartões salvos (mascarados)
 //   DELETE .../v1/customers/{externalId}/cards/{cardId}
@@ -252,6 +253,11 @@ async function requestJson(
       withdrawal_not_allowed: "O saque não está liberado para este recebedor agora.",
       pix_key_holder_mismatch: "A chave PIX de saque precisa ser do mesmo titular do cadastro aprovado.",
       charge_not_found: "A cobrança não foi encontrada no Zailom Pay. Nenhum pagamento foi confirmado.",
+      refund_not_allowed: "Este pagamento não pode ser estornado online agora. O estorno continua pendente; fale com a empresa.",
+      charge_not_paid: "Esta cobrança não consta como paga no Zailom Pay, então não há estorno a fazer.",
+      already_refunded: "Este pagamento já foi estornado.",
+      refund_failed: "O Zailom Pay não conseguiu concluir o estorno agora. Ele continua pendente: tente novamente.",
+      insufficient_balance_for_refund: "O saldo de quem recebeu ainda não cobre este estorno. Ele continua pendente: tente novamente depois.",
       recipient_not_found: "Este recebedor não existe no Zailom Pay para o produto/ambiente da chave configurada (ex.: cadastro feito com chave de teste e consulta com chave de produção, ou o contrário). Confira o ambiente da chave ZAILOM_PAY_API_KEY e cadastre o recebedor neste ambiente.",
       recipient_not_created: "O cadastro ainda não foi criado na Z2PAY pelo Zailom Pay, então ainda não há link de verificação nem saldo. Confira nome, CPF/CNPJ, e-mail e chave PIX do mesmo titular e atualize o cadastro.",
       unauthorized: "A chave do Zailom Pay configurada no servidor foi recusada (inválida, revogada ou expirada). Confira o segredo ZAILOM_PAY_API_KEY no painel do Pay.",
@@ -415,6 +421,81 @@ export async function getZailomPayCharge(
     timeoutMs,
   );
   return normalizeCharge(payload);
+}
+
+
+export interface ZailomPayRefund {
+  id: string | null;
+  /** refunded = prova de devolução; processing = aguardando; failed = recusado. */
+  status: "refunded" | "processing" | "failed";
+  amount: number | null;
+  charge_id: string | null;
+  raw: Record<string, unknown>;
+}
+
+export function mapZailomPayRefundStatus(value: unknown): ZailomPayRefund["status"] {
+  switch (String(value ?? "").toLowerCase()) {
+    case "refunded": case "completed": case "succeeded": case "success": case "done":
+      return "refunded";
+    case "failed": case "refused": case "rejected": case "error": case "cancelled": case "canceled":
+      return "failed";
+    default:
+      // pending/processing/requested/desconhecido: nunca vira sucesso.
+      return "processing";
+  }
+}
+
+/**
+ * Estorno total de uma cobrança paga (cancelamento de agendamento).
+ * Contrato assumido com o Pay (mesma família das cobranças):
+ *   POST /v1/charges/{charge_id}/refund
+ *   Authorization: Bearer <chave do produto>
+ *   Idempotency-Key: booking-refund:{booking_id}:{booking_payment_id}
+ *   Body: { amount, reason, external_reference }
+ *   200/201/202: { refund: { id, charge_id, status, amount } }
+ *     status refunded|processing|pending|failed (ou charge.status=refunded)
+ * Repetir com a mesma chave devolve o MESMO estorno, sem duplicar.
+ * O webhook charge.refunded continua sendo a prova final assíncrona.
+ */
+export async function refundZailomPayCharge(
+  config: ZailomPayConfig,
+  input: { chargeId: string; idempotencyKey: string; amount: number; reason?: string; externalReference?: string | null },
+  fetchImpl: FetchLike = fetch,
+  timeoutMs = 15000,
+): Promise<ZailomPayRefund> {
+  if (!input.chargeId.trim()) {
+    throw new ZailomPayError("Este pagamento online não tem cobrança vinculada no Zailom Pay, então o estorno não pôde ser pedido.", 422, "charge_not_found");
+  }
+  const payload = await requestJson(
+    fetchImpl,
+    `${config.apiUrl}/v1/charges/${encodeURIComponent(input.chargeId)}/refund`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${config.apiKey}`,
+        "Content-Type": "application/json",
+        "Idempotency-Key": input.idempotencyKey,
+      },
+      body: JSON.stringify({
+        amount: round2(input.amount),
+        reason: input.reason ?? "Agendamento cancelado",
+        external_reference: input.externalReference ?? null,
+      }),
+    },
+    timeoutMs,
+    { surfacePayMessage: true },
+  );
+  const refund = (payload?.refund ?? payload) as Record<string, any>;
+  const charge = (payload?.charge ?? {}) as Record<string, any>;
+  const statusRaw = refund?.status ?? charge?.status;
+  const amount = Number(refund?.amount ?? charge?.amount);
+  return {
+    id: typeof refund?.id === "string" && refund.id ? refund.id : null,
+    status: mapZailomPayRefundStatus(statusRaw),
+    amount: Number.isFinite(amount) ? round2(amount) : null,
+    charge_id: String(refund?.charge_id ?? charge?.id ?? input.chargeId),
+    raw: refund,
+  };
 }
 
 /**

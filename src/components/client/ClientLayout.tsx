@@ -20,6 +20,7 @@ import { ClientNotificationsBell } from "./ClientNotificationsBell";
 import { Textarea } from "../ui/textarea";
 import { confirmationLabel } from "@/lib/completionConfirmation";
 import { useClientAreaTheme } from "@/lib/clientAreaTheme";
+import { cancelBookingWithRefund, retryBookingRefund, refundLabel } from "@/lib/refundStatus";
 
 interface Booking {
   id: string;
@@ -220,36 +221,43 @@ export default function ClientLayout() {
     }
   };
 
+  const [refundBusyId, setRefundBusyId] = useState<string | null>(null);
   const handleCancelBooking = async (bookingId: string) => {
+    if (refundBusyId) return;
+    setRefundBusyId(bookingId);
     try {
-      const { error } = await supabase
-        .from('bookings')
-        .update({ booking_status: 'cancelled' })
-        .eq('id', bookingId);
-
-      if (error) throw error;
-
-      setBookings(prev => 
-        prev.map(booking => 
-          booking.id === bookingId 
-            ? { ...booking, booking_status: 'cancelled' }
+      const result = await cancelBookingWithRefund(bookingId);
+      setBookings(prev =>
+        prev.map(booking =>
+          booking.id === bookingId
+            ? { ...booking, booking_status: 'cancelled', refund_status: result.refund_status }
             : booking
         )
       );
-
       setCancelBooking(null);
-
-      toast({
-        title: "Agendamento cancelado",
-        description: "Seu agendamento foi cancelado com sucesso."
-      });
-    } catch (error) {
-      console.error("Erro ao cancelar agendamento:", error);
+      toast({ title: "Agendamento cancelado", description: result.refund_message });
+    } catch (error: any) {
       toast({
         title: "Erro",
-        description: "Não foi possível cancelar o agendamento.",
+        description: error?.message || "Não foi possível cancelar o agendamento.",
         variant: "destructive"
       });
+    } finally {
+      setRefundBusyId(null);
+    }
+  };
+
+  const handleRetryRefund = async (bookingId: string) => {
+    if (refundBusyId) return;
+    setRefundBusyId(bookingId);
+    try {
+      const result = await retryBookingRefund(bookingId);
+      setBookings(prev => prev.map(b => b.id === bookingId ? { ...b, refund_status: result.refund_status } : b));
+      toast({ title: refundLabel(result.refund_status) || "Estorno", description: result.refund_message });
+    } catch (error: any) {
+      toast({ title: "Erro", description: error?.message || "Não foi possível pedir o estorno agora.", variant: "destructive" });
+    } finally {
+      setRefundBusyId(null);
     }
   };
 
@@ -448,6 +456,17 @@ export default function ClientLayout() {
                                 {statusLabels[booking.booking_status]?.label ||
                                   booking.booking_status}
                               </Badge>
+                              {refundLabel((booking as any).refund_status) && (
+                                <Badge variant="outline" className="px-3 py-0.5 rounded-full text-[10px] font-black uppercase tracking-tighter">
+                                  {refundLabel((booking as any).refund_status)}
+                                </Badge>
+                              )}
+                              {['failed','requested'].includes(String((booking as any).refund_status || '')) && (
+                                <Button size="sm" variant="outline" disabled={refundBusyId === booking.id}
+                                  onClick={() => handleRetryRefund(booking.id)}>
+                                  {refundBusyId === booking.id ? "Pedindo estorno..." : "Tentar estorno novamente"}
+                                </Button>
+                              )}
                             </div>
 
                             <div className="flex max-w-full items-center gap-2 text-sm bg-background/40 px-3 py-1 rounded-lg w-fit">

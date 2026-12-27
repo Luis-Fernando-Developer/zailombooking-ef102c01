@@ -48,6 +48,7 @@ import { EmployeeServicePointPicker } from "@/components/business/EmployeeServic
 import { IntervalConflictAlerts } from "@/components/business/IntervalConflictAlerts";
 import { bookingStatusErrorMessage } from "@/lib/bookingStatusError";
 import { LOCAL_PAYMENT_METHODS, canConfirmLocalPayment, localPaymentBadge, localPaymentDestinationLabel, localPaymentMethodLabel } from "@/lib/localPayment";
+import { cancelBookingWithRefund, retryBookingRefund, confirmManualRefundReturned, refundLabel } from "@/lib/refundStatus";
 
 
 const statusConfig = {
@@ -351,6 +352,21 @@ export default function BusinessBookings() {
           p_booking_id: bookingId,
         });
         error = confirmError;
+      } else if (status === 'cancelled') {
+        // Cancelar passa pelo servidor: pago online gera estorno
+        // automático no Zailom Pay; pago no local vira devolução manual.
+        try {
+          const result = await cancelBookingWithRefund(bookingId, 'Cancelado pela empresa');
+          setBookings(prev => prev.map(b => b.id === bookingId
+            ? { ...b, booking_status: 'cancelled', refund_status: result.refund_status } : b));
+          toast({ title: 'Agendamento cancelado', description: result.refund_message });
+          if (company?.id) await fetchBookings(company.id);
+        } catch (cancelError: any) {
+          toast({ title: 'Não foi possível cancelar', description: cancelError?.message || 'Tente novamente.', variant: 'destructive' });
+        } finally {
+          setStatusBusyId(null);
+        }
+        return;
       } else if (status === 'completed') {
         // Realizado só pela RPC do servidor: ela confere quem pode,
         // não registra saída por conta própria e não comprova a
@@ -417,6 +433,23 @@ export default function BusinessBookings() {
         description: bookingStatusErrorMessage(error),
         variant: "destructive",
       });
+    } finally {
+      setStatusBusyId(null);
+    }
+  };
+
+  const handleRefundAction = async (booking: any, action: 'retry' | 'manual') => {
+    if (statusBusyId) return;
+    setStatusBusyId(booking.id);
+    try {
+      const result = action === 'retry'
+        ? await retryBookingRefund(booking.id)
+        : await confirmManualRefundReturned(booking.id);
+      setBookings(prev => prev.map(b => b.id === booking.id ? { ...b, refund_status: result.refund_status } : b));
+      toast({ title: refundLabel(result.refund_status) || 'Estorno', description: result.refund_message });
+      if (company?.id) await fetchBookings(company.id);
+    } catch (e: any) {
+      toast({ title: 'Não foi possível', description: e?.message || 'Tente novamente.', variant: 'destructive' });
     } finally {
       setStatusBusyId(null);
     }
@@ -1182,6 +1215,11 @@ description: "É sempre a mesma senha deste agendamento: vale na chegada e na sa
                         <Badge variant="outline">
                           {localPaymentBadge(booking)}
                         </Badge>
+                        {refundLabel(booking.refund_status) && (
+                          <Badge variant={booking.refund_status === 'failed' ? 'destructive' : 'secondary'}>
+                            {refundLabel(booking.refund_status)}
+                          </Badge>
+                        )}
                       </div>
 
                       {/* Service & Price */}
@@ -1302,6 +1340,27 @@ description: "É sempre a mesma senha deste agendamento: vale na chegada e na sa
                   </div>
 
 
+                      {booking.booking_status === 'cancelled' && refundLabel(booking.refund_status) && (
+                        <div className="mt-4 space-y-2 rounded-lg border border-primary/30 p-3">
+                          <p className="text-sm font-medium">{refundLabel(booking.refund_status)}</p>
+                          {booking.refund_error && <p className="text-xs text-muted-foreground">{booking.refund_error}</p>}
+                          {['failed', 'requested', 'processing'].includes(booking.refund_status) && (
+                            <Button size="sm" className="min-h-[44px]" disabled={statusBusyId === booking.id}
+                              onClick={() => handleRefundAction(booking, 'retry')}>
+                              {statusBusyId === booking.id ? 'Pedindo estorno...' : 'Tentar estorno novamente'}
+                            </Button>
+                          )}
+                          {booking.refund_status === 'manual' && (
+                            <>
+                              <p className="text-xs text-muted-foreground">Pagamento feito no local não tem estorno online. Devolva ao cliente (dinheiro, maquininha ou Pix da empresa) e confirme aqui para sair da carteira.</p>
+                              <Button size="sm" className="min-h-[44px]" disabled={statusBusyId === booking.id}
+                                onClick={() => handleRefundAction(booking, 'manual')}>
+                                {statusBusyId === booking.id ? 'Confirmando...' : 'Confirmar devolução no local'}
+                              </Button>
+                            </>
+                          )}
+                        </div>
+                      )}
                       {booking.payment_method === 'local' && !['cancelled', 'no_show'].includes(booking.booking_status) && (
                         <div className="mt-4 space-y-2 rounded-lg border border-primary/30 p-3">
                           {canConfirmLocalPayment(booking) ? (

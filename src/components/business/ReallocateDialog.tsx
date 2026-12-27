@@ -9,6 +9,7 @@ import { Calendar } from "@/components/ui/calendar";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { supabase } from "@/lib/supabaseClient";
+import { cancelBookingWithRefund } from "@/lib/refundStatus";
 import { useToast } from "@/hooks/use-toast";
 import { getAvailability, filterBookableProfessionals } from "@/lib/api/availability";
 
@@ -368,16 +369,11 @@ export function ReallocateDialog({
     setSaving(true);
     try {
       const old = { ...booking };
-      const { data: updated, error } = await supabase
-        .from("bookings")
-        .update({
-          booking_status: "cancelled",
-          cancellation_reason: cancelReason || "Cancelado pela gestão (realocação)",
-        })
-        .eq("id", booking.id)
-        .select()
-        .single();
-      if (error) throw error;
+      const result = await cancelBookingWithRefund(
+        booking.id,
+        cancelReason || "Cancelado pela gestão (realocação)",
+      );
+      const updated = { ...booking, booking_status: "cancelled", refund_status: result.refund_status };
 
       await supabase.from("booking_history").insert({
         booking_id: booking.id,
@@ -391,7 +387,7 @@ export function ReallocateDialog({
         body: { booking_id: booking.id, change_type: "cancellation", previous: old, current: updated },
       }).catch((err) => console.error("notify failed", err));
 
-      toast({ title: "Agendamento cancelado" });
+      toast({ title: "Agendamento cancelado", description: result.refund_message });
       onDone();
     } catch (e: any) {
       toast({ title: "Erro", description: e?.message || "Falha ao cancelar.", variant: "destructive" });

@@ -73,3 +73,7 @@ verify_jwt = false
 # request-decide: somente com JWT do usuario (verify ligado no deploy).
 [functions.request-decide]
 verify_jwt = true
+
+# booking-cancel: cancelar + estorno online; JWT do usuario obrigatorio.
+[functions.booking-cancel]
+verify_jwt = true

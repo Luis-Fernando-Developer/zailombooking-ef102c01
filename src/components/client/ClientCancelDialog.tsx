@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 import { AlertTriangle, Calendar, Clock, DollarSign } from "lucide-react";
+import { cancelBookingWithRefund, refundLabel } from "@/lib/refundStatus";
 
 interface ClientCancelDialogProps {
   open: boolean;
@@ -26,13 +27,7 @@ export function ClientCancelDialog({
     setIsLoading(true);
 
     try {
-      // Use 'status' column as per database schema
-      const { error } = await supabase
-        .from('bookings')
-        .update({ booking_status: 'cancelled' })
-        .eq('id', booking.id);
-
-      if (error) throw error;
+      const result = await cancelBookingWithRefund(booking.id);
 
       supabase.functions.invoke('notify-booking-event', {
         body: { booking_id: booking.id, event_key: 'booking_cancelled' },
@@ -42,7 +37,7 @@ export function ClientCancelDialog({
 
       toast({
         title: "Agendamento cancelado",
-        description: "Seu agendamento foi cancelado com sucesso."
+        description: result.refund_message
       });
 
       onSuccess();
@@ -51,7 +46,7 @@ export function ClientCancelDialog({
       console.error('Error cancelling booking:', error);
       toast({
         title: "Erro",
-        description: "Não foi possível cancelar o agendamento.",
+        description: (error as Error)?.message || "Não foi possível cancelar o agendamento.",
         variant: "destructive"
       });
     } finally {
@@ -136,6 +131,20 @@ export function ClientCancelDialog({
                 )}
               </div>
             </div>
+
+            {booking.payment_method === 'online' && ['confirmed','paid'].includes(String(booking.payment_status||'').toLowerCase()) && (
+              <div className="p-3 bg-muted rounded-lg border text-sm">
+                Pagamento online confirmado: ao cancelar, o estorno é solicitado automaticamente e volta pelo mesmo meio de pagamento. Você acompanha o estado do estorno na lista de agendamentos.
+              </div>
+            )}
+            {booking.payment_method === 'local' && String(booking.payment_status||'').toLowerCase() === 'confirmed' && (
+              <div className="p-3 bg-muted rounded-lg border text-sm">
+                Pagamento feito no local: a devolução é manual, direto com a empresa. Não há estorno online.
+              </div>
+            )}
+            {refundLabel(booking.refund_status) && (
+              <div className="p-3 bg-muted rounded-lg border text-sm">{refundLabel(booking.refund_status)}</div>
+            )}
 
             {/* Warning message */}
             <div className="p-3 bg-destructive/10 rounded-lg border border-destructive/20">

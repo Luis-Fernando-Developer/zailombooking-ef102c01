@@ -28,6 +28,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { localExternalReference, mapZailomPayStatus, normalizeKycStatus, payEnvironment, verifyZailomPaySignature, zailomPayChargeMismatch, zailomPayConfigFromEnv } from "../_shared/zailom-pay.ts";
 import { applyZailomPayStatus } from "../_shared/zailom-pay-apply.ts";
+import { cancelBookingWithRefund } from "../_shared/booking-cancel.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -223,6 +224,21 @@ serve(async (req) => {
       result = applied.applied
         ? `applied:${applied.previousStatus}->${applied.newStatus}`
         : `noop:${applied.previousStatus}->${applied.newStatus}`;
+      // Corrida: cliente pagou depois de cancelar (Pix atrasado). O
+      // dinheiro entrou num agendamento cancelado: pede o estorno já,
+      // pela mesma chave idempotente do cancelamento.
+      if (newStatus === "confirmed" && paymentRow.booking_id) {
+        const { data: bk } = await supabase.from("bookings")
+          .select("booking_status").eq("id", paymentRow.booking_id).maybeSingle();
+        if (["cancelled", "canceled"].includes(String(bk?.booking_status ?? "").toLowerCase())) {
+          let cfg = null;
+          try { cfg = zailomPayConfigFromEnv((n) => Deno.env.get(n)); } catch { /* fica falho/visível */ }
+          const refund = await cancelBookingWithRefund(supabase, cfg, {
+            bookingId: paymentRow.booking_id, reason: "Pagamento confirmado após o cancelamento",
+          });
+          result += `:refund_${refund.refund_status ?? "none"}`;
+        }
+      }
     }
 
     const { error: updateError } = await supabase

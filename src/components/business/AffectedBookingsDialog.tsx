@@ -6,6 +6,7 @@ import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 import { Loader2, UserCog, CalendarClock, X, Calendar } from "lucide-react";
 import { ReassignBookingDialog } from "./ReassignBookingDialog";
+import { cancelBookingWithRefund } from "@/lib/refundStatus";
 import { RescheduleBookingDialog } from "./RescheduleBookingDialog";
 
 interface AffectedBookingsDialogProps {
@@ -63,18 +64,20 @@ export function AffectedBookingsDialog({
     }
   };
 
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
   const handleCancel = async (id: string) => {
-    if (!confirm("Cancelar este agendamento? O cliente deverá ser avisado.")) return;
-    const { error } = await supabase
-      .from("bookings")
-      .update({ booking_status: "cancelled" })
-      .eq("id", id);
-    if (error) {
-      toast({ title: "Erro", description: error.message, variant: "destructive" });
-      return;
+    if (cancellingId) return;
+    if (!confirm("Cancelar este agendamento? Se foi pago online, o estorno é solicitado automaticamente. O cliente deverá ser avisado.")) return;
+    setCancellingId(id);
+    try {
+      const result = await cancelBookingWithRefund(id, "Cancelado pela empresa (profissional indisponível)");
+      toast({ title: "Cancelado", description: result.refund_message });
+      load();
+    } catch (e: any) {
+      toast({ title: "Erro", description: e?.message || "Não foi possível cancelar.", variant: "destructive" });
+    } finally {
+      setCancellingId(null);
     }
-    toast({ title: "Cancelado", description: "Agendamento cancelado." });
-    load();
   };
 
   return (
@@ -137,7 +140,7 @@ export function AffectedBookingsDialog({
                       size="sm"
                       variant="outline"
                       className="text-destructive hover:bg-destructive/10"
-                      onClick={() => handleCancel(b.id)}
+                      disabled={cancellingId === b.id} onClick={() => handleCancel(b.id)}
                     >
                       <X className="w-3 h-3 mr-1" />
                       Cancelar
