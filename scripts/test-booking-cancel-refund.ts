@@ -41,7 +41,7 @@ function fakeAdmin(state: any) {
       not: (k: string, _op: string, v: string) => {
         notIn = [k, v.replace(/[()]/g, "").split(",")]; return q;
       },
-      update: (p: any) => { patch = p; return q; },
+      update: (p: any) => { patch = p; (state.__patches ??= []).push({ table: name, patch: p }); return q; },
       maybeSingle: async () => ({ data: state[name].filter(match)[0] ?? null, error: null }),
       then: (resolve: any) => {
         const matched = state[name].filter(match);
@@ -68,6 +68,10 @@ const payOk = async () => {
 };
 const r1 = await cancelBookingWithRefund(fakeAdmin(state), config, { bookingId: "b1", fetchImpl: payOk as any });
 assert.equal(r1.refund_status, "refunded");
+// Claim da 1a tentativa: so status+motivo (trava de finalizacao);
+// refund_* vai em UPDATE separado, nunca no mesmo.
+const claimPatch = state.__patches.find((x: any) => x.table === "bookings" && x.patch.booking_status === "cancelled");
+assert.deepEqual(Object.keys(claimPatch.patch).sort(), ["booking_status", "cancellation_reason"]);
 assert.equal(state.bookings[0].booking_status, "cancelled");
 assert.equal(state.booking_payments[0].status, "refunded");
 const r2 = await cancelBookingWithRefund(fakeAdmin(state), config, { bookingId: "b1", fetchImpl: payOk as any });

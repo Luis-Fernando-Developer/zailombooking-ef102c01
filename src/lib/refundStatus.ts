@@ -29,21 +29,44 @@ export interface CancelBookingResult {
   already_cancelled: boolean;
 }
 
-async function invoke(action: string, bookingId: string, reason?: string): Promise<CancelBookingResult> {
+async function invokeOnce(action: string, bookingId: string, reason?: string) {
   const { data, error } = await supabase.functions.invoke("booking-cancel", {
     body: { action, booking_id: bookingId, reason: reason ?? null },
   });
-  if (error) {
-    let message = "Não foi possível cancelar agora. Tente novamente.";
-    try {
-      const ctx = (error as any)?.context;
-      const body = ctx ? await ctx.json() : null;
-      if (body?.error) message = body.error;
-    } catch { /* mantém mensagem padrão */ }
-    throw new Error(message);
+  if (!error) return { data, status: 200, message: null as string | null };
+  // A função responde { error } em português; o gateway (JWT vencido)
+  // responde { code, message: "Invalid JWT" } — sem ler message/code,
+  // a tela mostrava só o genérico e a 1ª tentativa parecia defeito do
+  // cancelamento quando era a sessão.
+  let status = Number((error as any)?.context?.status ?? 0);
+  let message: string | null = null;
+  try {
+    const ctx = (error as any)?.context;
+    const body = ctx ? await ctx.clone().json() : null;
+    if (body?.error) message = body.error;
+    else if (status === 401 || /invalid jwt|jwt expired/i.test(String(body?.message ?? ""))) {
+      message = "Sua sessão expirou. Entre novamente e tente cancelar outra vez.";
+    } else if (body?.message) message = body.message;
+  } catch { /* mantém mensagem padrão abaixo */ }
+  if (!status && /failed to fetch|network/i.test(String((error as any)?.message ?? ""))) {
+    message = "Sem conexão com o servidor agora. Confira a internet e tente novamente.";
   }
-  if ((data as any)?.error) throw new Error((data as any).error);
-  return (data as any).data as CancelBookingResult;
+  return { data: null, status, message };
+}
+
+async function invoke(action: string, bookingId: string, reason?: string): Promise<CancelBookingResult> {
+  let r = await invokeOnce(action, bookingId, reason);
+  if (r.status === 401) {
+    // Sessão vencida: renova uma vez e repete a mesma chamada
+    // idempotente — cancelar de novo não duplica estorno.
+    const { data: refreshed } = await supabase.auth.refreshSession().catch(() => ({ data: null }));
+    if (refreshed?.session) r = await invokeOnce(action, bookingId, reason);
+  }
+  if (r.message || !r.data) {
+    throw new Error(r.message ?? "Não foi possível cancelar agora. Tente novamente.");
+  }
+  if ((r.data as any)?.error) throw new Error((r.data as any).error);
+  return (r.data as any).data as CancelBookingResult;
 }
 
 /** Cancela pelo caminho central: estorno online automático quando pago

@@ -115,6 +115,16 @@ Deno.serve(async (req) => {
   } catch (e: any) {
     const status = Number(e?.status) || 500;
     console.error("[BOOKING_CANCEL]", e?.message);
-    return json({ error: status < 500 ? e.message : "Não foi possível cancelar agora. Tente novamente." }, status);
+    // Causa conhecida em português vai para a tela como está (trava do
+    // banco, permissão, estado do agendamento). Só o desconhecido vira
+    // genérico — e mesmo assim nomeando a etapa, nunca sucesso falso.
+    const msg = String(e?.message ?? "");
+    const knownPt = /^(Falha ao|Agendamento|Você|Só a empresa|Este agendamento|Ao cancelar|O estado do estorno|Não há devolução|Método|Sessão|Ação inválida)/.test(msg)
+      || /apenas o status pode ser alterado|imutavel|imutável/i.test(msg);
+    return json({
+      error: status < 500 || knownPt
+        ? msg
+        : "Não foi possível cancelar agora por uma falha interna ao registrar o cancelamento. Tente novamente; se repetir, avise a empresa.",
+    }, status);
   }
 });

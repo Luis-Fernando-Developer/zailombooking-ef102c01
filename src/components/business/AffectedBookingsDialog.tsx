@@ -7,6 +7,7 @@ import { useToast } from "@/hooks/use-toast";
 import { Loader2, UserCog, CalendarClock, X, Calendar } from "lucide-react";
 import { ReassignBookingDialog } from "./ReassignBookingDialog";
 import { cancelBookingWithRefund } from "@/lib/refundStatus";
+import { bookingTimeHHMM } from "@/lib/bookingTime";
 import { RescheduleBookingDialog } from "./RescheduleBookingDialog";
 
 interface AffectedBookingsDialogProps {
@@ -114,7 +115,7 @@ export function AffectedBookingsDialog({
                       </p>
                       <p className="text-xs text-muted-foreground flex items-center gap-1 mt-1">
                         <Calendar className="w-3 h-3" />
-                        {b.booking_date} às {(b.start_time || "").slice(0, 5)}
+                        {b.booking_date} às {bookingTimeHHMM(b)}
                       </p>
                     </div>
                     <Badge variant="outline">{b.booking_status}</Badge>

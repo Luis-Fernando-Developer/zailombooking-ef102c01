@@ -95,11 +95,12 @@ function aggregate(statuses: (string | null)[]): RefundStatus {
 }
 
 async function mirrorBookingRefund(admin: any, bookingId: string, status: RefundStatus, error: string | null) {
-  await admin.from("bookings").update({
+  const { error: mErr } = await admin.from("bookings").update({
     refund_status: status,
     refund_error: error,
     refund_updated_at: new Date().toISOString(),
   }).eq("id", bookingId);
+  if (mErr) console.error("[BOOKING_CANCEL] espelho final:", mErr.message);
 }
 
 async function refreshWallet(admin: any, companyId: string | null) {
@@ -142,12 +143,14 @@ export async function cancelBookingWithRefund(
     // Claim atômico: só uma chamada cancela; as outras caem no retry.
     const initial: RefundStatus = onlinePaid.some((p) => lower(p.status) !== "refunded")
       ? "requested" : localPaid.length ? "manual" : onlinePaid.length ? "refunded" : null;
+    // Claim só com os campos que a trava de finalização sempre aceitou
+    // (status + motivo). Gravar refund_* no mesmo UPDATE dependia da
+    // exceção v_refund_only estar nas duas ramificações da trava viva;
+    // quando ela faltava numa, a 1ª tentativa morria com erro genérico
+    // e nada era gravado (visto em 2026-12-27, empresa e cliente).
     const { data: claimed, error: cErr } = await admin.from("bookings").update({
       booking_status: "cancelled",
       cancellation_reason: input.reason?.trim() || "Cancelado",
-      refund_status: initial,
-      refund_error: null,
-      refund_updated_at: new Date().toISOString(),
     }).eq("id", booking.id)
       .not("booking_status", "in", "(cancelled,canceled,completed,no_show)")
       .select("id");
@@ -156,6 +159,16 @@ export async function cancelBookingWithRefund(
       // Outra chamada cancelou primeiro: segue como retry idempotente.
       return cancelBookingWithRefund(admin, config, input);
     }
+    // Espelho inicial do estorno em UPDATE separado (agendamento já
+    // cancelado). Se a trava viva recusar, o pagamento continua sendo
+    // a fonte do estado e o espelho final tenta de novo — nunca trava
+    // o cancelamento nem o estorno por causa do espelho.
+    const { error: mirrorErr } = await admin.from("bookings").update({
+      refund_status: initial,
+      refund_error: null,
+      refund_updated_at: new Date().toISOString(),
+    }).eq("id", booking.id);
+    if (mirrorErr) console.error("[BOOKING_CANCEL] espelho inicial:", mirrorErr.message);
     // Comissão só nasce no realizado (que não cancela); se existir linha
     // por algum caminho antigo, cancela junto — sem comissão de cancelado.
     const { error: commErr } = await admin.from("hr_service_commissions")

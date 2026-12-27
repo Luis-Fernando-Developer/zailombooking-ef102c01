@@ -5,6 +5,7 @@ import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 import { AlertTriangle, Calendar, Clock, DollarSign } from "lucide-react";
 import { cancelBookingWithRefund, refundLabel } from "@/lib/refundStatus";
+import { bookingTimeHHMM } from "@/lib/bookingTime";
 
 interface ClientCancelDialogProps {
   open: boolean;
@@ -64,28 +65,15 @@ export function ClientCancelDialog({
     });
   };
 
-  // Get time from start_time field (database schema uses start_time, not booking_time)
-  const getBookingTime = () => {
-    if (booking?.start_time) {
-      return booking.start_time.slice(0, 5);
-    }
-    if (booking?.booking_time) {
-      return booking.booking_time.slice(0, 5);
-    }
-    return '--:--';
-  };
+  const getBookingTime = () => bookingTimeHHMM(booking);
 
-  // Get duration - may need to calculate from start_time and end_time
   const getDuration = () => {
-    if (booking?.duration_minutes) {
-      return booking.duration_minutes;
-    }
-    // Calculate from start and end time if available
+    if (booking?.duration_minutes) return booking.duration_minutes;
     if (booking?.start_time && booking?.end_time) {
-      const hm = (v: string) => (v.includes('T') ? v.split('T')[1] : v).split(':').map(Number);
-      const [startH, startM] = hm(booking.start_time);
-      const [endH, endM] = hm(booking.end_time);
-      return (endH * 60 + endM) - (startH * 60 + startM);
+      const mins = Math.round(
+        (new Date(booking.end_time).getTime() - new Date(booking.start_time).getTime()) / 60000,
+      );
+      if (mins > 0) return mins;
     }
     return 0;
   };

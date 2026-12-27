@@ -5,6 +5,7 @@ import { Calendar } from "@/components/ui/calendar";
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 import { getAvailability } from "@/lib/api/availability";
+import { bookingTimeHHMM } from "@/lib/bookingTime";
 import { format } from "date-fns";
 import { ptBR } from "date-fns/locale";
 
@@ -258,7 +259,7 @@ export function RescheduleBookingDialog({
               Cliente: {booking.client?.name}
             </p>
             <p className="text-xs text-muted-foreground">
-              Data atual: {formatCurrentDate(booking.booking_date)} às {booking.start_time?.includes('T') ? booking.start_time.split('T')[1].slice(0, 5) : booking.start_time?.slice(0, 5)}
+              Data atual: {formatCurrentDate(booking.booking_date)} às {bookingTimeHHMM(booking)}
             </p>
           </div>
         )}
