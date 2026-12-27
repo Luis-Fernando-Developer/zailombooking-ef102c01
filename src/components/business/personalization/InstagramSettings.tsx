@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -21,19 +21,23 @@ interface Props {
 }
 
 export function InstagramSettings({ config, onChange, disabled, companyId }: Props) {
-  const cfg = sanitizeInstagramFeed(config);
-  const [profileInput, setProfileInput] = useState(cfg.username ? `@${cfg.username}` : "");
+  // Rascunho livre: username/title guardam o texto cru digitado. Sanitizar
+  // a cada tecla apagava o campo ao digitar caractere especial no meio do
+  // perfil (ex.: o "." de "minha.empresa" ou do link). Normalizar só no
+  // blur (perfil válido) e ao salvar (sanitizeInstagramFeed no pai).
+  const sanitized = sanitizeInstagramFeed(config);
+  const cfg: InstagramFeedConfig = {
+    ...sanitized,
+    username: typeof config?.username === "string" ? config.username : sanitized.username,
+    title: typeof config?.title === "string" ? config.title : sanitized.title,
+  };
+  const [profileInput, setProfileInput] = useState(() => {
+    const raw = cfg.username || "";
+    return raw && !raw.includes("/") && !raw.startsWith("@") ? `@${raw}` : raw;
+  });
   const [status, setStatus] = useState<{ fetched_at: string | null; last_error: string | null; posts: number } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshMsg, setRefreshMsg] = useState("");
-
-  const emittedUsername = useRef(cfg.username);
-  useEffect(() => {
-    if (cfg.username !== emittedUsername.current) {
-      emittedUsername.current = cfg.username;
-      setProfileInput(cfg.username ? `@${cfg.username}` : "");
-    }
-  }, [cfg.username]);
 
   const loadStatus = async () => {
     const { data } = await supabase
@@ -100,11 +104,21 @@ export function InstagramSettings({ config, onChange, disabled, companyId }: Pro
         <Input
           disabled={disabled}
           value={profileInput}
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
           onChange={(e) => {
+            // Digitação livre: nada é apagado nem normalizado aqui.
             setProfileInput(e.target.value);
-            const username = parseInstagramUsername(e.target.value);
-            emittedUsername.current = validInstagramUsername(username) ? username : "";
-            set({ username: emittedUsername.current });
+            set({ username: e.target.value });
+          }}
+          onBlur={() => {
+            const username = parseInstagramUsername(profileInput);
+            if (validInstagramUsername(username)) {
+              setProfileInput(`@${username}`);
+              set({ username });
+            }
+            // Inválido: mantém o texto para a pessoa corrigir, sem apagar.
           }}
           placeholder="@suaempresa ou instagram.com/suaempresa"
         />
@@ -116,7 +130,7 @@ export function InstagramSettings({ config, onChange, disabled, companyId }: Pro
         <p className="text-sm text-muted-foreground">
           O perfil precisa ser público. Não precisa conectar conta nem senha.
         </p>
-        {cfg.enabled && !cfg.username && !profileInvalid && (
+        {cfg.enabled && !validInstagramUsername(parsed) && !profileInvalid && (
           <p className="text-sm text-amber-700 dark:text-amber-300">
             Feed ativado: informe o perfil acima para poder salvar.
           </p>
