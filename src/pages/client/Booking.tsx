@@ -2098,7 +2098,7 @@ export default function ClientBooking() {
                     "Não pague de novo: tente concluir novamente em instantes ou fale com a empresa.",
                   variant: "destructive",
                 });
-                return;
+                return false;
               }
 
               setCreatedBookingId(paidBookingId);
@@ -2142,7 +2142,7 @@ export default function ClientBooking() {
                 title: "Pagamento confirmado!",
                 description: "Seu agendamento foi validado.",
               });
-              return;
+              return true;
             }
 
             let clientId =
@@ -2184,7 +2184,7 @@ export default function ClientBooking() {
               });
               setPaymentDialog(prev => ({ ...prev, open: false }));
               setStep(4);
-              return;
+              return false;
             }
 
             // O pagamento confirmado só vira agendamento quando o banco
@@ -2219,16 +2219,14 @@ export default function ClientBooking() {
               });
               // Pagamento já confirmado: NÃO liberar o hold nem voltar aos
               // horários — mantém a confirmação para concluir sem pagar de novo.
-              setPaymentDialog(prev => ({ ...prev, open: false, hasPayment: true, openedOnce: true, paymentId }));
+              setPaymentDialog(prev => ({ ...prev, open: !unavailable && !expired, hasPayment: true, openedOnce: true, paymentId }));
               if (unavailable) {
                 setAvailableDates([]); setAvailableTimes([]); setSelectedTime("");
                 setAvailabilityReason('booking_unavailable'); setBookingGate('blocked');
               } else if (expired) {
                 setStep(4); setSelectedTime(""); await fetchAvailableTimes();
-              } else {
-                setStep(6);
               }
-              return;
+              return false;
             }
 
             if (rewardAchievementId) {
@@ -2285,6 +2283,7 @@ export default function ClientBooking() {
               description:
                 "Seu agendamento foi validado.",
             });
+            return true;
           }}
         />
       )}

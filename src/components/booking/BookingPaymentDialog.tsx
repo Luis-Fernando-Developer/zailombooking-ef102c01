@@ -53,7 +53,7 @@ interface BookingData {
 //   amount: number;
 //   payerInitial: { name: string; email?: string; phone?: string; cpf_cnpj?: string };
 //   // onPaid: () => void;
-//   onPaid: (paymentId: string, holdId: string | null) => void;
+//   onPaid: (paymentId: string, holdId: string | null) => Promise<boolean> | boolean;
 //   allowPayLater?: boolean;
 //   onPayLater?: () => void;
 //   /** Dados para criar booking novo quando bookingId não é fornecido */
@@ -71,7 +71,7 @@ interface Props {
     phone?: string;
     cpf_cnpj?: string;
   };
-  onPaid: (paymentId: string, holdId: string | null) => void;
+  onPaid: (paymentId: string, holdId: string | null) => Promise<boolean> | boolean;
   allowPayLater?: boolean;
   onPayLater?: () => void;
   onSlotUnavailable?: () => void;
@@ -159,26 +159,20 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
 
     let isSubscribed = true;
   
-    const confirm = () => {
+    const confirm = async () => {
       if (!isSubscribed) return;
-  
       isSubscribed = false;
       clearInterval(t);
-  
       setIsPaid(true);
-  
-      // Devolve o ID do registro em booking_payments
-      // para o Booking.tsx criar o booking e depois vinculá-lo.
-      onPaid(payment.id, holdId);
-  
-      toast({
-        title: "Pagamento confirmado!",
-        description: "Seu agendamento foi validado.",
-      });
-  
-      setTimeout(() => onClose(), 3000);
+      const done = await onPaid(payment.id, holdId);
+      if (done) {
+        toast({ title: "Pagamento confirmado!", description: "Seu agendamento foi validado." });
+        setTimeout(() => onClose(), 800);
+      } else {
+        setOutcome("Pagamento recebido, mas o agendamento ainda não foi concluído. Não pague de novo: toque em Concluir agendamento.");
+      }
     };
-  
+
     const t = setInterval(async () => {
       if (!isSubscribed) return;
   
@@ -393,9 +387,13 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
       const createdStatus = String(createdPayment?.status || "").toLowerCase();
       if (["confirmed", "paid", "received"].includes(createdStatus)) {
         setIsPaid(true);
-        onPaid(createdPayment.id, currentHoldId || null);
-        toast({ title: "Pagamento confirmado!", description: "Seu agendamento foi validado." });
-        setTimeout(() => onClose(), 3000);
+        const done = await onPaid(createdPayment.id, currentHoldId || null);
+        if (done) {
+          toast({ title: "Pagamento confirmado!", description: "Seu agendamento foi validado." });
+          setTimeout(() => onClose(), 800);
+        } else {
+          setOutcome("Pagamento recebido, mas o agendamento ainda não foi concluído. Não pague de novo: toque em Concluir agendamento.");
+        }
       } else if (["cancelled", "canceled", "expired", "failed", "refused", "refunded"].includes(createdStatus)) {
         const message = createdStatus === "refunded"
           ? "Este pagamento foi estornado. Gere um novo pagamento para concluir o agendamento."
@@ -459,12 +457,18 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
             {outcome && (
               <div className="space-y-3 text-center">
                 <p className="text-sm text-destructive font-medium">{outcome}</p>
-                <Button
-                  className="w-full"
-                  onClick={() => { setOutcome(null); setPayment(null); }}
-                >
-                  Gerar novo pagamento
-                </Button>
+                {isPaid && payment ? (
+                  <Button className="w-full" onClick={async () => {
+                    const done = await onPaid(payment.id, holdId);
+                    if (done) { setOutcome(null); toast({ title: "Pagamento confirmado!", description: "Seu agendamento foi validado." }); setTimeout(() => onClose(), 800); }
+                  }}>
+                    Concluir agendamento
+                  </Button>
+                ) : (
+                  <Button className="w-full" onClick={() => { setOutcome(null); setPayment(null); }}>
+                    Gerar novo pagamento
+                  </Button>
+                )}
               </div>
             )}
 
