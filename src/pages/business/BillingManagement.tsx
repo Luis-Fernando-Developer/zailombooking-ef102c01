@@ -180,6 +180,18 @@ export default function BillingManagement() {
     fetchAll();
   }, [slug]);
 
+  // "Regularizar pagamento" abre direto a fatura vencida pagavel.
+  useEffect(() => {
+    if (searchParams.get("regularize") !== "1" || loading) return;
+    const open = [...invoices]
+      .filter((i) => ["pending", "overdue"].includes(String(i.status).toLowerCase()))
+      .sort((a, b) => String(a.due_date).localeCompare(String(b.due_date)))[0];
+    if (open?.pix_payload) setPixInvoice(open);
+    const next = new URLSearchParams(searchParams);
+    next.delete("regularize");
+    setSearchParams(next, { replace: true });
+  }, [invoices, loading]);
+
   /**
    * Somente estes estados representam uma invoice
    * que ainda pode ser paga.
@@ -213,6 +225,14 @@ export default function BillingManagement() {
       if (!comp) return;
 
       setCompany(comp);
+
+      // Webhook perdido nao esconde fatura vencida: concilia com o
+      // Asaas (e cria a do ciclo vencido se faltar) antes de listar.
+      try {
+        await supabase.functions.invoke("asaas-change-plan", {
+          body: { action: "sync_invoices", company_id: comp.id },
+        });
+      } catch { /* lista o que ja existe */ }
 
       const [
         { data: sub },

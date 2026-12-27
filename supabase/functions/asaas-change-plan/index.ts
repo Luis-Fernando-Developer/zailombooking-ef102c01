@@ -173,6 +173,100 @@ serve(async (req) => {
       }).eq("id", sub.id);
       return json({ ok: true, cancelled: true, access_until: sub.paid_until ?? null });
     }
+    if (action === "sync_invoices") {
+      // Conciliacao: webhook perdido nao pode deixar assinatura suspensa
+      // sem fatura pagavel. Importa cobrancas da recorrencia e, se ainda
+      // faltar a do ciclo vencido, cria fatura+PIX idempotentes.
+      let imported = 0;
+      if (ASAAS_API_KEY && sub.asaas_subscription_id) {
+        try {
+          const list = await asaasCall(ASAAS_API_KEY,
+            `/subscriptions/${sub.asaas_subscription_id}/payments?limit=50`);
+          for (const p of (list?.data ?? [])) {
+            const { error } = await admin.rpc("upsert_asaas_recurring_invoice", {
+              _asaas_payment_id: p.id, _asaas_subscription_id: sub.asaas_subscription_id,
+              _company_id: company.id, _amount: p.value ?? null,
+              _due_date: p.dueDate ?? null, _billing_type: p.billingType ?? null,
+              _invoice_url: p.invoiceUrl ?? null, _bank_slip_url: p.bankSlipUrl ?? null,
+              _status: p.status ?? null,
+            });
+            if (!error) imported++;
+          }
+        } catch (e) { console.warn(`[SYNC_INVOICES][${rid}] Asaas:`, (e as Error).message); }
+      }
+      const { data: ensured, error: ensureErr } = await admin.rpc(
+        "ensure_overdue_subscription_invoice", { _company_id: company.id });
+      if (ensureErr) return json({ error: ensureErr.message }, 500);
+      let invoice: any = null;
+      if (ensured?.invoice_id) {
+        const { data } = await admin.from("company_invoices")
+          .select("*").eq("id", ensured.invoice_id).maybeSingle();
+        invoice = data;
+      }
+      // Fatura local sem cobranca: gera PIX no Asaas uma unica vez
+      // (claim atomico em metadata; retry nao duplica cobranca).
+      if (invoice && !invoice.asaas_payment_id && ASAAS_API_KEY) {
+        const claim = crypto.randomUUID();
+        const { data: claimed } = await admin.from("company_invoices")
+          .update({ metadata: { ...(invoice.metadata ?? {}), asaas_claim: claim } })
+          .eq("id", invoice.id).is("asaas_payment_id", null)
+          .is("metadata->>asaas_claim", null)
+          .select("id").maybeSingle();
+        if (claimed?.id) {
+          try {
+            let customerId: string | null = company.asaas_customer_id ?? null;
+            if (!customerId) {
+              const cpfCnpj = String(company.cnpj || company.owner_cpf || "").replace(/\D/g, "");
+              const created = await asaasCall(ASAAS_API_KEY, "/customers", {
+                method: "POST",
+                body: JSON.stringify({
+                  name: company.owner_name || company.name, email: company.owner_email,
+                  cpfCnpj: cpfCnpj || undefined,
+                  mobilePhone: String(company.owner_phone ?? "").replace(/\D/g, "") || undefined,
+                  externalReference: `company:${company.id}`,
+                }),
+              });
+              customerId = created?.id ?? null;
+              if (customerId) await admin.from("companies")
+                .update({ asaas_customer_id: customerId }).eq("id", company.id);
+            }
+            if (customerId) {
+              const due = new Date(invoice.due_date);
+              const dueDate = (due > new Date() ? due : new Date()).toISOString().slice(0, 10);
+              const payment = await asaasCall(ASAAS_API_KEY, "/payments", {
+                method: "POST",
+                body: JSON.stringify({
+                  customer: customerId, billingType: "PIX",
+                  value: Number(invoice.amount), dueDate,
+                  description: invoice.description,
+                  externalReference: `subscription:${invoice.id}:${company.id}`,
+                }),
+              });
+              let pixPayload: string | null = null, pixQrCode: string | null = null;
+              try {
+                const pix = await asaasCall(ASAAS_API_KEY, `/payments/${payment.id}/pixQrCode`);
+                pixPayload = pix?.payload ?? null; pixQrCode = pix?.encodedImage ?? null;
+              } catch { /* invoice_url continua pagavel */ }
+              const { data: updated } = await admin.from("company_invoices").update({
+                asaas_payment_id: payment.id, asaas_customer_id: customerId,
+                billing_type: "PIX", invoice_url: payment.invoiceUrl ?? null,
+                bank_slip_url: payment.bankSlipUrl ?? null,
+                pix_payload: pixPayload, pix_qr_code: pixQrCode,
+                updated_at: new Date().toISOString(),
+              }).eq("id", invoice.id).select("*").maybeSingle();
+              if (updated) invoice = updated;
+            }
+          } catch (e) {
+            console.warn(`[SYNC_INVOICES][${rid}] gerar PIX:`, (e as Error).message);
+            const meta = { ...(invoice.metadata ?? {}) }; delete meta.asaas_claim;
+            await admin.from("company_invoices").update({ metadata: meta })
+              .eq("id", invoice.id).is("asaas_payment_id", null);
+          }
+        }
+      }
+      return json({ ok: true, imported, invoice_id: invoice?.id ?? null,
+        invoice_status: invoice?.status ?? null });
+    }
     if (!newPlanId) return json({ error: "new_plan_id é obrigatório." }, 400);
     const { data: newPlan } = await admin
       .from("subscription_plans")

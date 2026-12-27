@@ -98,7 +98,7 @@ export function SubscriptionSuspendedBanner({ companyId }: { companyId?: string 
             size="sm"
             variant="destructive"
             className="mt-3"
-            onClick={() => navigate(`/${slug}/admin/billing?tab=invoices`)}
+            onClick={() => navigate(`/${slug}/admin/billing?tab=invoices&regularize=1`)}
           >
             Regularizar pagamento
           </Button>
