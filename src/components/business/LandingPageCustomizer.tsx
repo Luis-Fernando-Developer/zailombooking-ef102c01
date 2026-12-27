@@ -16,6 +16,8 @@ import { ProfessionalsSettings } from "./personalization/ProfessionalsSettings";
 import { AboutSettings } from "./personalization/AboutSettings";
 import { FooterSettings } from "./personalization/FooterSettings";
 import { IntegrationsSettings } from "./personalization/IntegrationsSettings";
+import { InstagramSettings } from "./personalization/InstagramSettings";
+import { sanitizeInstagramFeed } from "@/lib/instagramFeed";
 import { sanitizeIntegrations, validIntegrationId } from "@/lib/marketingIntegrations";
 import { StepsSettings } from "./personalization/StepsSettings";
 import { ClientAreaSettings } from "./personalization/ClientAreaSettings";
@@ -90,7 +92,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
       background_gradient: null,
       typography: { ...defaultTypography, color: '#ffffff' }
     },
-    extra: { integrations: {}, lead_form: { enabled: false, show_email: true, show_message: true } },
+    extra: { integrations: {}, lead_form: { enabled: false, show_email: true, show_message: true }, instagram_feed: { enabled: false, username: "", title: "", refresh_hours: 12 } },
     client_area: defaultClientAreaTheme,
     steps: defaultStepsConfig
   };
@@ -119,7 +121,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
       if (error && error.code !== 'PGRST116') throw error;
 
       if (data && data.theme) {
-        const theme:any=data.theme; setCustomization({ ...defaultData, ...theme, client_area: sanitizeClientAreaTheme(theme.client_area), extra:{integrations:sanitizeIntegrations(theme.extra?.integrations),lead_form:theme.extra?.lead_form||defaultData.extra.lead_form} });
+        const theme:any=data.theme; setCustomization({ ...defaultData, ...theme, client_area: sanitizeClientAreaTheme(theme.client_area), extra:{integrations:sanitizeIntegrations(theme.extra?.integrations),lead_form:theme.extra?.lead_form||defaultData.extra.lead_form,instagram_feed:sanitizeInstagramFeed(theme.extra?.instagram_feed)} });
       } else {
         setCustomization(defaultData);
       }
@@ -134,6 +136,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
   const saveCustomization = async () => {
     if (!customization) return;
     if (Object.entries(customization.extra.integrations||{}).some(([k,v])=>!validIntegrationId(k as any,v as string))) { toast({title:"ID inválido",description:"Confira os IDs em Integrações.",variant:"destructive"}); return; }
+    if (customization.extra.instagram_feed?.enabled && !sanitizeInstagramFeed(customization.extra.instagram_feed).username) { toast({title:"Perfil do Instagram inválido",description:"Na aba Instagram, informe o @ ou o link do perfil público, ou desative o feed.",variant:"destructive"}); setActiveTab("instagram"); return; }
     if (customization.client_area?.logo_url && !validClientLogoUrl(customization.client_area.logo_url)) { toast({title:"Logo inválida",description:"Na aba Área do cliente, o endereço da logo precisa começar com https:// (ou deixe vazio).",variant:"destructive"}); setActiveTab("client_area"); return; }
     setSaving(true);
     try {
@@ -142,7 +145,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
         .upsert(
           {
             company_id: companyId,
-            theme: {...customization,client_area:sanitizeClientAreaTheme(customization.client_area),extra:{integrations:sanitizeIntegrations(customization.extra.integrations),lead_form:customization.extra.lead_form}},
+            theme: {...customization,client_area:sanitizeClientAreaTheme(customization.client_area),extra:{integrations:sanitizeIntegrations(customization.extra.integrations),lead_form:customization.extra.lead_form,instagram_feed:sanitizeInstagramFeed(customization.extra.instagram_feed)}},
             updated_at: new Date().toISOString()
           },
           { onConflict: 'company_id' }
@@ -183,6 +186,9 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
     const aboutInner=`${c.about?.show_description===false?"":`<p style="${typo(c.about?.description_typography,{size:16,alignment:"center"})}">Conheça nossa empresa e nossa história.</p>`}<div class="grid">${c.about?.show_business_hours?`<div class="card" style="${card(c.about?.cards)}"><p style="${typo(c.about?.cards?.description_typography,{size:14,alignment:"center"})}">Seg–Sex · 9h às 18h</p></div>`:""}${c.about?.show_map?`<div class="card" style="${card(c.about?.cards)}"><p style="${typo(c.about?.cards?.description_typography,{size:14,alignment:"center"})}">Mapa da empresa</p></div>`:""}</div>`;
     const st=c.steps?.services||{};
     const steps=`<section id="preview-steps" style="background:${bg(c.body,"#fff")}"><div style="max-width:560px;margin:auto;padding:24px;background:${st.container_background_type==="gradient"?grad(st.container_background_gradient):esc(st.container_background_color||"#fff")};border-radius:${num(st.container_border_radius,12)}px;border:1px solid #e2e8f0"><h2 style="${typo(st.title_typography,{size:24,weight:"700",alignment:"center"})}">Escolha o serviço</h2><p style="${typo(st.description_typography,{size:14,alignment:"center"})}">Passo de agendamento</p><p style="color:${esc(st.check_color||"#3b82f6")};text-align:center;font-size:24px">✓</p><div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap"><span style="${btn(st.back_button,"#e2e8f0")}">Voltar</span><span style="${btn(st.continue_button)}">Continuar</span><span style="${btn(st.secondary_button,"#f1f5f9")}">Entrar</span></div><div style="display:flex;gap:6px;justify-content:center;margin-top:16px"><span class="slot" style="background:${esc(st.available_date_color||"#3b82f6")};color:#fff;border-radius:${num(st.slot_border_radius,8)}px">12</span><span class="slot" style="background:${esc(st.current_date_color||"#8b5cf6")};color:#fff;border-radius:${num(st.slot_border_radius,8)}px">13</span><span class="slot" style="background:${esc(st.unavailable_date_color||"#cbd5e1")};border-radius:${num(st.slot_border_radius,8)}px">14</span><span class="slot" style="background:${esc(st.slot_selected_color||"#3b82f6")};color:#fff;border-radius:${num(st.slot_border_radius,8)}px">09:00</span></div></div></section>`;
+    const ig=c.extra?.instagram_feed;
+    const igTiles=[1,2,3,4,5,6,7,8,9].map(i=>`<div style="aspect-ratio:1;border-radius:12px;background:linear-gradient(135deg,${["#feda75","#fa7e1e","#d62976","#962fbf","#4f5bd5"][i%5]},${["#fa7e1e","#d62976","#962fbf","#4f5bd5","#feda75"][i%5]});display:flex;align-items:center;justify-content:center;color:#fff;font-size:22px">◎</div>`).join("");
+    const instagram=ig?.enabled?`<section id="preview-instagram" style="background:${bg(c.about,"#f8fafc")}"><h2 style="${typo(c.about?.title_typography,{size:32,weight:"700",alignment:"center"})}">${esc(ig.title||"Siga a gente no Instagram")}</h2><p style="text-align:center;opacity:.75">@${esc(ig.username||"suaempresa")}</p><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:760px;margin:24px auto">${igTiles}</div></section>`:`<section id="preview-instagram"><p class="hidden-note">Feed do Instagram desativado</p></section>`;
     const lead=c.extra?.lead_form;
     const extra=lead?.enabled?`<section id="preview-extra"><h2 style="${typo(null,{size:28,weight:"700",alignment:"center"})};color:#111827">${esc(lead.title||"Fale com a gente")}</h2><p style="text-align:center">${esc(lead.description||"")}</p><div class="card" style="max-width:420px;margin:auto">Nome<br><br>Telefone${lead.show_email?"<br><br>E-mail":""}${lead.show_message?"<br><br>Mensagem":""}<br><br><span style="${btn({background_color:"#3b82f6",typography:{color:"#fff",weight:"600"}})}">${esc(lead.button_text||"Quero contato")}</span></div></section>`:`<section id="preview-extra"><p class="hidden-note">Formulário de contato desativado</p></section>`;
     const families=[...new Set(JSON.stringify(c).match(/"family":"([^"]+)"/g)?.map(x=>x.slice(10,-1))||[])].filter(f=>/^[A-Za-z ]+$/.test(f));
@@ -199,7 +205,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
       ${section("services",c.services,"Nossos Serviços",`<div class="grid">${serviceCards}</div>`)}
       ${section("professionals",c.professionals,"Profissionais",`<div class="grid">${proCards}</div>`)}
       ${section("about",c.about,"Sobre a Empresa",aboutInner)}
-      ${steps}${extra}
+      ${steps}${instagram}${extra}
       <footer id="preview-footer" style="background:${bg(c.footer,"#1e293b")}"><h3 style="${typo(c.footer?.title_typography||c.footer?.typography,{color:"#fff",weight:"700",alignment:"center"})}">Sua Empresa</h3><p style="${typo(c.footer?.text_typography||c.footer?.typography,{color:"#fff",alignment:"center"})}">Todos os direitos reservados</p></footer>
     </div></body></html>`;
   }, [customization]);
@@ -225,7 +231,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
             className="block border-0 bg-white" />
         </div>)}
         <Tabs value={activeTab} onValueChange={setActiveTab} className="min-w-0">
-          <TabsList className="grid h-auto w-full grid-cols-3 gap-1 sm:grid-cols-5 lg:grid-cols-10">
+          <TabsList className="grid h-auto w-full grid-cols-3 gap-1 sm:grid-cols-5 lg:grid-cols-11">
             <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="body">Corpo</TabsTrigger>
             <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="header">Header</TabsTrigger>
             <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="hero">Hero</TabsTrigger>
@@ -235,6 +241,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
             <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="footer">Rodapé</TabsTrigger>
             <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="steps">Steps</TabsTrigger>
             <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="extra">Integrações</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="instagram">Instagram</TabsTrigger>
             <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="client_area">Área do cliente</TabsTrigger>
           </TabsList>
 
@@ -247,6 +254,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
           <TabsContent value="footer" className="pt-4"><FooterSettings config={customization.footer as any} onChange={(val) => setCustomization((prev) => prev ? { ...prev, footer: val as any } : prev)} disabled={isLocked} /></TabsContent>
           <TabsContent value="steps" className="pt-4"><StepsSettings config={customization.steps || defaultStepsConfig} onChange={(val) => setCustomization((prev) => prev ? { ...prev, steps: val } : prev)} disabled={isLocked} /></TabsContent>
           <TabsContent value="extra" className="pt-4"><IntegrationsSettings config={customization.extra} onChange={(val:any) => setCustomization((prev) => prev ? { ...prev, extra: val } : prev)} disabled={isLocked} /></TabsContent>
+          <TabsContent value="instagram" className="pt-4"><InstagramSettings config={customization.extra.instagram_feed || { enabled: false, username: "", title: "", refresh_hours: 12 }} onChange={(val) => setCustomization((prev) => prev ? { ...prev, extra: { ...prev.extra, instagram_feed: val } } : prev)} disabled={isLocked} companyId={companyId} /></TabsContent>
           <TabsContent value="client_area" className="pt-4"><ClientAreaSettings config={customization.client_area || defaultClientAreaTheme} onChange={(val) => setCustomization((prev) => prev ? { ...prev, client_area: val } : prev)} disabled={isLocked} companyId={companyId} companyName={companyName} fallbackLogoUrl={fallbackLogoUrl} /></TabsContent>
         </Tabs>
         <Button className="mt-4 w-full sm:w-auto" onClick={saveCustomization} disabled={saving || isLocked}><Save className="w-4 h-4 mr-2" />{saving ? "Salvando..." : "Salvar"}</Button>

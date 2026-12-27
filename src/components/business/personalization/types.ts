@@ -230,5 +230,6 @@ export interface CustomizationData {
   extra: {
     integrations?: import("@/lib/marketingIntegrations").MarketingIntegrations;
     lead_form?: { enabled?: boolean; title?: string; description?: string; button_text?: string; show_email?: boolean; show_message?: boolean };
+    instagram_feed?: import("@/lib/instagramFeed").InstagramFeedConfig;
   };
 }

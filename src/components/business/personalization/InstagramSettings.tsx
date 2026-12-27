@@ -1,0 +1,174 @@
+import { useEffect, useState } from "react";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { Button } from "@/components/ui/button";
+import { Instagram, RefreshCw, TriangleAlert } from "lucide-react";
+import { supabase } from "@/lib/supabaseClient";
+import {
+  INSTAGRAM_REFRESH_OPTIONS,
+  parseInstagramUsername,
+  sanitizeInstagramFeed,
+  validInstagramUsername,
+  type InstagramFeedConfig,
+} from "@/lib/instagramFeed";
+
+interface Props {
+  config: InstagramFeedConfig;
+  onChange: (val: InstagramFeedConfig) => void;
+  disabled?: boolean;
+  companyId: string;
+}
+
+export function InstagramSettings({ config, onChange, disabled, companyId }: Props) {
+  const cfg = sanitizeInstagramFeed(config);
+  const [profileInput, setProfileInput] = useState(cfg.username ? `@${cfg.username}` : "");
+  const [status, setStatus] = useState<{ fetched_at: string | null; last_error: string | null; posts: number } | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshMsg, setRefreshMsg] = useState("");
+
+  useEffect(() => { setProfileInput(cfg.username ? `@${cfg.username}` : ""); }, [cfg.username]);
+
+  const loadStatus = async () => {
+    const { data } = await supabase
+      .from("company_instagram_feed")
+      .select("fetched_at,last_error,posts")
+      .eq("company_id", companyId)
+      .maybeSingle();
+    if (data) {
+      setStatus({
+        fetched_at: (data as any).fetched_at,
+        last_error: (data as any).last_error,
+        posts: Array.isArray((data as any).posts) ? (data as any).posts.length : 0,
+      });
+    }
+  };
+  useEffect(() => { loadStatus(); }, [companyId]);
+
+  const parsed = parseInstagramUsername(profileInput);
+  const profileInvalid = profileInput.trim() !== "" && !validInstagramUsername(parsed);
+
+  const set = (patch: Partial<InstagramFeedConfig>) => onChange({ ...cfg, ...patch });
+
+  const refreshNow = async () => {
+    setRefreshing(true);
+    setRefreshMsg("");
+    try {
+      const { data, error } = await supabase.functions.invoke("instagram-feed", {
+        body: { company_id: companyId, force: true },
+      });
+      if (error) throw error;
+      if ((data as any)?.error) setRefreshMsg((data as any).error);
+      else if ((data as any)?.refreshed) setRefreshMsg("Feed atualizado com os posts mais recentes.");
+      else setRefreshMsg("Atualização recente demais: aguarde alguns minutos para buscar de novo.");
+      await loadStatus();
+    } catch {
+      setRefreshMsg("Não foi possível atualizar agora. Os últimos posts salvos continuam na landing.");
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center justify-between gap-3 rounded-xl border p-4">
+        <div>
+          <h3 className="flex items-center gap-2 font-semibold">
+            <Instagram className="h-5 w-5" /> Feed do Instagram
+          </h3>
+          <p className="text-sm text-muted-foreground">
+            Mostra os 9 posts mais recentes do perfil público da empresa na landing page,
+            em grade própria com animação ao passar o mouse ou tocar.
+          </p>
+        </div>
+        <Switch
+          disabled={disabled}
+          checked={cfg.enabled}
+          onCheckedChange={(v) => set({ enabled: v })}
+          aria-label="Ativar feed do Instagram"
+        />
+      </div>
+
+      <div className="space-y-1">
+        <Label>Perfil do Instagram</Label>
+        <Input
+          disabled={disabled}
+          value={profileInput}
+          onChange={(e) => {
+            setProfileInput(e.target.value);
+            const username = parseInstagramUsername(e.target.value);
+            set({ username: validInstagramUsername(username) ? username : "" });
+          }}
+          placeholder="@suaempresa ou instagram.com/suaempresa"
+        />
+        {profileInvalid && (
+          <p className="text-sm text-destructive">
+            Perfil inválido. Cole o @ ou o link do perfil público da empresa.
+          </p>
+        )}
+        <p className="text-sm text-muted-foreground">
+          O perfil precisa ser público. Não precisa conectar conta nem senha.
+        </p>
+      </div>
+
+      <div className="space-y-1">
+        <Label>Título da seção</Label>
+        <Input
+          disabled={disabled}
+          maxLength={80}
+          value={cfg.title || ""}
+          onChange={(e) => set({ title: e.target.value })}
+          placeholder="Siga a gente no Instagram"
+        />
+      </div>
+
+      <div className="space-y-2">
+        <Label>Atualizar os posts a cada</Label>
+        <div className="flex flex-wrap gap-2">
+          {INSTAGRAM_REFRESH_OPTIONS.map((hours) => (
+            <Button
+              key={hours}
+              type="button"
+              variant={cfg.refresh_hours === hours ? "default" : "outline"}
+              disabled={disabled}
+              onClick={() => set({ refresh_hours: hours })}
+            >
+              {hours} horas{hours === 12 ? " (recomendado)" : ""}
+            </Button>
+          ))}
+        </div>
+        <p className="flex items-start gap-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+          <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>
+            Quanto menor o intervalo, maior a chance de o Instagram limitar a busca dos posts.
+            Se isso acontecer, a landing continua mostrando os últimos posts salvos e o sistema
+            tenta de novo mais tarde, sem apagar a grade.
+          </span>
+        </p>
+      </div>
+
+      {cfg.enabled && (
+        <div className="space-y-2 rounded-xl border p-4">
+          <p className="text-sm text-muted-foreground">
+            {status?.fetched_at
+              ? `Última atualização: ${new Date(status.fetched_at).toLocaleString("pt-BR")} · ${status.posts} post(s) na grade.`
+              : "Os posts aparecem na landing depois da primeira busca (ao salvar, na visita à página ou no botão abaixo)."}
+          </p>
+          {status?.last_error && (
+            <p className="text-sm text-destructive">
+              Última busca não conseguiu atualizar ({status.last_error}). Os posts salvos continuam no ar.
+            </p>
+          )}
+          <Button type="button" variant="outline" disabled={disabled || refreshing} onClick={refreshNow}>
+            <RefreshCw className={`mr-2 h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
+            {refreshing ? "Buscando posts..." : "Atualizar agora"}
+          </Button>
+          {refreshMsg && <p className="text-sm">{refreshMsg}</p>}
+          <p className="text-xs text-muted-foreground">
+            Salve a personalização antes de atualizar, para valer o perfil e o intervalo novos.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -22,6 +22,7 @@ const ComboServiceChip = ({ children, badgeStyles }: { children: React.ReactNode
 );
 import { type CustomizationData, fontOptions } from "@/components/business/personalization/types";
 import { LeadCaptureForm } from "@/components/marketing/LeadCaptureForm";
+import { InstagramFeedSection } from "@/components/company/InstagramFeedSection";
 import { trackMarketing } from "@/lib/marketingIntegrations";
 import { checkPublicBookingGate, BOOKING_UNAVAILABLE_MESSAGE } from "@/lib/api/availability";
 
@@ -661,6 +662,7 @@ export default function CustomLandingPage() {
           </section>
         )}
 
+        <InstagramFeedSection companyId={company.id} config={customization?.extra?.instagram_feed} sectionStyle={aboutStyles} titleStyle={getTypographyStyles(customization?.about?.title_typography)} />
         <LeadCaptureForm companyId={company.id} config={customization?.extra?.lead_form} integrations={customization?.extra?.integrations} />
       </main>
 

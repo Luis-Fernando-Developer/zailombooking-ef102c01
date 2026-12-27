@@ -82,3 +82,8 @@ verify_jwt = true
 # x-cron-secret (REFUND_CRON_SECRET) a cada 1 minuto, sem JWT de usuario.
 [functions.booking-refund-retry]
 verify_jwt = false
+
+# instagram-feed: grade do Instagram na landing; leitura publica do cache,
+# atualizar agora exige login/permissao e cron exige x-cron-secret.
+[functions.instagram-feed]
+verify_jwt = false
