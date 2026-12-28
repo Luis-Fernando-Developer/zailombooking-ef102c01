@@ -167,10 +167,11 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
             <CardContent className="pt-6 text-sm space-y-1">
               <p className="font-medium flex items-center gap-2"><AlertTriangle className="w-4 h-4 text-yellow-500" /> Pagamentos sem agendamento vinculado: {BRL(data.unlinkedPayments.total)} ({data.unlinkedPayments.count})</p>
               <p className="text-muted-foreground">
-                Esse valor foi recebido online, mas o agendamento não foi concluído. Ele
-                <strong> não entra</strong> no saldo sacável, no faturamento nem nos relatórios
-                até ser vinculado a um agendamento ou estornado ao cliente. É ele que fazia a
-                carteira parecer maior que o relatório do período.
+                Esse valor foi recebido online, mas o agendamento não foi concluído
+                (não é cancelamento já estornado). Ele <strong>não entra</strong> no saldo
+                sacável, no faturamento nem nos relatórios. Após 24h sem virar agendamento,
+                o sistema estorna automaticamente ao cliente pelo mesmo meio, com tentativas
+                espaçadas; o registro fica guardado como prova até o estorno ser confirmado.
               </p>
             </CardContent>
           </Card>
@@ -226,7 +227,7 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
           <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Disponível no Zailom Pay</span><Wallet className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.available)}</p><p className="text-xs text-muted-foreground mt-1">Saldo acumulado (não é do período), antes das obrigações</p></CardContent></Card>
           <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Caixa em espécie</span><Wallet className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.cash_on_hand ?? 0)}</p><p className="text-xs text-muted-foreground mt-1">Dinheiro no caixa físico, para a contagem do fim do dia</p></CardContent></Card>
-          <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Saldo da empresa (banco/maquininha)</span><Wallet className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.company_balance ?? 0)}</p><p className="text-xs text-muted-foreground mt-1">Cartão na maquininha e Pix direto já caíram na conta da empresa — não saca pelo Pay</p></CardContent></Card>
+          <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Pix direto/cartão local (já na conta da empresa)</span><Wallet className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.company_balance ?? 0)}</p><p className="text-xs text-muted-foreground mt-1">Já entrou no saldo total da empresa; não é espécie nem saldo sacável do Pay, porque o dinheiro já está na conta/maquininha da empresa</p></CardContent></Card>
           <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">A receber (pendente)</span><Clock3 className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.pending)}</p><p className="text-xs text-muted-foreground mt-1">Pagamentos ainda não confirmados</p></CardContent></Card>
           <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Reservado</span><Lock className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.reserved)}</p><p className="text-xs text-muted-foreground mt-1">Salários dos fixos e custos reservados — não saca</p></CardContent></Card>
           <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Bloqueado</span><Lock className="w-5 h-5 text-destructive" /></div><p className="text-2xl font-bold mt-2">{BRL(b.blocked)}</p><p className="text-xs text-muted-foreground mt-1">Contestações e valores retidos</p></CardContent></Card>
@@ -238,7 +239,7 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
           <CardHeader><CardTitle className="flex items-center gap-2"><Landmark className="w-5 h-5" /> Valor líquido</CardTitle></CardHeader>
           <CardContent className="space-y-2 text-sm">
             <div className="flex justify-between"><span>Disponível no Zailom Pay</span><span>{BRL(b.available)}</span></div>
-            <div className="flex justify-between"><span>Saldo da empresa (banco/maquininha)</span><span>{BRL(b.company_balance ?? 0)}</span></div>
+            <div className="flex justify-between"><span>Pix direto/cartão local (já na conta da empresa)</span><span>{BRL(b.company_balance ?? 0)}</span></div>
             <div className="flex justify-between"><span>Caixa em espécie</span><span>{BRL(b.cash_on_hand ?? 0)}</span></div>
             <div className="flex justify-between font-medium"><span>Saldo total registrado</span><span>{BRL(data.totalBalance)}</span></div>
             {data.obligationLines.map((line) => (
@@ -250,13 +251,12 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
               <div className="flex justify-between font-medium"><span>Total de obrigações</span><span>− {BRL(data.obligations)}</span></div>
             )}
             <div className="flex justify-between border-t pt-2 font-bold text-base"><span>Valor líquido</span><span className={data.net < 0 ? "text-destructive" : ""}>{BRL(data.net)}</span></div>
-            <div className="flex justify-between"><span>Livre total após obrigações</span><span className="font-semibold">{BRL(data.companyFreeBalance)}</span></div>
             <div className="flex justify-between"><span>Disponível para saque pelo Pay</span><span className="font-semibold">{BRL(data.withdrawable)}</span></div>
             <p className="text-xs text-muted-foreground">
-              O livre total é o saldo total registrado menos todas as obrigações acima: salários
-              dos fixos, contas da empresa (reservadas e pendentes), reservas, pró-labore/lucro
-              de sócios, parte dos autônomos e taxas. O saque pelo Pay nunca passa do livre nem
-              do saldo liberado no Pay; sem saldo livre, o saque fica desabilitado.
+              Saldo total = Zailom Pay + Pix direto/cartão local já na conta da empresa +
+              caixa em espécie. Valor líquido/livre total é esse saldo menos todas as
+              obrigações acima. O saque pelo Pay nunca passa do livre total nem do saldo que
+              está no Pay; Pix/cartão local não vira saque do Pay porque já está com a empresa.
             </p>
           </CardContent>
         </Card>

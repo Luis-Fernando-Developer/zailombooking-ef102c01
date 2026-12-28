@@ -381,3 +381,102 @@ export async function markManualRefundReturned(admin: any, bookingId: string): P
     refund_protocol: null, refund_requested_at: null,
   };
 }
+
+/** Pagamento online pago que nunca virou agendamento (hold expirado e
+ * conversão não concluída): após 24h sem vínculo, estorna integral pelo
+ * mesmo caminho idempotente. Nunca apaga o pagamento — ele fica como
+ * prova, com refund_status/refunded_at. Se virar agendamento antes,
+ * não estorna. */
+export async function refundOrphanPayment(
+  admin: any,
+  config: ZailomPayConfig | null,
+  input: { paymentId: string; fetchImpl?: typeof fetch },
+): Promise<{ payment_id: string; refund_status: RefundStatus; refund_protocol: string | null }> {
+  const { data: p, error } = await admin.from("booking_payments")
+    .select("*").eq("id", input.paymentId).maybeSingle();
+  if (error) throw new Error(`Falha ao buscar pagamento: ${error.message}`);
+  if (!p) throw Object.assign(new Error("Pagamento não encontrado."), { status: 404 });
+  if (p.booking_id) return { payment_id: p.id, refund_status: lower(p.refund_status) as RefundStatus, refund_protocol: null };
+  if (lower(p.status) === "refunded" || lower(p.refund_status) === "refunded") {
+    return { payment_id: p.id, refund_status: "refunded", refund_protocol: null };
+  }
+  if (lower(p.provider) !== "zailom_pay" || !PAID.includes(lower(p.status))) {
+    return { payment_id: p.id, refund_status: lower(p.refund_status) as RefundStatus, refund_protocol: p.refund_protocol ?? null };
+  }
+  const paidAt = Date.parse(p.paid_at ?? p.created_at ?? "");
+  if (!Number.isFinite(paidAt) || paidAt > Date.now() - 24 * 60 * 60_000) {
+    return { payment_id: p.id, refund_status: lower(p.refund_status) as RefundStatus, refund_protocol: p.refund_protocol ?? null };
+  }
+  const holdId = typeof p.metadata?.hold_id === "string" ? p.metadata.hold_id : null;
+  if (holdId) {
+    const { data: hold } = await admin.from("booking_slot_holds")
+      .select("id,status").eq("id", holdId).maybeSingle();
+    if (hold && !["expired", "released", "cancelled", "canceled"].includes(lower(hold.status))) {
+      return { payment_id: p.id, refund_status: lower(p.refund_status) as RefundStatus, refund_protocol: p.refund_protocol ?? null };
+    }
+  }
+  const key = refundIdempotencyKey("orphan", p);
+  const nowMs = Date.now();
+  const requestedAt = p.refund_requested_at ?? new Date(nowMs).toISOString();
+  const { data: claimed } = await admin.from("booking_payments").update({
+    refund_status: "requested",
+    refund_idempotency_key: key,
+    refund_amount: Number(p.amount ?? 0),
+    refund_requested_at: requestedAt,
+    refund_attempts: Number(p.refund_attempts ?? 0) + 1,
+    refund_last_attempt_at: new Date(nowMs).toISOString(),
+    refund_claimed_until: new Date(nowMs + 10 * 60_000).toISOString(),
+    refund_next_attempt_at: refundNextAttemptAt(Number(p.refund_auto_attempts ?? 0), nowMs),
+    refund_error: null,
+  }).eq("id", p.id).is("booking_id", null).neq("status", "refunded")
+    .select("id, refund_protocol");
+  if (!claimed?.length) {
+    return { payment_id: p.id, refund_status: lower(p.refund_status) as RefundStatus, refund_protocol: p.refund_protocol ?? null };
+  }
+  const protocol = claimed[0]?.refund_protocol ?? p.refund_protocol ?? null;
+  const nextAttempt = () => refundNextAttemptAt(Number(p.refund_auto_attempts ?? 0));
+  if (!config) {
+    const msg = "O Zailom Pay não está configurado no servidor, então o estorno ainda não foi pedido. Configure e tente novamente.";
+    await admin.from("booking_payments").update({
+      refund_status: "failed", refund_error: msg,
+      refund_next_attempt_at: nextAttempt(), refund_claimed_until: null,
+    }).eq("id", p.id).is("booking_id", null);
+    return { payment_id: p.id, refund_status: "failed", refund_protocol: protocol };
+  }
+  try {
+    const refund = await refundZailomPayCharge(config, {
+      chargeId: String(p.provider_payment_id ?? ""),
+      idempotencyKey: key,
+      amount: Number(p.amount ?? 0),
+      reason: "Pagamento sem agendamento concluído",
+      externalReference: p.external_reference ?? null,
+    }, input.fetchImpl);
+    if (refund.status === "refunded") {
+      await applyZailomPayStatus(admin, p, "refunded", null);
+      await admin.from("booking_payments").update({
+        refund_status: "refunded", refund_id: refund.id,
+        refund_amount: refund.amount ?? Number(p.amount ?? 0),
+        refunded_at: new Date().toISOString(), refund_error: null,
+        refund_next_attempt_at: null, refund_claimed_until: null,
+      }).eq("id", p.id).is("booking_id", null);
+      await refreshWallet(admin, p.company_id ?? null);
+      return { payment_id: p.id, refund_status: "refunded", refund_protocol: null };
+    }
+    const failed = refund.status === "failed";
+    await admin.from("booking_payments").update({
+      refund_status: failed ? "failed" : "processing", refund_id: refund.id,
+      refund_error: failed ? (refund.message ?? "O Zailom Pay recusou o estorno agora. Ele continua pendente: tente novamente.") : null,
+      refund_next_attempt_at: nextAttempt(), refund_claimed_until: null,
+    }).eq("id", p.id).is("booking_id", null);
+    return { payment_id: p.id, refund_status: failed ? "failed" : "processing", refund_protocol: protocol };
+  } catch (e) {
+    const ambiguous = isAmbiguousRefundError(e);
+    const msg = e instanceof ZailomPayError ? e.message
+      : "Não foi possível confirmar o estorno no Zailom Pay agora. Ele continua em processamento e será tentado novamente automaticamente.";
+    await admin.from("booking_payments").update({
+      refund_status: ambiguous ? "processing" : "failed", refund_error: msg,
+      refund_next_attempt_at: nextAttempt(), refund_claimed_until: null,
+    }).eq("id", p.id).is("booking_id", null);
+    return { payment_id: p.id, refund_status: ambiguous ? "processing" : "failed", refund_protocol: protocol };
+  }
+}

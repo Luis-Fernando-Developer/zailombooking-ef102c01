@@ -635,10 +635,15 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
       { key: "other_reserved", label: "Outras reservas com destinação", amount: Math.max(0, effectiveReserved - (reservesByKind.salary || 0) - (reservesByKind.bill || 0) - (reservesByKind.partner || 0)) },
     ].filter((l) => l.amount > 0);
     const obligations = obligationLines.reduce((sum, l) => sum + l.amount, 0);
-    const net = balances.available - obligations;
-    const withdrawable = Math.max(0, net);
     const totalBalance = balances.available + (balances.company_balance || 0) + (balances.cash_on_hand || 0);
+    // Valor líquido/livre total: saldo total registrado (Pay + conta
+    // da empresa com Pix direto/cartão local + espécie) menos
+    // obrigações. Saque pelo Pay: nunca passa do que está no Pay nem
+    // do livre total — Pix/cartão local já está na conta da empresa,
+    // não vira saldo sacável do Pay.
     const companyFreeBalance = totalBalance - obligations;
+    const net = companyFreeBalance;
+    const withdrawable = Math.min(Math.max(0, balances.available), Math.max(0, companyFreeBalance));
 
     return {
       gross,
