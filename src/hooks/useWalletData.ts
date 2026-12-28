@@ -128,11 +128,20 @@ export interface WalletData {
   statement: LedgerRow[];
   /** Pagamentos online confirmados sem agendamento vinculado: nao e
    *  receita nem saldo sacavel ate vincular/estornar. */
-  unlinkedPayments: { count: number; total: number };
+  unlinkedPayments: { count: number; total: number; refundingCount: number; refundingTotal: number };
   refresh: () => Promise<void>;
 }
 
 const CONFIRMED = ["confirmed", "paid", "free"];
+// Estornado é estornado em qualquer campo: se o Pay/Z2PAY já devolveu
+// (refund_status/refunded_at) mas o status local atrasou, o valor não
+// pode voltar a contar como saldo, bruto ou órfão — era a dupla
+// contagem que fazia a carteira divergir do painel do cliente.
+const isRefunded = (p: any) =>
+  String(p?.status || "").toLowerCase() === "refunded" ||
+  String(p?.refund_status || "").toLowerCase() === "refunded" ||
+  !!p?.refunded_at;
+const isConfirmed = (p: any) => CONFIRMED.includes(String(p?.status || "").toLowerCase()) && !isRefunded(p);
 const num = (v: any) => Number(v || 0);
 const dateOnly = (v: any) => String(v || "").slice(0, 10);
 
@@ -179,7 +188,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
   const [proLaboreObligation, setProLaboreObligation] = useState(0);
   const [partnerObligations, setPartnerObligations] = useState(0);
   const [allTimeGross, setAllTimeGross] = useState(0);
-  const [unlinkedPayments, setUnlinkedPayments] = useState({ count: 0, total: 0 });
+  const [unlinkedPayments, setUnlinkedPayments] = useState({ count: 0, total: 0, refundingCount: 0, refundingTotal: 0 });
   const [reloadKey, setReloadKey] = useState(0);
 
   const sharePct = num(settings?.autonomous_share_pct ?? 95);
@@ -267,7 +276,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
             .eq("company_id", c.id),
           supabase
             .from("booking_payments")
-            .select("id,booking_id,status,method,amount,created_at,paid_at,provider")
+            .select("id,booking_id,status,method,amount,created_at,paid_at,provider,refund_status,refunded_at")
             .eq("company_id", c.id)
             .order("created_at", { ascending: false })
             .limit(2000),
@@ -320,15 +329,19 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
 
         // Bruto acumulado (sem filtro de período): base da taxa Zailom a pagar.
         const unlinked = payRows.filter(
-          (p) => CONFIRMED.includes(String(p.status).toLowerCase()) && mine(p) && p.provider !== "local" && !p.booking_id
+          (p) => isConfirmed(p) && mine(p) && p.provider !== "local" && !p.booking_id
         );
+        const refunding = unlinked.filter((p) =>
+          ["requested", "processing"].includes(String(p.refund_status || "").toLowerCase()));
         setUnlinkedPayments({
           count: unlinked.length,
           total: unlinked.reduce((s, p) => s + num(p.amount), 0),
+          refundingCount: refunding.length,
+          refundingTotal: refunding.reduce((s, p) => s + num(p.amount), 0),
         });
         setAllTimeGross(
           payRows
-            .filter((p) => CONFIRMED.includes(String(p.status).toLowerCase()) && mine(p) && p.provider !== "local" && p.booking_id)
+            .filter((p) => isConfirmed(p) && mine(p) && p.provider !== "local" && p.booking_id)
             .reduce((s, p) => s + num(p.amount), 0)
         );
 
@@ -467,7 +480,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
         // --- Fallback derivado (sem ledger): mesmos números, calculados
         // das fontes de verdade. Também alimenta o extrato derivado.
         if (!ledgerOk) {
-          const confirmedMine = payRows.filter((p) => CONFIRMED.includes(String(p.status).toLowerCase()) && mine(p) && (p.provider === "local" || p.booking_id));
+          const confirmedMine = payRows.filter((p) => isConfirmed(p) && mine(p) && (p.provider === "local" || p.booking_id));
           const pendingMine = payRows.filter((p) => String(p.status).toLowerCase() === "pending" && mine(p));
           const receivedConfirmed = confirmedMine.filter((p) => p.provider !== "local").reduce((s, p) => s + num(p.amount), 0);
           const receivedCompanyBalance = confirmedMine
@@ -513,7 +526,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
             if (d < range.from || d > range.to) continue;
             if (String(p.status).toLowerCase() === "pending") {
               derived.push({ id: `pay-${p.id}`, date: d, description: `Pagamento a receber — ${label}`, category: "pending", direction: "in", amount: num(p.amount), source_type: "booking_payment" });
-            } else if (CONFIRMED.includes(String(p.status).toLowerCase()) && (p.provider === "local" || p.booking_id)) {
+            } else if (isConfirmed(p) && (p.provider === "local" || p.booking_id)) {
               const isLocal = p.provider === "local";
               const localCategory = ["pix_direct", "card_machine"].includes(p.method) ? "company_balance" : "cash_on_hand";
               derived.push({ id: `pay-${p.id}`, date: d, description: isLocal ? (localCategory === "company_balance" ? `Saldo da empresa (cartão/Pix direto) — ${label}` : `Caixa em espécie — ${label}`) : `Recebimento — ${label}`, category: isLocal ? localCategory : "available", direction: "in", amount: num(p.amount), source_type: "booking_payment" });

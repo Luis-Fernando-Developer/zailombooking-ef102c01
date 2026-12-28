@@ -167,11 +167,14 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
             <CardContent className="pt-6 text-sm space-y-1">
               <p className="font-medium flex items-center gap-2"><AlertTriangle className="w-4 h-4 text-yellow-500" /> Pagamentos sem agendamento vinculado: {BRL(data.unlinkedPayments.total)} ({data.unlinkedPayments.count})</p>
               <p className="text-muted-foreground">
-                Esse valor foi recebido online, mas o agendamento não foi concluído
-                (não é cancelamento já estornado). Ele <strong>não entra</strong> no saldo
-                sacável, no faturamento nem nos relatórios. Após 24h sem virar agendamento,
-                o sistema estorna automaticamente ao cliente pelo mesmo meio, com tentativas
-                espaçadas; o registro fica guardado como prova até o estorno ser confirmado.
+                Esse valor foi recebido online, mas o agendamento não foi concluído.
+                Não são os agendamentos cancelados já estornados — esses já saíram daqui.
+                Ele <strong>não entra</strong> no saldo sacável, no faturamento nem nos
+                relatórios. Após 24h sem virar agendamento, o sistema estorna
+                automaticamente ao cliente pelo mesmo meio, com tentativas espaçadas;
+                {data.unlinkedPayments.refundingCount > 0
+                  ? ` ${BRL(data.unlinkedPayments.refundingTotal)} (${data.unlinkedPayments.refundingCount}) já está com o estorno em andamento e some daqui assim que o Pay confirmar.`
+                  : " o registro fica guardado como prova até o estorno ser confirmado."}
               </p>
             </CardContent>
           </Card>
