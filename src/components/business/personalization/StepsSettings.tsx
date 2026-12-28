@@ -89,7 +89,7 @@ export function StepsSettings({ config, onChange, disabled, onStepFocus }: Steps
     const step = safe[stepKey];
     const isPayment = stepKey === "payment";
     return (
-      <Accordion type="single" collapsible className="w-full">
+      <Accordion type="single" collapsible className="w-full" onValueChange={(v) => { if (v) onStepFocus?.(stepKey); }}>
         <AccordionItem value="container">
           <AccordionTrigger>{isPayment ? "Fundo do Modal" : "Card do Step (container)"}</AccordionTrigger>
           <AccordionContent className="pt-4 space-y-4">
@@ -334,8 +334,10 @@ export function StepsSettings({ config, onChange, disabled, onStepFocus }: Steps
     <div className="space-y-6">
       <p className="text-sm text-muted-foreground">Configure a aparência de cada etapa do agendamento. Toque num step para ver ele na pré-visualização e navegar entre eles.</p>
       {stepKeys.map((key) => (
-        <div key={key} className="border rounded-lg p-4" onClick={(e) => { if ((e.target as HTMLElement).closest("input, select, textarea, label")) return; onStepFocus?.(key); }}>
-          <h3 className="text-sm font-bold text-foreground mb-3">{STEP_LABELS[key]}</h3>
+        <div key={key} className="border rounded-lg p-4">
+          {/* Só abrir o bloco (título ou acordeão) rola o preview até o
+              step; editar campos/botões dentro dele não rola nada. */}
+          <h3 className="text-sm font-bold text-foreground mb-3 cursor-pointer" onClick={() => onStepFocus?.(key)}>{STEP_LABELS[key]}</h3>
           {renderStepSettings(key)}
         </div>
       ))}

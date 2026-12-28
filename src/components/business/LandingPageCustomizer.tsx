@@ -155,22 +155,65 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
     }
   };
 
-  const pendingPreviewTabRef = useRef<string | null>(null);
-  const previewScrollRef = useRef(0);
-  const scrollPreviewToTab = (tab: string, behavior: ScrollBehavior = "smooth") => {
+  // Âncora do preview: última seção/step aberta explicitamente (aba, bloco
+  // ou chip) + deslocamento manual dentro dela. Editar um campo regenera o
+  // srcDoc e recarrega o iframe; ao recarregar, o preview volta pra âncora
+  // (nunca pro topo da landing) sem rolar de novo por conta da edição.
+  const previewAnchorRef = useRef("body");
+  const previewOffsetRef = useRef(0);
+  const previewRestoringRef = useRef(false);
+  const previewAnchorTop = (tab: string) => {
     const frame = previewFrameRef.current; const win = frame?.contentWindow; const doc = frame?.contentDocument;
     const el = doc?.getElementById(`preview-${tab}`) as HTMLElement | null;
-    if (!win || !doc || !el) return false;
+    if (!win || !doc || !el) return null;
     const headerEl = doc.getElementById("preview-header") as HTMLElement | null;
     const headerSticky = headerEl && ["sticky","fixed"].includes(win.getComputedStyle(headerEl).position);
     const headerH = tab === "header" || tab === "body" || !headerSticky ? 0 : headerEl.getBoundingClientRect().height;
     // Topo exato da seção: nada da seção anterior aparecendo acima dela.
-    const top = Math.max(0, el.getBoundingClientRect().top + win.scrollY - headerH);
-    win.scrollTo({ top, left: 0, behavior });
+    return Math.max(0, el.getBoundingClientRect().top + win.scrollY - headerH);
+  };
+  const scrollPreviewToTab = (tab: string, behavior: ScrollBehavior = "smooth", offset = 0) => {
+    const win = previewFrameRef.current?.contentWindow;
+    const top = previewAnchorTop(tab);
+    if (!win || top === null) return false;
+    win.scrollTo({ top: Math.max(0, top + offset), left: 0, behavior });
     return true;
   };
-  const goPreviewTab = (tab: string) => { pendingPreviewTabRef.current = tab; setPreviewOpen(true); requestAnimationFrame(() => scrollPreviewToTab(tab)); };
-  useEffect(() => { if (previewOpen) goPreviewTab(activeTab); }, [activeTab]);
+  const restorePreviewPosition = () => {
+    // Recarga do srcDoc (edição) ou remontagem (reabrir): volta pra âncora
+    // com o deslocamento manual, reaplicando após o layout assentar — no
+    // iOS, restaurar só no onLoad cai no topo.
+    previewRestoringRef.current = true;
+    const apply = () => scrollPreviewToTab(previewAnchorRef.current, "auto", previewOffsetRef.current);
+    apply();
+    requestAnimationFrame(apply);
+    window.setTimeout(() => { apply(); previewRestoringRef.current = false; }, 120);
+  };
+  const goPreviewTab = (tab: string) => {
+    previewAnchorRef.current = tab;
+    previewOffsetRef.current = 0;
+    setPreviewOpen(true);
+    requestAnimationFrame(() => scrollPreviewToTab(tab));
+  };
+  const handlePreviewLoad = () => {
+    const frame = previewFrameRef.current; const win = frame?.contentWindow; const doc = frame?.contentDocument;
+    if (!win || !doc) return;
+    win.addEventListener("scroll", () => {
+      if (previewRestoringRef.current) return;
+      const top = previewAnchorTop(previewAnchorRef.current);
+      if (top !== null) previewOffsetRef.current = win.scrollY - top;
+    }, { passive: true });
+    // Chips dos steps dentro do preview: rolar só ao tocar no chip, com o
+    // mesmo topo exato (descontando o header grudado).
+    doc.querySelectorAll('a[href^="#preview-"]').forEach((a) => {
+      a.addEventListener("click", (e) => {
+        e.preventDefault();
+        goPreviewTab((a.getAttribute("href") || "").replace("#preview-", ""));
+      });
+    });
+    restorePreviewPosition();
+  };
+  useEffect(() => { if (previewOpen && activeTab !== "client_area") goPreviewTab(activeTab); }, [activeTab]);
   const previewHtml = useMemo(() => {
     if (!customization) return "";
     const c: any = customization;
@@ -289,7 +332,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
               className="absolute right-2 top-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border bg-background/90 text-foreground shadow-sm transition-colors hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <X className="h-4 w-4" />
             </button>
-            <iframe ref={previewFrameRef} title="Pré-visualização da landing page" sandbox="allow-same-origin" srcDoc={previewHtml} scrolling="yes" onLoad={() => { const win = previewFrameRef.current?.contentWindow; win?.addEventListener("scroll", () => { previewScrollRef.current = win.scrollY; }, { passive: true }); const tab = pendingPreviewTabRef.current; if (tab && scrollPreviewToTab(tab, "auto")) pendingPreviewTabRef.current = null; else win?.scrollTo({ top: previewScrollRef.current, left: 0 }); }}
+            <iframe ref={previewFrameRef} title="Pré-visualização da landing page" sandbox="allow-same-origin" srcDoc={previewHtml} scrolling="yes" onLoad={handlePreviewLoad}
               className="block h-full w-full max-w-full touch-pan-y overscroll-contain border-0 bg-white" />
           </div>
         </div>) : (
