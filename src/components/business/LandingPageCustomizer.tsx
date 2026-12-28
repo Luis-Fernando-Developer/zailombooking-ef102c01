@@ -162,6 +162,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
   const previewAnchorRef = useRef("body");
   const previewOffsetRef = useRef(0);
   const previewRestoringRef = useRef(false);
+  const previewAlignGenRef = useRef(0);
   const previewAnchorTop = (tab: string) => {
     const frame = previewFrameRef.current; const win = frame?.contentWindow; const doc = frame?.contentDocument;
     const el = doc?.getElementById(`preview-${tab}`) as HTMLElement | null;
@@ -179,15 +180,28 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
     win.scrollTo({ top: Math.max(0, top + offset), left: 0, behavior });
     return true;
   };
+  // Alinha o topo exato da seção/step no topo do preview e RECONFERE:
+  // reaplica em vários tempos (fonte/layout assentando depois do clique
+  // empurrava a seção pra baixo e ela começava no fim do preview) até o
+  // topo da seção bater no topo visível. Toque/rolagem manual cancela.
+  const alignPreview = (tab: string, offset: number) => {
+    const gen = ++previewAlignGenRef.current;
+    previewRestoringRef.current = true;
+    const apply = () => { if (previewAlignGenRef.current === gen) scrollPreviewToTab(tab, "auto", offset); };
+    apply();
+    requestAnimationFrame(apply);
+    [60, 150, 350, 700].forEach((ms) => window.setTimeout(apply, ms));
+    const doc = previewFrameRef.current?.contentDocument;
+    doc?.fonts?.ready.then(apply).catch(() => {});
+    window.setTimeout(() => {
+      if (previewAlignGenRef.current === gen) { apply(); previewRestoringRef.current = false; }
+    }, 900);
+  };
   const restorePreviewPosition = () => {
     // Recarga do srcDoc (edição) ou remontagem (reabrir): volta pra âncora
     // com o deslocamento manual, reaplicando após o layout assentar — no
     // iOS, restaurar só no onLoad cai no topo.
-    previewRestoringRef.current = true;
-    const apply = () => scrollPreviewToTab(previewAnchorRef.current, "auto", previewOffsetRef.current);
-    apply();
-    requestAnimationFrame(apply);
-    window.setTimeout(() => { apply(); previewRestoringRef.current = false; }, 120);
+    alignPreview(previewAnchorRef.current, previewOffsetRef.current);
   };
   const goPreviewTab = (tab: string) => {
     previewAnchorRef.current = tab;
@@ -197,10 +211,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
     // trava, o listener de scroll gravava offset negativo durante a
     // animação e a próxima edição restaurava o preview no vão escuro
     // entre os steps (tela preta). Instantânea + reaplicada após o layout.
-    previewRestoringRef.current = true;
-    const apply = () => scrollPreviewToTab(tab, "auto", 0);
-    requestAnimationFrame(apply);
-    window.setTimeout(() => { apply(); previewRestoringRef.current = false; }, 150);
+    alignPreview(tab, 0);
   };
   const handlePreviewLoad = () => {
     const frame = previewFrameRef.current; const win = frame?.contentWindow; const doc = frame?.contentDocument;
@@ -210,6 +221,10 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
       const top = previewAnchorTop(previewAnchorRef.current);
       if (top !== null) previewOffsetRef.current = win.scrollY - top;
     }, { passive: true });
+    // Rolagem manual manda: cancela reaplicações pendentes do alinhamento.
+    const cancelAlign = () => { previewAlignGenRef.current++; previewRestoringRef.current = false; };
+    win.addEventListener("touchstart", cancelAlign, { passive: true });
+    win.addEventListener("wheel", cancelAlign, { passive: true });
     restorePreviewPosition();
   };
   useEffect(() => { if (previewOpen && activeTab !== "client_area") goPreviewTab(activeTab); }, [activeTab]);
