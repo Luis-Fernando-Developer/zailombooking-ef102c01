@@ -185,9 +185,10 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
             <CardContent className="pt-6 text-sm space-y-1">
               <p className="font-medium flex items-center gap-2"><Lock className="w-4 h-4 text-destructive" /> Valores com destinação travada</p>
               <p className="text-muted-foreground">
-                {BRL(data.obligations)} do saldo já têm destinação — parte dos autônomos, taxas da
-                Zailom, salários dos fixos e custos reservados — e <strong>não podem ser
-                sacados</strong>. Disponível para saque: {BRL(data.withdrawable)}.
+                {BRL(data.obligations)} do saldo já têm destinação conhecida — salários,
+                despesas, pró-labore/lucro, parte dos autônomos e taxas — e <strong>não podem
+                ser sacados</strong>. Disponível para saque: {BRL(data.withdrawable)}.
+                {data.netIsPartial && " Ainda há obrigações do mês aberto a calcular (veja o valor líquido parcial abaixo)."}
                 {data.net < 0 && " Atenção: o saldo disponível não cobre todas as obrigações."}
               </p>
             </CardContent>
@@ -239,26 +240,33 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
 
         {/* Valor líquido */}
         <Card className="border-primary/20">
-          <CardHeader><CardTitle className="flex items-center gap-2"><Landmark className="w-5 h-5" /> Valor líquido</CardTitle></CardHeader>
+          <CardHeader><CardTitle className="flex items-center gap-2"><Landmark className="w-5 h-5" /> Valor líquido{data.netIsPartial ? " (parcial)" : ""}</CardTitle></CardHeader>
           <CardContent className="space-y-2 text-sm">
             <div className="flex justify-between"><span>Disponível no Zailom Pay</span><span>{BRL(b.available)}</span></div>
             <div className="flex justify-between"><span>Pix direto/cartão local (já na conta da empresa)</span><span>{BRL(b.company_balance ?? 0)}</span></div>
             <div className="flex justify-between"><span>Caixa em espécie</span><span>{BRL(b.cash_on_hand ?? 0)}</span></div>
             <div className="flex justify-between font-medium"><span>Saldo total registrado</span><span>{BRL(data.totalBalance)}</span></div>
             {data.obligationLines.map((line) => (
-              <div key={line.key} className="flex justify-between text-muted-foreground">
-                <span>{line.label}</span><span>− {BRL(line.amount)}</span>
+              <div key={line.key} className="flex justify-between gap-3 text-muted-foreground">
+                <span>{line.label}{line.note && line.status === "calculated" ? <span className="block text-xs">({line.note})</span> : null}</span>
+                {line.amount === null
+                  ? <span className="shrink-0 font-medium text-yellow-600">a calcular — fechar o mês</span>
+                  : <span className="shrink-0">− {BRL(line.amount)}</span>}
               </div>
             ))}
-            {data.obligations > 0 && (
-              <div className="flex justify-between font-medium"><span>Total de obrigações</span><span>− {BRL(data.obligations)}</span></div>
+            {(data.obligations > 0 || data.netIsPartial) && (
+              <div className="flex justify-between font-medium"><span>Total de obrigações{data.netIsPartial ? " conhecidas" : ""}</span><span>− {BRL(data.obligations)}</span></div>
             )}
-            <div className="flex justify-between border-t pt-2 font-bold text-base"><span>Valor líquido</span><span className={data.net < 0 ? "text-destructive" : ""}>{BRL(data.net)}</span></div>
+            <div className="flex justify-between border-t pt-2 font-bold text-base"><span>Valor líquido{data.netIsPartial ? " parcial" : ""}</span><span className={data.net < 0 ? "text-destructive" : ""}>{BRL(data.net)}</span></div>
             <div className="flex justify-between"><span>Disponível para saque pelo Pay</span><span className="font-semibold">{BRL(data.withdrawable)}</span></div>
             <p className="text-xs text-muted-foreground">
               Saldo total = Zailom Pay + Pix direto/cartão local já na conta da empresa +
-              caixa em espécie. Valor líquido/livre total é esse saldo menos todas as
-              obrigações acima. O saque pelo Pay nunca passa do livre total nem do saldo que
+              caixa em espécie. Valor líquido é esse saldo menos as obrigações com valor
+              conhecido acima (fixo já entra calculado).
+              {data.netIsPartial
+                ? " As linhas “a calcular” dependem do fechamento do mês e ainda não entram no número — por isso o líquido é parcial, não o final."
+                : ""}
+              {" "}O saque pelo Pay nunca passa do livre conhecido nem do saldo que
               está no Pay; Pix/cartão local não vira saque do Pay porque já está com a empresa.
             </p>
           </CardContent>

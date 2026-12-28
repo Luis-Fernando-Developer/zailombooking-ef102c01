@@ -115,8 +115,11 @@ export interface WalletData {
   participantsToSend: ParticipantDue[];
   participantsToReceive: ParticipantDue[];
   obligations: number;
-  /** Linhas de obrigações explicadas (salários, contas, reservas...). */
-  obligationLines: { key: string; label: string; amount: number }[];
+  /** Linhas de obrigações: valor fixo/conhecido entra na conta; parte
+   *  que depende do fechamento do mês vem amount=null (a calcular). */
+  obligationLines: { key: string; label: string; amount: number | null; status: "calculated" | "pending"; note?: string }[];
+  /** true quando há obrigação a calcular: o líquido é parcial. */
+  netIsPartial: boolean;
   /** Pró-labore/lucro de sócios confirmado e ainda não pago (2316). */
   partnerObligations: number;
   net: number;
@@ -186,6 +189,9 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
   const [reservesByKind, setReservesByKind] = useState<Record<string, number>>({});
   const [billsPending, setBillsPending] = useState(0);
   const [proLaboreObligation, setProLaboreObligation] = useState(0);
+  const [fixedEmployeeCount, setFixedEmployeeCount] = useState(0);
+  const [hasPartnerQuota, setHasPartnerQuota] = useState(false);
+  const [currentMonthClosed, setCurrentMonthClosed] = useState(false);
   const [partnerObligations, setPartnerObligations] = useState(0);
   const [allTimeGross, setAllTimeGross] = useState(0);
   const [unlinkedPayments, setUnlinkedPayments] = useState({ count: 0, total: 0, refundingCount: 0, refundingTotal: 0 });
@@ -272,7 +278,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
             .maybeSingle(),
           supabase
             .from("employees")
-            .select("id,name,employee_type")
+            .select("id,name,employee_type,role,is_active")
             .eq("company_id", c.id),
           supabase
             .from("booking_payments")
@@ -290,6 +296,13 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
         setSettings(settingsRes.data || null);
 
         const employees: any[] = employeesRes.data || [];
+        // Fixo = quem tem salário da empresa (autônomo/dono/sócio/
+        // investidor não entram na folha de fixos).
+        const nonFixedTypes = ["autonomo", "dono", "socio", "investidor", "owner", "partner", "investor"];
+        setFixedEmployeeCount(employees.filter((e) =>
+          e.is_active !== false && e.role !== "owner" &&
+          !nonFixedTypes.includes(String(e.employee_type || "").toLowerCase())
+        ).length);
         const empById = new Map(employees.map((e) => [e.id, e]));
         const myEmpId = mode === "autonomous" ? emp?.id : null;
 
@@ -457,8 +470,23 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
             // Pró-labore do mês sem fechamento confirmado.
             const { data: partners } = await (supabase as any)
               .from("company_partners")
-              .select("pro_labore_amount,works_in_operation,active")
+              .select("pro_labore_amount,works_in_operation,active,quota_pct")
               .eq("company_id", c.id);
+            setHasPartnerQuota(((partners || []) as any[]).some((x) => x.active !== false && num(x.quota_pct) > 0));
+            // Mês fechado = fechamento de sócios confirmado da
+            // competência atual (America/Sao_Paulo). Sem ele, lucro e
+            // despesas do mês seguem "a calcular".
+            const competence = new Intl.DateTimeFormat("en-CA", {
+              timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit",
+            }).format(new Date()).slice(0, 7);
+            const { data: closing } = await (supabase as any)
+              .from("partner_profit_closings")
+              .select("status")
+              .eq("company_id", c.id)
+              .eq("competence", `${competence}-01`)
+              .eq("status", "confirmed")
+              .maybeSingle();
+            setCurrentMonthClosed(!!closing);
             const confirmedProLabore = ((partnerItems || []) as any[])
               .filter((i) => i.kind === "pro_labore")
               .reduce((sum, i) => sum + num(i.amount), 0);
@@ -470,11 +498,15 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
             setPartnerObligations(0);
             setBillsPending(0);
             setProLaboreObligation(0);
+            setHasPartnerQuota(false);
+            setCurrentMonthClosed(false);
           }
         } else {
           setPartnerObligations(0);
           setBillsPending(0);
           setProLaboreObligation(0);
+          setHasPartnerQuota(false);
+          setCurrentMonthClosed(false);
         }
 
         // --- Fallback derivado (sem ledger): mesmos números, calculados
@@ -636,18 +668,37 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
     // só entra de novo o que passar da reserva (sem contar duas vezes).
     const partnerExtra = mode === "company"
       ? Math.max(0, partnerObligations - (reservesByKind.partner || 0)) : 0;
-    const obligationLines = [
-      { key: "autonomous", label: "Parte dos profissionais autônomos (carteira deles)", amount: toSendTotal },
-      { key: "fees", label: "Taxas a pagar para a Zailom", amount: zailomTotal },
-      { key: "salary", label: "Salários dos funcionários fixos (reservado)", amount: reservesByKind.salary || 0 },
-      { key: "bills_reserved", label: "Contas da empresa reservadas", amount: reservesByKind.bill || 0 },
-      { key: "bills_pending", label: "Contas da empresa pendentes (ainda sem reserva)", amount: mode === "company" ? billsPending : 0 },
-      { key: "partner_reserved", label: "Pró-labore/lucro de sócios reservado", amount: reservesByKind.partner || 0 },
-      { key: "partner_pending", label: "Pró-labore/lucro de sócios confirmado a pagar", amount: partnerExtra },
-      { key: "pro_labore", label: "Pró-labore do mês ainda sem fechamento", amount: mode === "company" ? proLaboreObligation : 0 },
-      { key: "other_reserved", label: "Outras reservas com destinação", amount: Math.max(0, effectiveReserved - (reservesByKind.salary || 0) - (reservesByKind.bill || 0) - (reservesByKind.partner || 0)) },
-    ].filter((l) => l.amount > 0);
-    const obligations = obligationLines.reduce((sum, l) => sum + l.amount, 0);
+    type ObligationLine = { key: string; label: string; amount: number | null; status: "calculated" | "pending"; note?: string };
+    const known = (key: string, label: string, amount: number, note?: string): ObligationLine =>
+      ({ key, label, amount, status: "calculated", note });
+    const pending = (key: string, label: string): ObligationLine =>
+      ({ key, label, amount: null, status: "pending", note: "a calcular — fechar o mês" });
+    const otherReserved = Math.max(0, effectiveReserved - (reservesByKind.salary || 0) - (reservesByKind.bill || 0) - (reservesByKind.partner || 0));
+    // Linha a linha: fixo/conhecido entra no líquido; o que depende
+    // do fechamento do mês aparece como "a calcular" e torna o
+    // líquido parcial, sem inventar valor nem esconder a obrigação.
+    const obligationLines: ObligationLine[] = mode === "company" ? [
+      known("salary", "Salários dos funcionários fixos (fixo reservado)", reservesByKind.salary || 0),
+      ...(fixedEmployeeCount > 0 && !currentMonthClosed
+        ? [pending("salary_pending", "Salários — variáveis da folha do mês aberto")] : []),
+      known("bills", "Despesas/contas da empresa (reservadas e pendentes)",
+        (reservesByKind.bill || 0) + billsPending),
+      ...(!currentMonthClosed
+        ? [pending("bills_pending_month", "Despesas do mês ainda não fechadas")] : []),
+      known("partner", "Pró-labore fixo e lucro de sócios já fechado",
+        (reservesByKind.partner || 0) + partnerExtra + proLaboreObligation),
+      ...(hasPartnerQuota && !currentMonthClosed
+        ? [pending("profit_pending", "Distribuição de lucro dos sócios do mês aberto")] : []),
+      known("autonomous", "Parte dos profissionais autônomos (carteira deles)", toSendTotal),
+      known("fees", "Taxas a pagar para a Zailom", zailomTotal,
+        feeRule ? undefined : "sem regra definida"),
+      ...(otherReserved > 0 ? [known("other_reserved", "Outras reservas com destinação", otherReserved)] : []),
+    ] : [
+      known("autonomous", "Parte dos profissionais autônomos (carteira deles)", toSendTotal),
+      known("fees", "Taxas a pagar para a Zailom", zailomTotal),
+    ].filter((l) => (l.amount || 0) > 0);
+    const obligations = obligationLines.reduce((sum, l) => sum + (l.amount || 0), 0);
+    const netIsPartial = obligationLines.some((l) => l.status === "pending");
     const totalBalance = balances.available + (balances.company_balance || 0) + (balances.cash_on_hand || 0);
     // Valor líquido/livre total: saldo total registrado (Pay + conta
     // da empresa com Pix direto/cartão local + espécie) menos
@@ -679,13 +730,14 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
       participantsToReceive: groupPayoutParticipants(toReceivePending),
       obligations,
       obligationLines,
+      netIsPartial,
       partnerObligations: mode === "company" ? partnerObligations : 0,
       net,
       withdrawable,
       totalBalance,
       companyFreeBalance,
     };
-  }, [statement, payouts, mode, employee?.id, range.from, range.to, balances, feeRule, allTimeGross, sharePct, ledgerAvailable, reservesTotal, reservesByKind, partnerObligations, billsPending, proLaboreObligation]);
+  }, [statement, payouts, mode, employee?.id, range.from, range.to, balances, feeRule, allTimeGross, sharePct, ledgerAvailable, reservesTotal, reservesByKind, partnerObligations, billsPending, proLaboreObligation, fixedEmployeeCount, hasPartnerQuota, currentMonthClosed]);
 
 
   return {
@@ -716,6 +768,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
     participantsToReceive: computed.participantsToReceive,
     obligations: computed.obligations,
     obligationLines: computed.obligationLines,
+    netIsPartial: computed.netIsPartial,
     partnerObligations: computed.partnerObligations,
     net: computed.net,
     withdrawable: computed.withdrawable,
