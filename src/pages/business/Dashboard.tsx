@@ -340,32 +340,34 @@ export default function BusinessDashboard() {
             </Popover>
           )}
 
+          <span className="text-xs text-muted-foreground w-full">Vendas e recebido contam na data em que o cliente agendou/pagou. Atendimentos, status e comparecimento contam na data do procedimento.</span>
           <span className="text-xs text-muted-foreground ml-auto">
             {format(range.from, "dd/MM/yyyy")} – {format(range.to, "dd/MM/yyyy")}
           </span>
         </div>
 
-        {/* ══ GROUP 1 — Indicadores Principais ══ */}
+        {/* ══ GROUP 1 — Vendas no Período ══ */}
         <section>
           <SectionTitle icon={BarChart3}>Indicadores Principais</SectionTitle>
           {loading ? <SkeletonCards n={4} /> : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-              <StatCard title="Agendamentos" value={d.bookingsCount} description="pela data do atendimento" icon={CalendarIcon} />
-              <StatCard title="Receita" value={BRL(d.revenue)} description="confirmados + concluídos" icon={DollarSign} />
+              <StatCard title="Agendamentos Vendidos" value={d.salesCount} description="pela data em que o cliente agendou" icon={CalendarIcon} />
+              <StatCard title="Receita Vendida" value={BRL(d.revenue)} description="vendido no período, procedimento pode ser depois" icon={DollarSign} />
               <StatCard title="Novos Clientes" value={d.newClients} description="cadastrados no período" icon={Users} />
-              <StatCard title="Ticket Médio" value={BRL(d.avgTicket)} description="por atendimento" icon={TrendingUp} />
+              <StatCard title="Ticket Médio" value={BRL(d.avgTicket)} description="por agendamento vendido" icon={TrendingUp} />
             </div>
           )}
         </section>
 
         {/* ══ GROUP 2 — Operação ══ */}
         <section>
-          <SectionTitle icon={Settings2}>Operação</SectionTitle>
+          <SectionTitle icon={Settings2}>Atendimentos no Período</SectionTitle>
           {loading ? <SkeletonCards n={4} /> : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-              <StatCard title="Cancelamentos" value={d.cancellations} description="atendimento no período" icon={XCircle} iconColor="text-destructive" />
+              <StatCard title="Atendimentos Marcados" value={d.bookingsCount} description="procedimento marcado para o período" icon={CalendarIcon} />
+              <StatCard title="Cancelamentos" value={d.cancellations} description="procedimento era no período" icon={XCircle} iconColor="text-destructive" />
               <StatCard title="Taxa de Comparecimento" value={`${d.attendanceRate}%`} description="concluídos / (concluídos + não compareceu)" icon={CheckCircle} iconColor="text-green-500" />
-              <StatCard title="Novos Clientes" value={d.newClients} description="cadastrados no período" icon={Users} />
+              <StatCard title="Concluídos / Não Compareceu" value={`${d.completedCount} / ${d.noShowCount}`} description="procedimento no período" icon={Users} />
               <StatCard title="Tempo Médio" value={d.avgDurationMinutes > 0 ? `${d.avgDurationMinutes} min` : "—"} description="dos atendimentos concluídos" icon={Clock} />
             </div>
           )}
@@ -373,16 +375,16 @@ export default function BusinessDashboard() {
 
         {/* ══ GROUP 3 — Financeiro ══ */}
         {loading ? (
-          <section><SectionTitle icon={CreditCard}>Financeiro — Formas de Pagamento</SectionTitle><SkeletonCards n={3} /></section>
+          <section><SectionTitle icon={CreditCard}>Financeiro — Recebido Líquido no Período</SectionTitle><SkeletonCards n={3} /></section>
         ) : (
           <MetricGroup
             title={<SectionTitle icon={CreditCard}>Financeiro — Formas de Pagamento</SectionTitle>}
             storageKey="financeiro"
             numbers={
               <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                <StatCard title="Recebido via Pix" value={BRL(d.receivedPix)} description="pagamentos Pix no período" icon={Wallet} iconColor="text-green-400" />
-                <StatCard title="Recebido via Cartão" value={BRL(d.receivedCard)} description="crédito / débito" icon={CreditCard} iconColor="text-blue-400" />
-                <StatCard title="Recebido em Dinheiro" value={BRL(d.receivedCash)} description="pagamentos em espécie" icon={Banknote} iconColor="text-yellow-400" />
+                <StatCard title="Recebido via Pix" value={BRL(d.receivedPix)} description="pela data do pagamento" icon={Wallet} iconColor="text-green-400" />
+                <StatCard title="Recebido via Cartão" value={BRL(d.receivedCard)} description="pela data do pagamento" icon={CreditCard} iconColor="text-blue-400" />
+                <StatCard title="Recebido em Dinheiro" value={BRL(d.receivedCash)} description="pela data do pagamento" icon={Banknote} iconColor="text-yellow-400" />
               </div>
             }
             chart={
@@ -405,7 +407,7 @@ export default function BusinessDashboard() {
           <SectionTitle icon={Handshake}>Parte dos Autônomos</SectionTitle>
           {loading ? <SkeletonCards n={3} /> : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <StatCard title="Parte dos Autônomos" value={BRL(d.toRepayAutonomous)} description="creditada na carteira de cada autônomo pela divisão do Zailom Pay" icon={DollarSign} iconColor="text-orange-400" />
+              <StatCard title="Parte dos Autônomos" value={BRL(d.toRepayAutonomous)} description="das vendas do período, pela divisão do Zailom Pay" icon={DollarSign} iconColor="text-orange-400" />
               <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20">
                 <CardHeader className="pb-2">
                   <CardTitle className="text-sm font-medium">Saldo Líquido Estimado</CardTitle>
@@ -413,7 +415,7 @@ export default function BusinessDashboard() {
                 <CardContent className="space-y-1">
                   <div className="text-2xl font-bold text-gradient">{BRL(netBalance)}</div>
                   <div className="text-xs text-muted-foreground space-y-0.5 pt-1">
-                    <div>Receita: {BRL(d.revenue)}</div>
+                    <div>Receita vendida: {BRL(d.revenue)}</div>
                     <div>Parte dos autônomos: − {BRL(d.toRepayAutonomous)}</div>
                     <div className="font-medium text-foreground">Saldo: {BRL(netBalance)}</div>
                   </div>
@@ -424,7 +426,7 @@ export default function BusinessDashboard() {
           )}
         </section>
 
-        {/* ══ GROUP 5 — Status dos Agendamentos ══ */}
+        {/* ══ GROUP 5 — Status dos Atendimentos do Período ══ */}
         {loading ? (
           <section><SectionTitle icon={ListChecks}>Status dos Agendamentos</SectionTitle><SkeletonCards n={6} /></section>
         ) : (() => {
@@ -471,13 +473,13 @@ export default function BusinessDashboard() {
             numbers={
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
                 <StatCard
-                  title="Maior Faturamento"
+                  title="Maior Faturamento Vendido"
                   value={d.topEmployeeByRevenue?.name ?? "—"}
                   description={d.topEmployeeByRevenue ? BRL(d.topEmployeeByRevenue.value) : "sem dados"}
                   icon={TrendingUp}
                 />
                 <StatCard
-                  title="Mais Atendimentos"
+                  title="Mais Atendimentos Marcados"
                   value={d.topEmployeeByCount?.name ?? "—"}
                   description={d.topEmployeeByCount ? `${d.topEmployeeByCount.count} atendimentos` : "sem dados"}
                   icon={Users}
@@ -501,11 +503,11 @@ export default function BusinessDashboard() {
               d.employeesByRevenue.length ? (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   <div>
-                    <p className="text-sm text-muted-foreground mb-2 px-1">Faturamento por profissional</p>
+                    <p className="text-sm text-muted-foreground mb-2 px-1">Faturamento vendido por profissional</p>
                     <BarRanking data={d.employeesByRevenue} layout="vertical" valueFormatter={BRL} />
                   </div>
                   <div>
-                    <p className="text-sm text-muted-foreground mb-2 px-1">Atendimentos por profissional</p>
+                    <p className="text-sm text-muted-foreground mb-2 px-1">Atendimentos marcados por profissional</p>
                     <BarRanking data={d.employeesByCount} layout="vertical" color="#10b981" />
                   </div>
                 </div>
@@ -526,14 +528,14 @@ export default function BusinessDashboard() {
                 <StatCard
                   title="Serviço Mais Vendido"
                   value={d.mostSoldService?.name ?? "—"}
-                  description={d.mostSoldService ? `${d.mostSoldService.count} agendamentos` : "sem dados no período"}
+                  description={d.mostSoldService ? `${d.mostSoldService.count} vendidos no período` : "sem vendas no período"}
                   icon={Scissors}
                   iconColor="text-green-400"
                 />
                 <StatCard
                   title="Serviço Menos Vendido"
                   value={d.leastSoldService?.name ?? "—"}
-                  description={d.leastSoldService ? `${d.leastSoldService.count} agendamentos` : "sem dados no período"}
+                  description={d.leastSoldService ? `${d.leastSoldService.count} vendidos no período` : "sem vendas no período"}
                   icon={Scissors}
                   iconColor="text-muted-foreground"
                 />
@@ -557,23 +559,23 @@ export default function BusinessDashboard() {
             numbers={
               <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
                 <StatCard
-                  title="Cliente que Mais Gastou"
+                  title="Cliente que Mais Comprou"
                   value={d.topSpender?.name ?? "—"}
-                  description={d.topSpender ? BRL(d.topSpender.value) : "sem dados no período"}
+                  description={d.topSpender ? `${BRL(d.topSpender.value)} em compras no período` : "sem compras no período"}
                   icon={DollarSign}
                   iconColor="text-yellow-400"
                 />
                 <StatCard
                   title="Cliente Mais Frequente"
                   value={d.mostFrequent?.name ?? "—"}
-                  description={d.mostFrequent ? `${d.mostFrequent.count} visitas` : "sem dados no período"}
+                  description={d.mostFrequent ? `${d.mostFrequent.count} atendimentos marcados no período` : "sem atendimentos no período"}
                   icon={Star}
                   iconColor="text-primary"
                 />
                 <StatCard
                   title="Clientes Inativos"
                   value={d.inactiveClients}
-                  description={`sem visitas há mais de 60 dias`}
+                  description={`sem atendimento concluído há mais de 60 dias`}
                   icon={UserX}
                   iconColor="text-destructive"
                 />
@@ -583,11 +585,11 @@ export default function BusinessDashboard() {
               d.clientsBySpending.length ? (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   <div>
-                    <p className="text-sm text-muted-foreground mb-2 px-1">Top gastadores</p>
+                    <p className="text-sm text-muted-foreground mb-2 px-1">Top compradores no período</p>
                     <BarRanking data={d.clientsBySpending} layout="vertical" valueFormatter={BRL} />
                   </div>
                   <div>
-                    <p className="text-sm text-muted-foreground mb-2 px-1">Mais frequentes</p>
+                    <p className="text-sm text-muted-foreground mb-2 px-1">Atendimentos marcados no período</p>
                     <BarRanking data={d.clientsByFrequency} layout="vertical" color="#f59e0b" />
                   </div>
                 </div>

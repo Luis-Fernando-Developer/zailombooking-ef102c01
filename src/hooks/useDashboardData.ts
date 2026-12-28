@@ -8,9 +8,13 @@ export interface DateRange {
 }
 
 export interface DashboardData {
-  // Group 1
-  bookingsCount: number;
+  // Vendas: pela data em que o cliente agendou (created_at)
+  salesCount: number;
   revenue: number;
+  // Atendimentos: pela data do procedimento (booking_date)
+  bookingsCount: number;
+  completedCount: number;
+  noShowCount: number;
   newClients: number;
   avgTicket: number;
   // Group 2
@@ -45,7 +49,10 @@ export interface DashboardData {
 }
 
 const empty: DashboardData = {
+  salesCount: 0,
   bookingsCount: 0,
+  completedCount: 0,
+  noShowCount: 0,
   revenue: 0,
   newClients: 0,
   avgTicket: 0,
@@ -104,22 +111,38 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
       const to = fmt(range.to);
 
       try {
+        const bookingSelect =
+          "id, client_id, booking_status, created_at, booking_date, duration_minutes, total_price, price, service:services(name, price), combo:service_combos(name), employee:employees(id, name, employee_type), client:clients(name)";
+        const cutoffDate = new Date();
+        cutoffDate.setDate(cutoffDate.getDate() - INACTIVE_DAYS);
         const [
+          salesRes,
           bookingsRes,
+          paymentsRes,
           clientsRes,
           absencesRes,
           reallocRes,
           payoutSettingsRes,
+          allClientsRes,
+          recentCompletedRes,
         ] = await Promise.all([
-          // All bookings in range with joins
-          supabase
-            .from("bookings")
-            .select(
-              "id, booking_status, start_time, end_time, booking_date, duration_minutes, total_price, price, payment_method, local_payment_method, service:services(name, price), combo:service_combos(name), employee:employees(id, name, employee_type)"
-            )
+          // VENDAS: agendamentos criados no período (cliente agendou/
+          // pagou nesse dia, mesmo que o procedimento seja depois).
+          supabase.from("bookings").select(bookingSelect)
             .eq("company_id", companyId)
-            .gte("booking_date", from)
-            .lte("booking_date", to)
+            .gte("created_at", dayStart(from)).lte("created_at", dayEnd(to))
+            .range(0, 9999),
+          // ATENDIMENTOS: procedimento marcado para o período.
+          supabase.from("bookings").select(bookingSelect)
+            .eq("company_id", companyId)
+            .gte("booking_date", from).lte("booking_date", to)
+            .range(0, 9999),
+          // RECEBIDO: pagamento confirmado no período (paid_at; sem
+          // paid_at, created_at), vinculado a agendamento.
+          supabase.from("booking_payments")
+            .select("method, amount, status, refund_status, booking_id, paid_at, created_at")
+            .eq("company_id", companyId).not("booking_id", "is", null)
+            .or(`and(paid_at.gte.${dayStart(from)},paid_at.lte.${dayEnd(to)}),and(paid_at.is.null,created_at.gte.${dayStart(from)},created_at.lte.${dayEnd(to)})`)
             .range(0, 9999),
 
           // Clients created in period
@@ -154,23 +177,28 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
             .select("autonomous_share_pct")
             .eq("company_id", companyId)
             .maybeSingle(),
+          supabase.from("clients").select("id").eq("company_id", companyId).range(0, 9999),
+          supabase.from("bookings").select("client_id").eq("company_id", companyId)
+            .eq("booking_status", "completed")
+            .gte("booking_date", fmt(cutoffDate)).lte("booking_date", fmt(new Date()))
+            .range(0, 9999),
         ]);
 
         if (cancelled) return;
 
-        const bookings: any[] = bookingsRes.data ?? [];
+        const bookings: any[] = bookingsRes.data ?? []; // procedimento
+        const sales: any[] = salesRes.data ?? []; // criados no período
         if (bookingsRes.error) console.error("bookings error", bookingsRes.error);
-
-        // -- Group 1 --
-        const activeBookings = bookings.filter((b) =>
-          ["confirmed", "completed"].includes(b.booking_status)
-        );
-        const revenue = activeBookings.reduce((s, b) => s + bookingValue(b), 0);
+        if (salesRes.error) console.error("sales error", salesRes.error);
+        const isActive = (b: any) => ["confirmed", "in_progress", "completed"].includes(b.booking_status);
+        const activeSales = sales.filter(isActive);
+        const activeBookings = bookings.filter(isActive);
+        const revenue = activeSales.reduce((s, b) => s + bookingValue(b), 0);
         const completedCount = bookings.filter(
           (b) => b.booking_status === "completed"
         ).length;
         const avgTicket =
-          activeBookings.length > 0 ? revenue / activeBookings.length : 0;
+          activeSales.length > 0 ? revenue / activeSales.length : 0;
 
         // -- Group 2 --
         const cancelledCount = bookings.filter(
@@ -202,15 +230,8 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
         // cash/card...), status confirmed/refunded/pending. Só conta
         // confirmado e não estornado, vinculado a agendamento (hold
         // sem booking_id não é receita), pela data do pagamento.
-        const { data: pmts, error: pmtsError } = await supabase
-          .from("booking_payments")
-          .select("method, amount, status, refund_status, booking_id, paid_at, created_at")
-          .eq("company_id", companyId)
-          .not("booking_id", "is", null)
-          .gte("created_at", dayStart(from))
-          .lte("created_at", dayEnd(to))
-          .range(0, 9999);
-        if (pmtsError) console.error("booking_payments error", pmtsError);
+        const pmts = paymentsRes.data;
+        if (paymentsRes.error) console.error("booking_payments error", paymentsRes.error);
         for (const p of (pmts ?? []) as any[]) {
           if (p.status !== "confirmed" || p.refund_status === "refunded") continue;
           const amt = Number(p.amount ?? 0);
@@ -229,7 +250,7 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
         // parte do autônomo; a empresa não recebe repasse de autônomo.
         const sharePct = Number((payoutSettingsRes as any)?.data?.autonomous_share_pct ?? 95);
         let toRepay = 0;
-        for (const b of activeBookings) {
+        for (const b of activeSales) {
           const emp = b.employee as any;
           if (!emp || emp.employee_type !== "autonomo") continue;
           const price = bookingValue(b);
@@ -246,15 +267,17 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
         // -- Group 6: team --
         const empRevMap: Record<string, { name: string; value: number }> = {};
         const empCntMap: Record<string, { name: string; count: number }> = {};
+        for (const b of activeSales) {
+          const emp = b.employee as any;
+          if (!emp) continue;
+          if (!empRevMap[emp.id]) empRevMap[emp.id] = { name: emp.name, value: 0 };
+          empRevMap[emp.id].value += bookingValue(b);
+        }
         for (const b of activeBookings) {
           const emp = b.employee as any;
           if (!emp) continue;
-          const id = emp.id;
-          const price = bookingValue(b);
-          if (!empRevMap[id]) empRevMap[id] = { name: emp.name, value: 0 };
-          empRevMap[id].value += price;
-          if (!empCntMap[id]) empCntMap[id] = { name: emp.name, count: 0 };
-          empCntMap[id].count += 1;
+          if (!empCntMap[emp.id]) empCntMap[emp.id] = { name: emp.name, count: 0 };
+          empCntMap[emp.id].count += 1;
         }
         const empRevSorted = Object.values(empRevMap).sort((a, b) => b.value - a.value);
         const empCntSorted = Object.values(empCntMap).sort((a, b) => b.count - a.count);
@@ -268,7 +291,7 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
 
         // -- Group 7: services --
         const svcMap: Record<string, { name: string; count: number }> = {};
-        for (const b of activeBookings) {
+        for (const b of activeSales) {
           const key = (b.combo as any)?.name || (b.service as any)?.name;
           if (!key) continue;
           if (!svcMap[key]) svcMap[key] = { name: key, count: 0 };
@@ -284,26 +307,16 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
         const clientSpend: Record<string, { name: string; value: number }> = {};
         const clientFreq: Record<string, { name: string; count: number }> = {};
 
-        // We need client info from bookings — re-query with client join
-        const { data: clientBookings } = await supabase
-          .from("bookings")
-          .select(
-            "client_id, booking_status, total_price, price, service:services(price), client:clients(name)"
-          )
-          .eq("company_id", companyId)
-          .gte("booking_date", from)
-          .lte("booking_date", to)
-          .in("booking_status", ["confirmed", "completed"]);
-
-        for (const b of clientBookings ?? []) {
-          const cid = (b as any).client_id;
-          const cname = (b as any).client?.name ?? "—";
-          const price = bookingValue(b);
-          if (!clientSpend[cid])
-            clientSpend[cid] = { name: cname, value: 0 };
-          clientSpend[cid].value += price;
-          if (!clientFreq[cid])
-            clientFreq[cid] = { name: cname, count: 0 };
+        for (const b of activeSales) {
+          const cid = b.client_id; if (!cid) continue;
+          const cname = b.client?.name ?? "—";
+          if (!clientSpend[cid]) clientSpend[cid] = { name: cname, value: 0 };
+          clientSpend[cid].value += bookingValue(b);
+        }
+        for (const b of activeBookings) {
+          const cid = b.client_id; if (!cid) continue;
+          const cname = b.client?.name ?? "—";
+          if (!clientFreq[cid]) clientFreq[cid] = { name: cname, count: 0 };
           clientFreq[cid].count += 1;
         }
 
@@ -314,22 +327,16 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
         const clientsBySpending = spendSorted.slice(0, 8).map((c) => ({ name: c.name, value: c.value }));
         const clientsByFrequency = freqSorted.slice(0, 8).map((c) => ({ name: c.name, value: c.count }));
 
-        // Inactive: clients whose last booking is > INACTIVE_DAYS ago
-        const cutoff = new Date();
-        cutoff.setDate(cutoff.getDate() - INACTIVE_DAYS);
-        const cutoffStr = fmt(cutoff);
-        const [{ data: allClients }, { data: recentBookings }] = await Promise.all([
-          supabase.from("clients").select("id").eq("company_id", companyId).range(0, 9999),
-          supabase.from("bookings").select("client_id").eq("company_id", companyId)
-            .gte("booking_date", cutoffStr).range(0, 9999),
-        ]);
-        const recentClientIds = new Set((recentBookings ?? []).map((b: any) => b.client_id));
-        const inactiveClients = (allClients ?? []).filter((c: any) => !recentClientIds.has(c.id)).length;
+        const recentClientIds = new Set((recentCompletedRes.data ?? []).map((b: any) => b.client_id));
+        const inactiveClients = (allClientsRes.data ?? []).filter((c: any) => !recentClientIds.has(c.id)).length;
 
         if (cancelled) return;
 
         setData({
+          salesCount: activeSales.length,
           bookingsCount: bookings.length,
+          completedCount,
+          noShowCount: noShow,
           revenue,
           newClients: (clientsRes.data ?? []).length,
           avgTicket,
