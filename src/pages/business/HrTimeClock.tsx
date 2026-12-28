@@ -895,7 +895,7 @@ export default function HrTimeClock() {
       userRole={isAdministrator ? "owner" : userRole}
       currentUser={currentUser as never}
     >
-      <div className="w-full space-y-6 p-4 sm:p-6 lg:px-10">
+      <div className="w-full min-w-0 max-w-full space-y-6 overflow-x-clip p-4 sm:p-6 lg:px-10">
         <HrTabs companySlug={company.slug} companyId={company.id} currentUser={currentUser} isAdministrator={isAdministrator} />
         <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
           <div>
@@ -940,10 +940,11 @@ export default function HrTimeClock() {
           </Card>
         )}
 
-        <div className="flex flex-wrap items-end gap-3">
-          <div className="min-w-0 flex-1 basis-32 space-y-1 sm:flex-none">
+        <div className="grid w-full min-w-0 max-w-full grid-cols-2 items-end gap-3 sm:flex sm:flex-wrap">
+          <div className="min-w-0 space-y-1 sm:w-40 sm:flex-none">
             <Label className="text-xs text-muted-foreground">Início</Label>
             <Input
+              className="w-full min-w-0 max-w-full"
               type="date"
               value={periodStart}
               onChange={(e) => {
@@ -952,9 +953,10 @@ export default function HrTimeClock() {
               }}
             />
           </div>
-          <div className="min-w-0 flex-1 basis-32 space-y-1 sm:flex-none">
+          <div className="min-w-0 space-y-1 sm:w-40 sm:flex-none">
             <Label className="text-xs text-muted-foreground">Fim</Label>
             <Input
+              className="w-full min-w-0 max-w-full"
               type="date"
               value={periodEnd}
               onChange={(e) => {
@@ -963,10 +965,10 @@ export default function HrTimeClock() {
               }}
             />
           </div>
-          <div className="max-w-full space-y-1">
+          <div className="col-span-2 min-w-0 max-w-full space-y-1 sm:col-span-1 sm:w-56">
             <Label className="text-xs text-muted-foreground">Colaborador</Label>
             <Select value={employeeFilter} onValueChange={setEmployeeFilter}>
-              <SelectTrigger className="w-56 max-w-full">
+              <SelectTrigger className="w-full min-w-0 max-w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -981,7 +983,7 @@ export default function HrTimeClock() {
           </div>
         </div>
 
-        <Tabs defaultValue="today">
+        <Tabs defaultValue="today" className="min-w-0 max-w-full">
           <TabsList className="flex h-auto max-w-full flex-wrap justify-start">
             <TabsTrigger value="today">{tabLabel}</TabsTrigger>
             <TabsTrigger value="mirror">Espelho e resumo</TabsTrigger>
