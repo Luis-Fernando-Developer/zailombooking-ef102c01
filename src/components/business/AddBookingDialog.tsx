@@ -29,9 +29,10 @@ interface Combo {
   id: string;
   name: string;
   price: number;
-  service_combo_items: { 
-    service_id: string; 
-    services: { duration_minutes: number }[]; 
+  total_duration_minutes?: number | null;
+  service_combo_items: {
+    service_id: string;
+    service?: { name?: string; duration_minutes: number } | null;
   }[];
 }
 
@@ -119,21 +120,48 @@ export function AddBookingDialog({ companyId, companySlug, companyName, onBookin
           .from('services')
           .select('id, name, price, duration_minutes')
           .eq('company_id', companyId)
-          .eq('is_active', true),
+          .eq('is_active', true)
+          .order('name'),
+        // service_combo_items NÃO tem FK para services no banco vivo:
+        // embutir services(...) retorna PGRST200 e a lista vinha vazia
+        // em silêncio. Mesmo padrão da landing: itens crus + mapa local.
         supabase
           .from('service_combos')
-          .select(`
-            id, name, price,
-            service_combo_items(service_id, services(duration_minutes))
-          `)
+          .select('id, name, price, total_duration_minutes, items:service_combo_items(service_id)')
           .eq('company_id', companyId)
           .eq('is_active', true)
+          .order('name')
       ]);
+      if (servicesRes.error) throw servicesRes.error;
+      if (combosRes.error) throw combosRes.error;
 
-      setServices(servicesRes.data || []);
-      setCombos((combosRes.data as any) || []);
+      const serviceRows = servicesRes.data || [];
+      setServices(serviceRows);
+      const byId = new Map(serviceRows.map((sv: any) => [sv.id, sv]));
+      // Item pode apontar para serviço inativo: busca durações faltantes.
+      const missingIds = Array.from(new Set(
+        (combosRes.data || []).flatMap((c: any) => (c.items || []).map((i: any) => i.service_id))
+          .filter((id: string) => id && !byId.has(id))
+      ));
+      if (missingIds.length > 0) {
+        const { data: extra } = await supabase
+          .from('services').select('id, name, price, duration_minutes').in('id', missingIds);
+        (extra || []).forEach((sv: any) => byId.set(sv.id, sv));
+      }
+      setCombos((combosRes.data || [])
+        .map((c: any) => ({
+          ...c,
+          service_combo_items: (c.items || []).map((i: any) => ({
+            service_id: i.service_id,
+            service: byId.get(i.service_id)
+              ? { name: byId.get(i.service_id).name, duration_minutes: byId.get(i.service_id).duration_minutes }
+              : null,
+          })),
+        }))
+        .filter((c: any) => c.service_combo_items.length > 0));
     } catch (error) {
       console.error('Error fetching services/combos:', error);
+      toast({ title: 'Não foi possível carregar serviços e combos', description: 'Feche e abra de novo. Se continuar, avise o suporte.', variant: 'destructive' });
     } finally {
       setLoadingData(false);
     }
@@ -596,7 +624,10 @@ export function AddBookingDialog({ companyId, companySlug, companyName, onBookin
                               <div>
                                 <p className="font-medium">{combo.name}</p>
                                 <p className="text-sm text-muted-foreground">
-                                  {totalDuration} min
+                                  Combo · {totalDuration} min
+                                  {combo.service_combo_items.map(i => i.service?.name).filter(Boolean).length > 0
+                                    ? ` · ${combo.service_combo_items.map(i => i.service?.name).filter(Boolean).join(' + ')}`
+                                    : ''}
                                 </p>
                               </div>
                               <p className="font-semibold text-primary">
@@ -770,6 +801,10 @@ export function AddBookingDialog({ companyId, companySlug, companyName, onBookin
                 <p className="text-sm">
                   <span className="text-muted-foreground">Horário:</span>{' '}
                   <span className="font-medium">{selectedTime}</span>
+                </p>
+                <p className="text-sm">
+                  <span className="text-muted-foreground">Duração:</span>{' '}
+                  <span className="font-medium">{getSelectedServiceDetails()?.duration} min</span>
                 </p>
                 <p className="text-sm">
                   <span className="text-muted-foreground">Valor:</span>{' '}

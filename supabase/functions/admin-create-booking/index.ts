@@ -476,11 +476,53 @@ serve(async (req) => {
     const normalizedBookingTime = normalizeTime(booking_time)
     if (!normalizedBookingTime) throw new Error('Horário do agendamento inválido')
 
+    // Preço/duração são derivados do banco, nunca do payload: combo
+    // soma as durações atuais dos itens e usa o preço do combo; serviço
+    // usa preço/duração cadastrados. Combo grava service_id null (padrão
+    // da landing) e a disponibilidade usa o primeiro item.
+    let effectiveServiceId: string | null = service_id ?? null
+    let availabilityServiceId: string | null = service_id ?? null
+    let effectiveDuration = Number(duration_minutes) || 0
+    let effectivePrice = Number(price) || 0
+    let offeringName = ''
+    if (combo_id) {
+      const { data: combo, error: comboErr } = await supabaseClient
+        .from('service_combos')
+        .select('id, name, price, total_duration_minutes, items:service_combo_items(service_id)')
+        .eq('id', combo_id).eq('company_id', company_id).eq('is_active', true)
+        .maybeSingle()
+      if (comboErr) throw comboErr
+      const itemIds = ((combo as any)?.items ?? []).map((i: any) => i.service_id).filter(Boolean)
+      if (!combo || itemIds.length === 0) throw new Error('Combo não encontrado ou sem serviços.')
+      const { data: itemServices, error: itemErr } = await supabaseClient
+        .from('services').select('id, duration_minutes').in('id', itemIds)
+      if (itemErr) throw itemErr
+      const sum = (itemServices ?? []).reduce((acc: number, sv: any) => acc + (Number(sv.duration_minutes) || 0), 0)
+      effectiveDuration = sum > 0 ? sum : (Number((combo as any).total_duration_minutes) || 0)
+      if (effectiveDuration <= 0) throw new Error('Combo sem duração válida.')
+      effectivePrice = Number((combo as any).price) || 0
+      offeringName = (combo as any).name ?? ''
+      effectiveServiceId = null
+      availabilityServiceId = itemIds[0]
+    } else if (service_id) {
+      const { data: service, error: serviceErr } = await supabaseClient
+        .from('services').select('id, name, price, duration_minutes')
+        .eq('id', service_id).eq('company_id', company_id).eq('is_active', true)
+        .maybeSingle()
+      if (serviceErr) throw serviceErr
+      if (!service) throw new Error('Serviço não encontrado.')
+      effectiveDuration = Number((service as any).duration_minutes) || effectiveDuration
+      effectivePrice = Number((service as any).price) || 0
+      offeringName = (service as any).name ?? ''
+    } else {
+      throw new Error('Selecione um serviço ou combo.')
+    }
+
     // Gate único de disponibilidade: mesma fonte usada pelo GET de slots.
     const { data: availabilityRows, error: gateErr } = await supabaseClient.rpc('get_available_slots', {
       p_company: company_id,
       p_employee: employee_id,
-      p_service: service_id,
+      p_service: availabilityServiceId,
       p_date: normalizedBookingDate,
       p_ignore_min_advance: true,
     })
@@ -493,12 +535,31 @@ serve(async (req) => {
       throw new Error(`Horário indisponível (${availability.reason ?? 'slot_not_returned_by_get_available_slots'}). Slots disponíveis: ${availability.slots.join(', ') || 'nenhum'}`)
     }
 
+    // Combo dura mais que o primeiro serviço: confere sobreposição da
+    // duração inteira contra agendamentos ativos do profissional.
+    {
+      const startMs = new Date(`${normalizedBookingDate}T${normalizedBookingTime}:00-03:00`).getTime()
+      const endMs = startMs + effectiveDuration * 60000
+      const { data: overlapping, error: overlapErr } = await supabaseClient
+        .from('bookings')
+        .select('id, start_time, end_time, booking_status')
+        .eq('company_id', company_id).eq('employee_id', employee_id)
+        .lt('start_time', new Date(endMs).toISOString())
+        .gt('end_time', new Date(startMs).toISOString())
+        .not('booking_status', 'in', '(cancelled,no_show)')
+        .limit(1)
+      if (overlapErr) throw overlapErr
+      if ((overlapping ?? []).length > 0) {
+        throw new Error('Horário indisponível para a duração completa deste serviço/combo. Escolha outro horário.')
+      }
+    }
+
 
     // bookings.start_time / end_time são timestamptz — precisam ser construídos
     // a partir de booking_date + HH:MM no fuso America/Sao_Paulo (-03:00).
     const startIso = `${normalizedBookingDate}T${normalizedBookingTime}:00-03:00`
     const endIso = new Date(
-      new Date(startIso).getTime() + (duration_minutes ?? 30) * 60000
+      new Date(startIso).getTime() + effectiveDuration * 60000
     ).toISOString()
 
     const { data: bookingData, error: bookingError } = await supabaseClient
@@ -506,14 +567,16 @@ serve(async (req) => {
       .insert({
         company_id,
         client_id: clientId,
-        service_id,
+        service_id: effectiveServiceId,
+        combo_id: combo_id ?? null,
         employee_id,
         booking_date: normalizedBookingDate,
         booking_time: `${normalizedBookingTime}:00`,
         start_time: startIso,
         end_time: endIso,
-        duration_minutes,
-        price: price,
+        duration_minutes: effectiveDuration,
+        price: effectivePrice,
+        total_price: effectivePrice,
         booking_status: bookingStatus,
         payment_status: paymentStatus,
         created_source: 'business_panel'
@@ -522,13 +585,6 @@ serve(async (req) => {
       .single()
 
     if (bookingError) throw bookingError
-
-    if (combo_id && combo_items && Array.isArray(combo_items)) {
-       await supabaseClient
-        .from('bookings')
-        .update({ combo_id })
-        .eq('id', bookingData.id)
-    }
 
     // WhatsApp notification (best-effort) --------------------------------
     let waDebug: any = { attempted: false }
@@ -552,7 +608,7 @@ serve(async (req) => {
         const vars = {
           client_name: (clientRow as any)?.name ?? client_name ?? '',
           company_name: (companyRow as any)?.name ?? '',
-          service_name: (serviceRow as any)?.name ?? '',
+          service_name: offeringName || ((serviceRow as any)?.name ?? ''),
           employee_name: (employeeRow as any)?.name ?? '',
           date: dateBR,
           time: normalizedBookingTime,
