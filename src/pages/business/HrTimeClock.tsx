@@ -1853,6 +1853,12 @@ export default function HrTimeClock() {
                     </div>
                   );
                 })}
+                {Object.keys(adjustSuggestions).length === 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    Sem escala neste dia (folga ou sem programação): os quatro
+                    campos continuam editáveis — preencha só se ele trabalhou.
+                  </p>
+                )}
                 <p className="text-xs text-muted-foreground">
                   Plantão noturno: volta/saída depois da meia-noite ficam com
                   a data do dia seguinte no próprio campo. Esqueceu a volta,
@@ -1882,8 +1888,11 @@ export default function HrTimeClock() {
                       <p className="font-medium">
                         {ADJUSTMENT_LABEL[item.adjustment_type]} —{" "}
                         {ADJUST_FIELD_LABEL[item.punch_type]}
+                        {item.original_punched_at
+                          ? ` — original ${formatTime(item.original_punched_at)}`
+                          : ""}
                         {item.corrected_punched_at
-                          ? ` às ${formatTime(item.corrected_punched_at)}`
+                          ? ` → ${formatTime(item.corrected_punched_at)}`
                           : ""}
                       </p>
                       <p className="break-words text-muted-foreground">{item.reason}</p>
