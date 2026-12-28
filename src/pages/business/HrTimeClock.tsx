@@ -479,9 +479,20 @@ export default function HrTimeClock() {
   );
 
   const today = todaySaoPaulo();
+  // A aba do dia segue o filtro: período de um dia só (ex.: 24/12 a
+  // 24/12) mostra aquele dia, não hoje; período passado mostra o
+  // último dia dele; período que inclui hoje mostra hoje.
+  const selectedDay =
+    periodStart === periodEnd
+      ? periodStart
+      : periodEnd < today
+        ? periodEnd
+        : periodStart > today
+          ? periodStart
+          : today;
   const todaySummaries = useMemo(
-    () => summaries.filter((s) => s.work_date === today),
-    [summaries, today],
+    () => summaries.filter((s) => s.work_date === selectedDay),
+    [summaries, selectedDay],
   );
   const filteredSummaries = useMemo(
     () => summaries.filter((s) => employeeFilter === "all" || s.employee_id === employeeFilter),
@@ -962,7 +973,7 @@ export default function HrTimeClock() {
 
         <Tabs defaultValue="today">
           <TabsList className="flex h-auto max-w-full flex-wrap justify-start">
-            <TabsTrigger value="today">Hoje</TabsTrigger>
+            <TabsTrigger value="today">{selectedDay === today ? "Hoje" : "Dia selecionado"}</TabsTrigger>
             <TabsTrigger value="mirror">Espelho e resumo</TabsTrigger>
             <TabsTrigger value="devices">Aparelhos e PINs</TabsTrigger>
             <TabsTrigger value="closing">Fechamento</TabsTrigger>
@@ -973,7 +984,7 @@ export default function HrTimeClock() {
           <TabsContent value="today">
             <Card>
               <CardHeader className="px-4 sm:px-6">
-                <CardTitle>Hoje ({formatDateBR(today)})</CardTitle>
+                <CardTitle>{selectedDay === today ? "Hoje" : "Dia selecionado"} ({formatDateBR(selectedDay)})</CardTitle>
                 <CardDescription>
                   Quem entrou, quem está em intervalo, quem já saiu e quem faltou ou atrasou.
                 </CardDescription>

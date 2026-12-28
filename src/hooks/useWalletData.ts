@@ -126,6 +126,9 @@ export interface WalletData {
   /** Saldo total registrado menos obrigacoes (contas/folha etc.). */
   companyFreeBalance: number;
   statement: LedgerRow[];
+  /** Pagamentos online confirmados sem agendamento vinculado: nao e
+   *  receita nem saldo sacavel ate vincular/estornar. */
+  unlinkedPayments: { count: number; total: number };
   refresh: () => Promise<void>;
 }
 
@@ -176,6 +179,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
   const [proLaboreObligation, setProLaboreObligation] = useState(0);
   const [partnerObligations, setPartnerObligations] = useState(0);
   const [allTimeGross, setAllTimeGross] = useState(0);
+  const [unlinkedPayments, setUnlinkedPayments] = useState({ count: 0, total: 0 });
   const [reloadKey, setReloadKey] = useState(0);
 
   const sharePct = num(settings?.autonomous_share_pct ?? 95);
@@ -315,9 +319,16 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
         const mine = (_p: any) => mode === "company";
 
         // Bruto acumulado (sem filtro de período): base da taxa Zailom a pagar.
+        const unlinked = payRows.filter(
+          (p) => CONFIRMED.includes(String(p.status).toLowerCase()) && mine(p) && p.provider !== "local" && !p.booking_id
+        );
+        setUnlinkedPayments({
+          count: unlinked.length,
+          total: unlinked.reduce((s, p) => s + num(p.amount), 0),
+        });
         setAllTimeGross(
           payRows
-            .filter((p) => CONFIRMED.includes(String(p.status).toLowerCase()) && mine(p) && p.provider !== "local")
+            .filter((p) => CONFIRMED.includes(String(p.status).toLowerCase()) && mine(p) && p.provider !== "local" && p.booking_id)
             .reduce((s, p) => s + num(p.amount), 0)
         );
 
@@ -350,7 +361,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
               (supabase as any).from("wallet_balances").select("pending,available,reserved,blocked,in_transit,cash_on_hand,company_balance").eq("wallet_id", walletId).maybeSingle(),
               (supabase as any)
                 .from("wallet_ledger_entries")
-                .select("id,entry_date,description,category,direction,amount,source_type,occurred_at")
+                .select("id,entry_date,description,category,direction,amount,source_type,occurred_at,booking_id")
                 .eq("wallet_id", walletId)
                 .gte("entry_date", range.from)
                 .lte("entry_date", range.to)
@@ -360,7 +371,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
             if (bal) {
               setBalances({
                 pending: num(bal.pending),
-                available: num(bal.available),
+                available: num(bal.available) - unlinked.reduce((sum, p) => sum + num(p.amount), 0),
                 reserved: num(bal.reserved),
                 blocked: num(bal.blocked),
                 in_transit: num(bal.in_transit),
@@ -370,7 +381,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
               setStatement(((entries || []) as any[]).map((e) => ({
                 id: e.id,
                 date: dateOnly(e.occurred_at || e.entry_date),
-                description: e.description || "",
+                description: e.source_type === "booking_payment" && !e.booking_id ? "Pagamento sem agendamento vinculado (a conciliar)" : e.description || "",
                 category: e.category as WalletCategory,
                 direction: e.direction as "in" | "out",
                 amount: num(e.amount),
@@ -456,7 +467,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
         // --- Fallback derivado (sem ledger): mesmos números, calculados
         // das fontes de verdade. Também alimenta o extrato derivado.
         if (!ledgerOk) {
-          const confirmedMine = payRows.filter((p) => CONFIRMED.includes(String(p.status).toLowerCase()) && mine(p));
+          const confirmedMine = payRows.filter((p) => CONFIRMED.includes(String(p.status).toLowerCase()) && mine(p) && (p.provider === "local" || p.booking_id));
           const pendingMine = payRows.filter((p) => String(p.status).toLowerCase() === "pending" && mine(p));
           const receivedConfirmed = confirmedMine.filter((p) => p.provider !== "local").reduce((s, p) => s + num(p.amount), 0);
           const receivedCompanyBalance = confirmedMine
@@ -502,7 +513,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
             if (d < range.from || d > range.to) continue;
             if (String(p.status).toLowerCase() === "pending") {
               derived.push({ id: `pay-${p.id}`, date: d, description: `Pagamento a receber — ${label}`, category: "pending", direction: "in", amount: num(p.amount), source_type: "booking_payment" });
-            } else if (CONFIRMED.includes(String(p.status).toLowerCase())) {
+            } else if (CONFIRMED.includes(String(p.status).toLowerCase()) && (p.provider === "local" || p.booking_id)) {
               const isLocal = p.provider === "local";
               const localCategory = ["pix_direct", "card_machine"].includes(p.method) ? "company_balance" : "cash_on_hand";
               derived.push({ id: `pay-${p.id}`, date: d, description: isLocal ? (localCategory === "company_balance" ? `Saldo da empresa (cartão/Pix direto) — ${label}` : `Caixa em espécie — ${label}`) : `Recebimento — ${label}`, category: isLocal ? localCategory : "available", direction: "in", amount: num(p.amount), source_type: "booking_payment" });
@@ -551,7 +562,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
     let grossPay = 0;
     const byDay = new Map<string, number>();
     for (const row of statement) {
-      if (row.source_type === "booking_payment" && ["available", "cash_on_hand", "company_balance"].includes(row.category) && row.direction === "in") {
+      if (row.source_type === "booking_payment" && ["available", "cash_on_hand", "company_balance"].includes(row.category) && row.direction === "in" && !row.description.includes("sem agendamento vinculado")) {
         gross += row.amount;
         if (row.category === "available") grossPay += row.amount;
         byDay.set(row.date, (byDay.get(row.date) || 0) + row.amount);
@@ -693,6 +704,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
     totalBalance: computed.totalBalance,
     companyFreeBalance: computed.companyFreeBalance,
     statement,
+    unlinkedPayments,
     refresh,
   };
 }

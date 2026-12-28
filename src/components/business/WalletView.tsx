@@ -162,6 +162,20 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
           </Card>
         )}
 
+        {isCompany && data.unlinkedPayments.count > 0 && (
+          <Card className="border-yellow-500/40 bg-yellow-500/5">
+            <CardContent className="pt-6 text-sm space-y-1">
+              <p className="font-medium flex items-center gap-2"><AlertTriangle className="w-4 h-4 text-yellow-500" /> Pagamentos sem agendamento vinculado: {BRL(data.unlinkedPayments.total)} ({data.unlinkedPayments.count})</p>
+              <p className="text-muted-foreground">
+                Esse valor foi recebido online, mas o agendamento não foi concluído. Ele
+                <strong> não entra</strong> no saldo sacável, no faturamento nem nos relatórios
+                até ser vinculado a um agendamento ou estornado ao cliente. É ele que fazia a
+                carteira parecer maior que o relatório do período.
+              </p>
+            </CardContent>
+          </Card>
+        )}
+
         {blocked && (
           <Card className="border-destructive/40 bg-destructive/5">
             <CardContent className="pt-6 text-sm space-y-1">
@@ -202,7 +216,7 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
               </div>
             </div>
             <p className="text-xs text-muted-foreground mt-3">
-              O período acima vale para o faturamento bruto, o extrato e as taxas. Os créditos aos
+              O período acima vale para o faturamento bruto, o extrato e as taxas. Os saldos dos cartões abaixo são acumulados desde o início, por isso não batem com a receita de um período só. Os créditos aos
               autônomos têm filtro próprio abaixo (começando no dia atual).
             </p>
           </CardContent>
@@ -210,7 +224,7 @@ export function WalletView({ mode, slug, data, range, onRangeChange }: WalletVie
 
         {/* Saldos por categoria */}
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-          <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Disponível no Zailom Pay</span><Wallet className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.available)}</p><p className="text-xs text-muted-foreground mt-1">Saldo que pode sacar pelo Pay, antes das obrigações</p></CardContent></Card>
+          <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Disponível no Zailom Pay</span><Wallet className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.available)}</p><p className="text-xs text-muted-foreground mt-1">Saldo acumulado (não é do período), antes das obrigações</p></CardContent></Card>
           <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Caixa em espécie</span><Wallet className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.cash_on_hand ?? 0)}</p><p className="text-xs text-muted-foreground mt-1">Dinheiro no caixa físico, para a contagem do fim do dia</p></CardContent></Card>
           <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">Saldo da empresa (banco/maquininha)</span><Wallet className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.company_balance ?? 0)}</p><p className="text-xs text-muted-foreground mt-1">Cartão na maquininha e Pix direto já caíram na conta da empresa — não saca pelo Pay</p></CardContent></Card>
           <Card><CardContent className="pt-6"><div className="flex justify-between"><span className="text-sm text-muted-foreground">A receber (pendente)</span><Clock3 className="w-5 h-5 text-primary" /></div><p className="text-2xl font-bold mt-2">{BRL(b.pending)}</p><p className="text-xs text-muted-foreground mt-1">Pagamentos ainda não confirmados</p></CardContent></Card>
