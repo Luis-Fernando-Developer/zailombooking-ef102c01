@@ -9,6 +9,7 @@
 // exige x-cron-secret (INSTAGRAM_CRON_SECRET).
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
+  decodeInstagramCaption,
   fetchInstagramPosts,
   parseInstagramUsername,
   validInstagramUsername,
@@ -98,7 +99,8 @@ async function refreshCompany(admin: any, companyId: string, cfg: FeedConfig, fo
 
 function publicPayload(cfg: FeedConfig, cache: any) {
   const posts = cache && cache.username === cfg.username && Array.isArray(cache.posts)
-    ? cache.posts.slice(0, 9) : [];
+    ? cache.posts.slice(0, 9).map((post: any) => ({ ...post, caption: decodeInstagramCaption(post?.caption) }))
+    : [];
   return {
     enabled: cfg.enabled,
     username: cfg.username,

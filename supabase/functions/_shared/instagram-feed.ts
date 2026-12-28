@@ -23,8 +23,18 @@ export function validInstagramUsername(username: string): boolean {
   return /^[a-z0-9](?:[a-z0-9._]{0,28}[a-z0-9_])?$/.test(username) && !username.includes("..");
 }
 
-const cleanCaption = (v: unknown) =>
-  String(v ?? "").replace(/\s+/g, " ").trim().slice(0, 220);
+export function decodeInstagramCaption(raw: unknown): string {
+  let text = String(raw ?? "");
+  text = text.replace(/\\+u([dD][89aAbB][0-9a-fA-F]{2})\\+u([dD][c-fC-F][0-9a-fA-F]{2})/g,
+    (_m, hi, lo) => String.fromCharCode(parseInt(hi, 16), parseInt(lo, 16)));
+  text = text.replace(/\\+u([0-9a-fA-F]{4})/g, (_m, hex) => {
+    const code = parseInt(hex, 16);
+    return code >= 0xd800 && code <= 0xdfff ? "" : String.fromCharCode(code);
+  });
+  return text.replace(/\s+/g, " ").trim();
+}
+
+const cleanCaption = (v: unknown) => decodeInstagramCaption(v).slice(0, 220);
 
 function postFromNode(node: any): InstagramPost | null {
   const shortcode = String(node?.shortcode ?? node?.code ?? "").trim();

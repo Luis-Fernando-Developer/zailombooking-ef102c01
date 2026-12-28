@@ -3,11 +3,47 @@
 // público no intervalo configurado e guarda cache; se o Instagram limitar
 // a busca, a landing continua mostrando os últimos posts salvos.
 
+export type InstagramFeedPosition =
+  | "after_hero"
+  | "after_services"
+  | "after_professionals"
+  | "after_about"
+  | "before_footer";
+
+export const INSTAGRAM_POSITION_OPTIONS: Array<{ value: InstagramFeedPosition; label: string }> = [
+  { value: "after_hero", label: "Depois da abertura (Hero)" },
+  { value: "after_services", label: "Depois dos Serviços" },
+  { value: "after_professionals", label: "Depois dos Profissionais" },
+  { value: "after_about", label: "Depois do Sobre (atual)" },
+  { value: "before_footer", label: "Antes do rodapé" },
+];
+
+export const DEFAULT_INSTAGRAM_POSITION: InstagramFeedPosition = "after_about";
+
 export interface InstagramFeedConfig {
   enabled?: boolean;
   username?: string;
   title?: string;
   refresh_hours?: 6 | 12 | 24;
+  position?: InstagramFeedPosition;
+}
+
+/**
+ * Legenda pode vir com emoji escapado como texto cru (\ud83e\udd29)
+ * do JSON embutido/cache antigo. Decodifica os escapes unicode (pares
+ * surrogate viram o emoji) e remove escape solto que não decodifica.
+ */
+export function decodeInstagramCaption(raw: unknown): string {
+  let text = String(raw ?? "");
+  // Par surrogate escapado: \ud83e\udd29 -> emoji
+  text = text.replace(/\\+u([dD][89aAbB][0-9a-fA-F]{2})\\+u([dD][c-fC-F][0-9a-fA-F]{2})/g,
+    (_m, hi, lo) => String.fromCharCode(parseInt(hi, 16), parseInt(lo, 16)));
+  // Escape unicode simples: \u26a0\ufe0f -> ⚠️
+  text = text.replace(/\\+u([0-9a-fA-F]{4})/g, (_m, hex) => {
+    const code = parseInt(hex, 16);
+    return code >= 0xd800 && code <= 0xdfff ? "" : String.fromCharCode(code);
+  });
+  return text.replace(/\s+/g, " ").trim();
 }
 
 export interface InstagramPost {
@@ -52,5 +88,8 @@ export function sanitizeInstagramFeed(raw: any): InstagramFeedConfig {
     refresh_hours: (INSTAGRAM_REFRESH_OPTIONS as readonly number[]).includes(refresh)
       ? (refresh as 6 | 12 | 24)
       : DEFAULT_INSTAGRAM_REFRESH_HOURS,
+    position: INSTAGRAM_POSITION_OPTIONS.some((o) => o.value === cfg.position)
+      ? (cfg.position as InstagramFeedPosition)
+      : DEFAULT_INSTAGRAM_POSITION,
   };
 }

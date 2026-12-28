@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Instagram, RefreshCw, TriangleAlert } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
 import {
+  INSTAGRAM_POSITION_OPTIONS,
   INSTAGRAM_REFRESH_OPTIONS,
   parseInstagramUsername,
   sanitizeInstagramFeed,
@@ -158,6 +159,26 @@ export function InstagramSettings({ config, onChange, disabled, companyId }: Pro
           onChange={(e) => set({ title: e.target.value })}
           placeholder="Siga a gente no Instagram"
         />
+      </div>
+
+      <div className="space-y-2">
+        <Label>Onde mostrar a grade na landing</Label>
+        <div className="flex flex-wrap gap-2">
+          {INSTAGRAM_POSITION_OPTIONS.map((option) => (
+            <Button
+              key={option.value}
+              type="button"
+              variant={cfg.position === option.value ? "default" : "outline"}
+              disabled={disabled}
+              onClick={() => set({ position: option.value })}
+            >
+              {option.label}
+            </Button>
+          ))}
+        </div>
+        <p className="text-sm text-muted-foreground">
+          Ordem da landing: abertura, Serviços, Profissionais, Sobre, formulário de contato e rodapé.
+        </p>
       </div>
 
       <div className="space-y-2">

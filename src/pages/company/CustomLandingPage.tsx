@@ -23,6 +23,7 @@ const ComboServiceChip = ({ children, badgeStyles }: { children: React.ReactNode
 import { type CustomizationData, fontOptions } from "@/components/business/personalization/types";
 import { LeadCaptureForm } from "@/components/marketing/LeadCaptureForm";
 import { InstagramFeedSection } from "@/components/company/InstagramFeedSection";
+import { sanitizeInstagramFeed } from "@/lib/instagramFeed";
 import { trackMarketing } from "@/lib/marketingIntegrations";
 import { checkPublicBookingGate, BOOKING_UNAVAILABLE_MESSAGE } from "@/lib/api/availability";
 
@@ -298,6 +299,11 @@ export default function CustomLandingPage() {
   const headerLoginStyle = getButtonStyle(customization?.header?.cta_button, headerLoginHover);
   const headerCadastrarStyle = getButtonStyle(customization?.header?.cta_button, headerCadastrarHover);
 
+  const instagramPosition = sanitizeInstagramFeed(customization?.extra?.instagram_feed).position;
+  const instagramSection = (
+    <InstagramFeedSection companyId={company.id} config={customization?.extra?.instagram_feed} sectionStyle={aboutStyles} titleStyle={getTypographyStyles(customization?.about?.title_typography)} />
+  );
+
   return (
     <div className="min-h-screen" style={{ ...bodyStyles }}>
       <style>
@@ -420,6 +426,8 @@ export default function CustomLandingPage() {
           </section>
         )}
 
+        {instagramPosition === "after_hero" && instagramSection}
+
         {/* Serviços */}
         {customization?.services?.show !== false && (
           <section style={servicesStyles} className="py-20 px-4">
@@ -521,6 +529,8 @@ export default function CustomLandingPage() {
           </section>
         )}
 
+        {instagramPosition === "after_services" && instagramSection}
+
         {/* Profissionais */}
         {customization?.professionals?.show !== false && (
           <section style={professionalsStyles} className="py-20 px-4">
@@ -552,6 +562,8 @@ export default function CustomLandingPage() {
             </div>
           </section>
         )}
+
+        {instagramPosition === "after_professionals" && instagramSection}
 
         {/* Sobre */}
         {customization?.about?.show !== false && (
@@ -662,8 +674,9 @@ export default function CustomLandingPage() {
           </section>
         )}
 
-        <InstagramFeedSection companyId={company.id} config={customization?.extra?.instagram_feed} sectionStyle={aboutStyles} titleStyle={getTypographyStyles(customization?.about?.title_typography)} />
+        {instagramPosition === "after_about" && instagramSection}
         <LeadCaptureForm companyId={company.id} config={customization?.extra?.lead_form} integrations={customization?.extra?.integrations} />
+        {instagramPosition === "before_footer" && instagramSection}
       </main>
 
       {/* Footer - Versão Simplificada */}

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Instagram, Play } from "lucide-react";
 import { supabaseClient } from "@/lib/supabaseClient";
-import { sanitizeInstagramFeed, type InstagramFeedConfig, type InstagramPost } from "@/lib/instagramFeed";
+import { decodeInstagramCaption, sanitizeInstagramFeed, type InstagramFeedConfig, type InstagramPost } from "@/lib/instagramFeed";
 
 interface Props {
   companyId: string;
@@ -27,7 +27,7 @@ export function InstagramFeedSection({ companyId, config, titleStyle, sectionSty
       .invoke("instagram-feed", { body: { company_id: companyId } })
       .then(({ data }) => {
         if (!cancelled && Array.isArray((data as any)?.posts)) {
-          setPosts((data as any).posts.slice(0, 9));
+          setPosts((data as any).posts.slice(0, 9).map((post: InstagramPost) => ({ ...post, caption: decodeInstagramCaption(post.caption) })));
         }
       })
       .catch(() => { /* sem grade é melhor que grade quebrada */ });
@@ -49,6 +49,7 @@ export function InstagramFeedSection({ companyId, config, titleStyle, sectionSty
             href={profileUrl}
             target="_blank"
             rel="noopener noreferrer"
+            style={titleStyle?.color ? { color: titleStyle.color } : undefined}
             className="inline-flex items-center gap-2 font-medium opacity-80 transition hover:opacity-100"
           >
             <Instagram className="h-5 w-5" /> @{cfg.username}

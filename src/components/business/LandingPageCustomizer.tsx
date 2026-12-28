@@ -92,7 +92,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
       background_gradient: null,
       typography: { ...defaultTypography, color: '#ffffff' }
     },
-    extra: { integrations: {}, lead_form: { enabled: false, show_email: true, show_message: true }, instagram_feed: { enabled: false, username: "", title: "", refresh_hours: 12 } },
+    extra: { integrations: {}, lead_form: { enabled: false, show_email: true, show_message: true }, instagram_feed: { enabled: false, username: "", title: "", refresh_hours: 12, position: "after_about" } },
     client_area: defaultClientAreaTheme,
     steps: defaultStepsConfig
   };
@@ -186,7 +186,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
     const aboutInner=`${c.about?.show_description===false?"":`<p style="${typo(c.about?.description_typography,{size:16,alignment:"center"})}">Conheça nossa empresa e nossa história.</p>`}<div class="grid">${c.about?.show_business_hours?`<div class="card" style="${card(c.about?.cards)}"><p style="${typo(c.about?.cards?.description_typography,{size:14,alignment:"center"})}">Seg–Sex · 9h às 18h</p></div>`:""}${c.about?.show_map?`<div class="card" style="${card(c.about?.cards)}"><p style="${typo(c.about?.cards?.description_typography,{size:14,alignment:"center"})}">Mapa da empresa</p></div>`:""}</div>`;
     const st=c.steps?.services||{};
     const steps=`<section id="preview-steps" style="background:${bg(c.body,"#fff")}"><div style="max-width:560px;margin:auto;padding:24px;background:${st.container_background_type==="gradient"?grad(st.container_background_gradient):esc(st.container_background_color||"#fff")};border-radius:${num(st.container_border_radius,12)}px;border:1px solid #e2e8f0"><h2 style="${typo(st.title_typography,{size:24,weight:"700",alignment:"center"})}">Escolha o serviço</h2><p style="${typo(st.description_typography,{size:14,alignment:"center"})}">Passo de agendamento</p><p style="color:${esc(st.check_color||"#3b82f6")};text-align:center;font-size:24px">✓</p><div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap"><span style="${btn(st.back_button,"#e2e8f0")}">Voltar</span><span style="${btn(st.continue_button)}">Continuar</span><span style="${btn(st.secondary_button,"#f1f5f9")}">Entrar</span></div><div style="display:flex;gap:6px;justify-content:center;margin-top:16px"><span class="slot" style="background:${esc(st.available_date_color||"#3b82f6")};color:#fff;border-radius:${num(st.slot_border_radius,8)}px">12</span><span class="slot" style="background:${esc(st.current_date_color||"#8b5cf6")};color:#fff;border-radius:${num(st.slot_border_radius,8)}px">13</span><span class="slot" style="background:${esc(st.unavailable_date_color||"#cbd5e1")};border-radius:${num(st.slot_border_radius,8)}px">14</span><span class="slot" style="background:${esc(st.slot_selected_color||"#3b82f6")};color:#fff;border-radius:${num(st.slot_border_radius,8)}px">09:00</span></div></div></section>`;
-    const igRaw=c.extra?.instagram_feed; const ig=igRaw?{...igRaw,username:sanitizeInstagramFeed(igRaw).username}:igRaw;
+    const igRaw=c.extra?.instagram_feed; const igSan=sanitizeInstagramFeed(igRaw); const ig=igRaw?{...igRaw,username:igSan.username}:igRaw; const igPos=igSan.position;
     const igTiles=[1,2,3,4,5,6,7,8,9].map(i=>`<div style="aspect-ratio:1;border-radius:12px;background:linear-gradient(135deg,${["#feda75","#fa7e1e","#d62976","#962fbf","#4f5bd5"][i%5]},${["#fa7e1e","#d62976","#962fbf","#4f5bd5","#feda75"][i%5]});display:flex;align-items:center;justify-content:center;color:#fff;font-size:22px">◎</div>`).join("");
     const instagram=ig?.enabled?`<section id="preview-instagram" style="background:${bg(c.about,"#f8fafc")}"><h2 style="${typo(c.about?.title_typography,{size:32,weight:"700",alignment:"center"})}">${esc((ig.title||"").trim()||"Siga a gente no Instagram")}</h2><p style="text-align:center;opacity:.75">@${esc(ig.username||"suaempresa")}</p><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:760px;margin:24px auto">${igTiles}</div></section>`:`<section id="preview-instagram"><p class="hidden-note">Feed do Instagram desativado</p></section>`;
     const lead=c.extra?.lead_form;
@@ -202,10 +202,13 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
     </style></head><body><div class="wrap" id="preview-body">
       <header id="preview-header"><strong style="${typo(c.header?.menu_typography,{color:"#fff",weight:"700"})}">Sua Empresa</strong><span style="${typo(c.header?.menu_typography,{color:"#fff"})}">Início&nbsp;&nbsp;Serviços&nbsp;&nbsp;Profissionais</span><span style="${btn(c.header?.cta_button||c.header?.buttons,"#fff")}">Agendar</span></header>
       ${c.hero?.show===false?`<div class="hero" id="preview-hero"><p class="hidden-note">Hero oculto na landing</p></div>`:`<div class="hero" id="preview-hero"><h1 style="${typo(c.hero?.title_typography,{size:48,weight:"700",color:"#fff",alignment:"center"})};margin:0 0 12px">${esc(c.hero?.title_typography?.text||"Agendamentos Inteligentes")}</h1><p style="${typo(c.hero?.description_typography,{size:18,color:"#e2e8f0",alignment:"center"})};margin:0">${esc(c.hero?.description_typography?.text||"")}</p><span style="${btn(c.hero?.cta_button||c.hero?.buttons,"#fff")};margin-top:16px">${esc((c.hero?.cta_button||c.hero?.buttons)?.typography?.text||"Agendar Agora")}</span></div>`}
+      ${igPos==="after_hero"?instagram:""}
       ${section("services",c.services,"Nossos Serviços",`<div class="grid">${serviceCards}</div>`)}
+      ${igPos==="after_services"?instagram:""}
       ${section("professionals",c.professionals,"Profissionais",`<div class="grid">${proCards}</div>`)}
+      ${igPos==="after_professionals"?instagram:""}
       ${section("about",c.about,"Sobre a Empresa",aboutInner)}
-      ${steps}${instagram}${extra}
+      ${steps}${igPos==="after_about"?instagram:""}${extra}${igPos==="before_footer"?instagram:""}
       <footer id="preview-footer" style="background:${bg(c.footer,"#1e293b")}"><h3 style="${typo(c.footer?.title_typography||c.footer?.typography,{color:"#fff",weight:"700",alignment:"center"})}">Sua Empresa</h3><p style="${typo(c.footer?.text_typography||c.footer?.typography,{color:"#fff",alignment:"center"})}">Todos os direitos reservados</p></footer>
     </div></body></html>`;
   }, [customization]);
