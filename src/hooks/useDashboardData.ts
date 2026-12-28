@@ -79,6 +79,15 @@ const INACTIVE_DAYS = 60; // TODO: make this a company setting
 function fmt(d: Date) {
   return format(d, "yyyy-MM-dd");
 }
+// Limites do dia no fuso da empresa (America/Sao_Paulo, UTC-3 sem
+// horário de verão): sem o offset, o PostgREST lia meia-noite UTC e
+// deslocava cadastros/pagamentos da noite para o dia seguinte.
+const dayStart = (d: string) => `${d}T00:00:00-03:00`;
+const dayEnd = (d: string) => `${d}T23:59:59.999-03:00`;
+// Valor real do agendamento: total_price (combo/desconto), não o
+// preço avulso do serviço base.
+const bookingValue = (b: any) =>
+  Number(b.total_price ?? b.price ?? b.service?.price ?? 0);
 
 export function useDashboardData(companyId: string | null, range: DateRange) {
   const [data, setData] = useState<DashboardData>(empty);
@@ -106,19 +115,20 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
           supabase
             .from("bookings")
             .select(
-              "id, booking_status, start_time, end_time, booking_date, payment_method, service:services(name, price), employee:employees(id, name, employee_type)"
+              "id, booking_status, start_time, end_time, booking_date, duration_minutes, total_price, price, payment_method, local_payment_method, service:services(name, price), combo:service_combos(name), employee:employees(id, name, employee_type)"
             )
             .eq("company_id", companyId)
             .gte("booking_date", from)
-            .lte("booking_date", to),
+            .lte("booking_date", to)
+            .range(0, 9999),
 
           // Clients created in period
           supabase
             .from("clients")
             .select("id, created_at")
             .eq("company_id", companyId)
-            .gte("created_at", from)
-            .lte("created_at", to + "T23:59:59"),
+            .gte("created_at", dayStart(from))
+            .lte("created_at", dayEnd(to)),
 
           // Employee absences overlapping period
           supabase
@@ -133,8 +143,8 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
             .from("booking_reallocations")
             .select("id")
             .eq("company_id", companyId)
-            .gte("created_at", from)
-            .lte("created_at", to + "T23:59:59"),
+            .gte("created_at", dayStart(from))
+            .lte("created_at", dayEnd(to)),
 
           // Acordo de repasse da empresa: percentual do autônomo. É a
           // mesma fonte que o Zailom Pay usa na divisão — antes o
@@ -155,10 +165,7 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
         const activeBookings = bookings.filter((b) =>
           ["confirmed", "completed"].includes(b.booking_status)
         );
-        const revenue = activeBookings.reduce(
-          (s, b) => s + Number(b.service?.price ?? 0),
-          0
-        );
+        const revenue = activeBookings.reduce((s, b) => s + bookingValue(b), 0);
         const completedCount = bookings.filter(
           (b) => b.booking_status === "completed"
         ).length;
@@ -179,22 +186,11 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
             : 0;
 
         const completedWithTimes = bookings.filter(
-          (b) =>
-            b.booking_status === "completed" && b.start_time && b.end_time
+          (b) => b.booking_status === "completed" && Number(b.duration_minutes) > 0
         );
-        let avgDuration = 0;
-        if (completedWithTimes.length > 0) {
-          const totalMins = completedWithTimes.reduce((s, b) => {
-            try {
-              const start = new Date(`1970-01-01T${b.start_time}`);
-              const end = new Date(`1970-01-01T${b.end_time}`);
-              return s + (end.getTime() - start.getTime()) / 60000;
-            } catch {
-              return s;
-            }
-          }, 0);
-          avgDuration = Math.round(totalMins / completedWithTimes.length);
-        }
+        const avgDuration = completedWithTimes.length
+          ? Math.round(completedWithTimes.reduce((s, b) => s + Number(b.duration_minutes), 0) / completedWithTimes.length)
+          : 0;
 
         // -- Group 3: payment method --
         // Try booking_payments table first, then payments, then column
@@ -202,50 +198,26 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
           cardAmt = 0,
           cashAmt = 0;
 
-        const tryPaymentTable = async (tableName: string): Promise<boolean> => {
-          try {
-            const { data: pmts, error } = await supabase
-              .from(tableName as "booking_payments")
-              .select("payment_method, amount")
-              .eq("company_id", companyId)
-              .gte("created_at", from)
-              .lte("created_at", to + "T23:59:59");
-            if (error) return false;
-            if (!pmts || pmts.length === 0) return false;
-            for (const p of pmts as any[]) {
-              const amt = Number(p.amount ?? 0);
-              if (p.payment_method === "pix") pixAmt += amt;
-              else if (
-                p.payment_method === "credit_card" ||
-                p.payment_method === "debit_card" ||
-                p.payment_method === "card"
-              )
-                cardAmt += amt;
-              else if (p.payment_method === "cash") cashAmt += amt;
-            }
-            return true;
-          } catch {
-            return false;
-          }
-        };
-
-        const gotPayments =
-          (await tryPaymentTable("booking_payments")) ||
-          (await tryPaymentTable("payments"));
-
-        if (!gotPayments) {
-          // fallback: use bookings.payment_method column
-          for (const b of activeBookings) {
-            const amt = Number(b.service?.price ?? 0);
-            if (b.payment_method === "pix") pixAmt += amt;
-            else if (
-              b.payment_method === "credit_card" ||
-              b.payment_method === "debit_card" ||
-              b.payment_method === "card"
-            )
-              cardAmt += amt;
-            else if (b.payment_method === "cash") cashAmt += amt;
-          }
+        // booking_payments real: coluna é `method` (PIX/pix_direct/
+        // cash/card...), status confirmed/refunded/pending. Só conta
+        // confirmado e não estornado, vinculado a agendamento (hold
+        // sem booking_id não é receita), pela data do pagamento.
+        const { data: pmts, error: pmtsError } = await supabase
+          .from("booking_payments")
+          .select("method, amount, status, refund_status, booking_id, paid_at, created_at")
+          .eq("company_id", companyId)
+          .not("booking_id", "is", null)
+          .gte("created_at", dayStart(from))
+          .lte("created_at", dayEnd(to))
+          .range(0, 9999);
+        if (pmtsError) console.error("booking_payments error", pmtsError);
+        for (const p of (pmts ?? []) as any[]) {
+          if (p.status !== "confirmed" || p.refund_status === "refunded") continue;
+          const amt = Number(p.amount ?? 0);
+          const m = String(p.method ?? "").toLowerCase();
+          if (m.includes("pix")) pixAmt += amt;
+          else if (m.includes("card") || m.includes("cartao") || m.includes("cartão")) cardAmt += amt;
+          else if (m === "cash" || m.includes("dinheiro") || m.includes("especie")) cashAmt += amt;
         }
 
         // -- Group 4: autonomous repasses --
@@ -260,7 +232,7 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
         for (const b of activeBookings) {
           const emp = b.employee as any;
           if (!emp || emp.employee_type !== "autonomo") continue;
-          const price = Number(b.service?.price ?? 0);
+          const price = bookingValue(b);
           toRepay += (price * sharePct) / 100;
         }
 
@@ -278,7 +250,7 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
           const emp = b.employee as any;
           if (!emp) continue;
           const id = emp.id;
-          const price = Number(b.service?.price ?? 0);
+          const price = bookingValue(b);
           if (!empRevMap[id]) empRevMap[id] = { name: emp.name, value: 0 };
           empRevMap[id].value += price;
           if (!empCntMap[id]) empCntMap[id] = { name: emp.name, count: 0 };
@@ -296,10 +268,9 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
 
         // -- Group 7: services --
         const svcMap: Record<string, { name: string; count: number }> = {};
-        for (const b of bookings) {
-          const svc = b.service as any;
-          if (!svc) continue;
-          const key = svc.name;
+        for (const b of activeBookings) {
+          const key = (b.combo as any)?.name || (b.service as any)?.name;
+          if (!key) continue;
           if (!svcMap[key]) svcMap[key] = { name: key, count: 0 };
           svcMap[key].count += 1;
         }
@@ -317,7 +288,7 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
         const { data: clientBookings } = await supabase
           .from("bookings")
           .select(
-            "client_id, booking_status, service:services(price), client:clients(name)"
+            "client_id, booking_status, total_price, price, service:services(price), client:clients(name)"
           )
           .eq("company_id", companyId)
           .gte("booking_date", from)
@@ -327,7 +298,7 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
         for (const b of clientBookings ?? []) {
           const cid = (b as any).client_id;
           const cname = (b as any).client?.name ?? "—";
-          const price = Number((b as any).service?.price ?? 0);
+          const price = bookingValue(b);
           if (!clientSpend[cid])
             clientSpend[cid] = { name: cname, value: 0 };
           clientSpend[cid].value += price;
@@ -347,12 +318,13 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
         const cutoff = new Date();
         cutoff.setDate(cutoff.getDate() - INACTIVE_DAYS);
         const cutoffStr = fmt(cutoff);
-        const { count: inactiveClients } = await supabase
-          .from("clients")
-          .select("id", { count: "exact", head: true })
-          .eq("company_id", companyId)
-          .lt("last_booking_date", cutoffStr);
-        // Fallback gracefully if column doesn't exist
+        const [{ data: allClients }, { data: recentBookings }] = await Promise.all([
+          supabase.from("clients").select("id").eq("company_id", companyId).range(0, 9999),
+          supabase.from("bookings").select("client_id").eq("company_id", companyId)
+            .gte("booking_date", cutoffStr).range(0, 9999),
+        ]);
+        const recentClientIds = new Set((recentBookings ?? []).map((b: any) => b.client_id));
+        const inactiveClients = (allClients ?? []).filter((c: any) => !recentClientIds.has(c.id)).length;
 
         if (cancelled) return;
 

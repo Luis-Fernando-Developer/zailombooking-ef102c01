@@ -324,12 +324,12 @@ export default function BusinessDashboard() {
                     : "Selecionar datas"}
                 </Button>
               </PopoverTrigger>
-              <PopoverContent className="w-auto p-0" align="start">
+              <PopoverContent className="w-auto max-w-[calc(100vw-2rem)] p-0" align="start">
                 <Calendar
                   mode="range"
                   selected={{ from: customRange.from, to: customRange.to }}
                   onSelect={(r) => setCustomRange({ from: r?.from, to: r?.to })}
-                  numberOfMonths={2}
+                  numberOfMonths={1}
                 />
                 <div className="p-3 border-t border-primary/10 flex justify-end">
                   <Button size="sm" onClick={applyCustomRange} disabled={!customRange.from || !customRange.to}>
@@ -350,7 +350,7 @@ export default function BusinessDashboard() {
           <SectionTitle icon={BarChart3}>Indicadores Principais</SectionTitle>
           {loading ? <SkeletonCards n={4} /> : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-              <StatCard title="Agendamentos" value={d.bookingsCount} description="no período" icon={CalendarIcon} />
+              <StatCard title="Agendamentos" value={d.bookingsCount} description="pela data do atendimento" icon={CalendarIcon} />
               <StatCard title="Receita" value={BRL(d.revenue)} description="confirmados + concluídos" icon={DollarSign} />
               <StatCard title="Novos Clientes" value={d.newClients} description="cadastrados no período" icon={Users} />
               <StatCard title="Ticket Médio" value={BRL(d.avgTicket)} description="por atendimento" icon={TrendingUp} />
@@ -363,7 +363,7 @@ export default function BusinessDashboard() {
           <SectionTitle icon={Settings2}>Operação</SectionTitle>
           {loading ? <SkeletonCards n={4} /> : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-              <StatCard title="Cancelamentos" value={d.cancellations} description="no período" icon={XCircle} iconColor="text-destructive" />
+              <StatCard title="Cancelamentos" value={d.cancellations} description="atendimento no período" icon={XCircle} iconColor="text-destructive" />
               <StatCard title="Taxa de Comparecimento" value={`${d.attendanceRate}%`} description="concluídos / (concluídos + não compareceu)" icon={CheckCircle} iconColor="text-green-500" />
               <StatCard title="Novos Clientes" value={d.newClients} description="cadastrados no período" icon={Users} />
               <StatCard title="Tempo Médio" value={d.avgDurationMinutes > 0 ? `${d.avgDurationMinutes} min` : "—"} description="dos atendimentos concluídos" icon={Clock} />
