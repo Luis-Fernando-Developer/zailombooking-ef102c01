@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
@@ -80,6 +81,9 @@ function BtnField({ safe, updateStep, disabled, stepKey, field, label, fallback 
 }
 
 export function StepsSettings({ config, onChange, disabled, onStepFocus }: StepsSettingsProps) {
+  // Step sendo editado: bloco marcado na lista e preview mostrando ele.
+  const [activeStep, setActiveStep] = useState<keyof StepsConfig>("services");
+  const focusStep = (key: keyof StepsConfig) => { setActiveStep(key); onStepFocus?.(key); };
   const safe: StepsConfig = { ...config, payment: config.payment || defaultPaymentStepConfig };
   const updateStep = (step: keyof StepsConfig, partial: Partial<StepConfig>) => {
     onChange({ ...safe, [step]: { ...safe[step], ...partial } });
@@ -89,7 +93,7 @@ export function StepsSettings({ config, onChange, disabled, onStepFocus }: Steps
     const step = safe[stepKey];
     const isPayment = stepKey === "payment";
     return (
-      <Accordion type="single" collapsible className="w-full" onValueChange={(v) => { if (v) onStepFocus?.(stepKey); }}>
+      <Accordion type="single" collapsible className="w-full" onValueChange={(v) => { if (v) focusStep(stepKey); }}>
         <AccordionItem value="container">
           <AccordionTrigger>{isPayment ? "Fundo do Modal" : "Card do Step (container)"}</AccordionTrigger>
           <AccordionContent className="pt-4 space-y-4">
@@ -332,12 +336,15 @@ export function StepsSettings({ config, onChange, disabled, onStepFocus }: Steps
 
   return (
     <div className="space-y-6">
-      <p className="text-sm text-muted-foreground">Configure a aparência de cada etapa do agendamento. Toque num step para ver ele na pré-visualização e navegar entre eles.</p>
+      <p className="text-sm text-muted-foreground">Configure a aparência de cada etapa do agendamento. Abrir um bloco mostra aquele step na pré-visualização.</p>
       {stepKeys.map((key) => (
-        <div key={key} className="border rounded-lg p-4">
-          {/* Só abrir o bloco (título ou acordeão) rola o preview até o
-              step; editar campos/botões dentro dele não rola nada. */}
-          <h3 className="text-sm font-bold text-foreground mb-3 cursor-pointer" onClick={() => onStepFocus?.(key)}>{STEP_LABELS[key]}</h3>
+        <div key={key} className={`border rounded-lg p-4 ${activeStep === key ? "border-primary ring-2 ring-primary/40 bg-primary/5" : ""}`}>
+          {/* Só abrir o bloco (título ou acordeão) marca o step editado e
+              mostra ele no preview; editar campos dentro não rola nada. */}
+          <h3 className="text-sm font-bold text-foreground mb-3 cursor-pointer flex items-center gap-2" onClick={() => focusStep(key)}>
+            {STEP_LABELS[key]}
+            {activeStep === key && <span className="rounded-full bg-primary px-2 py-0.5 text-[11px] font-semibold text-primary-foreground">Editando</span>}
+          </h3>
           {renderStepSettings(key)}
         </div>
       ))}

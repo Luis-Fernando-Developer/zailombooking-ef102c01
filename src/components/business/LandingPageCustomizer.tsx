@@ -156,7 +156,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
   };
 
   // Âncora do preview: última seção/step aberta explicitamente (aba, bloco
-  // ou chip) + deslocamento manual dentro dela. Editar um campo regenera o
+  // ou bloco de step) + deslocamento manual dentro dela. Editar um campo regenera o
   // srcDoc e recarrega o iframe; ao recarregar, o preview volta pra âncora
   // (nunca pro topo da landing) sem rolar de novo por conta da edição.
   const previewAnchorRef = useRef("body");
@@ -193,7 +193,14 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
     previewAnchorRef.current = tab;
     previewOffsetRef.current = 0;
     setPreviewOpen(true);
-    requestAnimationFrame(() => scrollPreviewToTab(tab));
+    // Rolagem programática não pode virar "deslocamento manual": sem a
+    // trava, o listener de scroll gravava offset negativo durante a
+    // animação e a próxima edição restaurava o preview no vão escuro
+    // entre os steps (tela preta). Instantânea + reaplicada após o layout.
+    previewRestoringRef.current = true;
+    const apply = () => scrollPreviewToTab(tab, "auto", 0);
+    requestAnimationFrame(apply);
+    window.setTimeout(() => { apply(); previewRestoringRef.current = false; }, 150);
   };
   const handlePreviewLoad = () => {
     const frame = previewFrameRef.current; const win = frame?.contentWindow; const doc = frame?.contentDocument;
@@ -203,14 +210,6 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
       const top = previewAnchorTop(previewAnchorRef.current);
       if (top !== null) previewOffsetRef.current = win.scrollY - top;
     }, { passive: true });
-    // Chips dos steps dentro do preview: rolar só ao tocar no chip, com o
-    // mesmo topo exato (descontando o header grudado).
-    doc.querySelectorAll('a[href^="#preview-"]').forEach((a) => {
-      a.addEventListener("click", (e) => {
-        e.preventDefault();
-        goPreviewTab((a.getAttribute("href") || "").replace("#preview-", ""));
-      });
-    });
     restorePreviewPosition();
   };
   useEffect(() => { if (previewOpen && activeTab !== "client_area") goPreviewTab(activeTab); }, [activeTab]);
@@ -232,13 +231,12 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
     const aboutInner=`${c.about?.show_description===false?"":`<p style="${typo(c.about?.description_typography,{size:16,alignment:"center"})}">Conheça nossa empresa e nossa história.</p>`}<div class="grid">${c.about?.show_business_hours?`<div class="card" style="${card(c.about?.cards)}"><p style="${typo(c.about?.cards?.description_typography,{size:14,alignment:"center"})}">Seg–Sex · 9h às 18h</p></div>`:""}${c.about?.show_map?`<div class="card" style="${card(c.about?.cards)}"><p style="${typo(c.about?.cards?.description_typography,{size:14,alignment:"center"})}">Mapa da empresa</p></div>`:""}</div>`;
     const stepKeys=["services","professional","calendar","slots","login","payment","confirmation"];
     const stepNames:any={services:"Serviços",professional:"Profissional",calendar:"Data",slots:"Horários",login:"Confirmação dos Dados",payment:"Pagamento",confirmation:"Agendamento Confirmado"};
-    const stepNav=`<div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:center;margin:0 auto 16px;max-width:640px">${stepKeys.map(k=>`<a href="#preview-step-${k}" style="padding:6px 12px;border-radius:999px;border:1px solid #cbd5e1;color:inherit;text-decoration:none;font-size:13px">${stepNames[k]}</a>`).join("")}</div>`;
     const stepBox=(k:string,inner:string)=>{const st=c.steps?.[k]||{};const isPay=k==="payment";
       const bgc=isPay?(st.modal_background_type==="gradient"&&st.modal_background_gradient?grad(st.modal_background_gradient):esc(st.modal_background_color||"#fff")):(st.container_background_type==="gradient"&&st.container_background_gradient?grad(st.container_background_gradient):esc(st.container_background_color||"#fff"));
       const bc=isPay?st.modal_border_color:st.container_border_color; const bw=isPay?1:(st.container_border_width??1);
       const rad=isPay?(st.modal_border_radius??12):(st.container_border_radius??12);
       const title=isPay?st.modal_title_typography:st.title_typography; const desc=st.description_typography;
-      return `<div id="preview-step-${k}" style="max-width:560px;margin:0 auto 28px;padding:24px;background:${bgc};border-radius:${num(rad,12)}px;border:${num(bw,1)}px solid ${esc(bc||"#e2e8f0")}"><h2 style="${typo(title,{size:24,weight:"700"})};margin:0 0 4px">${esc(title?.text||stepNames[k])}</h2>${isPay?"":`<p style="${typo(desc,{size:14,color:"#64748b"})};margin:0 0 16px">${esc(desc?.text||"Passo de agendamento")}</p>`}${inner}</div>`;};
+      return `<div id="preview-step-${k}" style="max-width:560px;margin:0 auto 16px;padding:24px;background:${bgc};border-radius:${num(rad,12)}px;border:${num(bw,1)}px solid ${esc(bc||"#e2e8f0")}"><h2 style="${typo(title,{size:24,weight:"700"})};margin:0 0 4px">${esc(title?.text||stepNames[k])}</h2>${isPay?"":`<p style="${typo(desc,{size:14,color:"#64748b"})};margin:0 0 16px">${esc(desc?.text||"Passo de agendamento")}</p>`}${inner}</div>`;};
     const itemCard=(st:any,label:string,sub:string,sel:boolean)=>{const ic=st.item_card;const base=ic?card(ic):"background:#0f172a;color:#fff;border-radius:8px";
       const selStyle=sel?`background:${esc(st.item_selected_background_color||"#eff6ff")};border:2px solid ${esc(st.item_selected_border_color||"#22c55e")};color:${esc(st.item_selected_text_color||"#0f172a")};`:"";
       return `<div style="${base};${selStyle}padding:16px;margin-bottom:12px;text-align:left"><strong style="${typo(ic?.title_typography,{size:17,weight:"600"})};${sel&&st.item_selected_text_color?`color:${esc(st.item_selected_text_color)};`:""}">${label}</strong>${sel?` <span style="float:right;color:${esc(st.check_color||"#3b82f6")};font-size:20px">✓</span>`:""}<div style="${typo(ic?.description_typography,{size:13,color:"#94a3b8"})};${sel&&st.item_selected_text_color?`color:${esc(st.item_selected_text_color)};`:""}">${sub}</div></div>`;};
@@ -276,7 +274,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
       if(k==="login")return summaryHtml(st)+inputHtml(st,"Cupom promocional (pagamento online)","Digite seu cupom")+`<div style="margin-top:8px"><span style="${btn(st.coupon_button||st.back_button,"#e2e8f0")}">Aplicar</span></div><p style="font-size:12px;color:${esc(st.hint_color||"#64748b")}">O desconto é aplicado somente ao pagamento online.</p>`+inputHtml(st,"Observações (opcional)","Alguma observação especial?")+stepBtns(st);
       if(k==="payment")return payHtml(st);
       return successHtml(st);};
-    const steps=`<section id="preview-steps" style="background:${bg(c.body,"#fff")}">${stepNav}${stepKeys.map(k=>stepBox(k,stepInner(k))).join("")}</section>`;
+    const steps=`<section id="preview-steps" style="background:${bg(c.body,"#fff")};padding:24px 16px">${stepKeys.map(k=>stepBox(k,stepInner(k))).join("")}</section>`;
     const igRaw=c.extra?.instagram_feed; const igSan=sanitizeInstagramFeed(igRaw); const ig=igRaw?{...igRaw,username:igSan.username}:igRaw; const igPos=igSan.position;
     const igBorder=igSan.photo_border_enabled?`border:${num(igSan.photo_border_width,1)}px solid ${esc(igSan.photo_border_color||"#e2e8f0")};`:"";
     const igAnim=igSan.animation_effect&&igSan.animation_effect!=="none"?`animation:igIn ${num(igSan.animation_duration_ms,600)}ms ease both;`:"";
