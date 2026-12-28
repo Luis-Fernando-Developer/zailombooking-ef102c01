@@ -11,6 +11,7 @@ import { PixQrCode } from "@/components/booking/PixQrCode";
 import { Checkbox } from "@/components/ui/checkbox";
 import { SavedCardsWallet, NewCardFields, emptyNewCard } from "@/components/client/SavedCardsWallet";
 import { tokenizeCard, validateNewCard, type NewCardInput } from "@/lib/z2payTokenizer";
+import { getButtonStyles, getTypographyStyles } from "@/components/business/personalization/utils";
 
 // interface BookingData {
 //   company_id: string;
@@ -80,13 +81,14 @@ interface Props {
   onPaymentCreated?: (payment: any) => void;
   bookingData?: BookingData;
   couponCode?: string | null;
+  theme?: any;
 }
 
 const ICON: Record<string, any> = { PIX: QrCode, CREDIT_CARD: CreditCard, DEBIT_CARD: CreditCard, BOLETO: Receipt };
 const LABEL: Record<string, string> = { PIX: "PIX", CREDIT_CARD: "Cartão de Crédito", DEBIT_CARD: "Cartão de Débito", BOLETO: "Boleto" };
 const KEY_TO_METHOD: Record<string, string> = { pix: "PIX", credit_card: "CREDIT_CARD", debit_card: "DEBIT_CARD", boleto: "BOLETO" };
 
-export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amount, payerInitial, onPaid, allowPayLater, onPayLater, onSlotUnavailable, onBookingUnavailable, onPaymentCreated, bookingData, couponCode }: Props) {
+export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amount, payerInitial, onPaid, allowPayLater, onPayLater, onSlotUnavailable, onBookingUnavailable, onPaymentCreated, bookingData, couponCode, theme }: Props) {
   const { toast } = useToast();
   const [methods, setMethods] = useState<string[]>([]);
   // Débito não existe online (sem tokenização/salvo na Z2PAY): se a
@@ -115,6 +117,19 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
   const [newCard, setNewCard] = useState<NewCardInput>(emptyNewCard);
   const [saveNewCard, setSaveNewCard] = useState(true);
   const isCardMethod = selected === "CREDIT_CARD";
+  const t = theme || {};
+  const modalBg = t.modal_background_type === "gradient" && t.modal_background_gradient
+    ? `linear-gradient(${t.modal_background_gradient.angle || 0}deg, ${(t.modal_background_gradient.colors || []).join(", ")})`
+    : t.modal_background_color || undefined;
+  const btnStyle = (cfg: any) => (cfg ? getButtonStyles(cfg) : undefined);
+  const inputStyle: React.CSSProperties = {
+    background: t.input_background_color || undefined,
+    color: t.input_text_color || undefined,
+    borderColor: t.input_border_color || undefined,
+    borderRadius: t.input_border_radius != null ? `${t.input_border_radius}px` : undefined,
+  };
+  const mutedStyle: React.CSSProperties = { color: t.modal_muted_color || t.hint_color || undefined };
+  const spinClass = t.loading_animation === "none" ? "" : t.loading_animation === "pulse" ? "animate-pulse" : "animate-spin";
 
   // Mantém activeBookingId em sync com prop
   useEffect(() => {
@@ -433,13 +448,13 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
 
   return (
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
-      <DialogContent className="max-w-md max-h-[92vh] overflow-y-auto">
+      <DialogContent className="max-w-md max-h-[92vh] overflow-y-auto" style={{ background: modalBg, color: t.modal_text_color || undefined, borderColor: t.modal_border_color || undefined, borderRadius: t.modal_border_radius != null ? `${t.modal_border_radius}px` : undefined }}>
         <DialogHeader>
-          <DialogTitle>Pagamento do agendamento</DialogTitle>
-          <DialogDescription>
+          <DialogTitle style={getTypographyStyles(t.modal_title_typography)}>Pagamento do agendamento</DialogTitle>
+          <DialogDescription style={mutedStyle}>
             Valor: <strong>R$ {Number(payment?.amount ?? amount).toFixed(2)}</strong>
             {holdSecondsLeft != null && holdSecondsLeft > 0 && (
-              <span className="block mt-1 text-amber-600 font-medium">
+              <span className="block mt-1 text-amber-600 font-medium" style={{ color: t.countdown_color || undefined }}>
                 Horário reservado para você por {Math.floor(holdSecondsLeft / 60)}:{String(holdSecondsLeft % 60).padStart(2, "0")}
               </span>
             )}
@@ -453,11 +468,11 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
 
         {bookingConfirmed ? (
           <div className="py-8 flex flex-col items-center justify-center space-y-4 text-center">
-            <div className="w-16 h-16 bg-green-500/10 rounded-full flex items-center justify-center">
-              <CheckCircle2 className="w-10 h-10 text-green-500" />
+            <div className="w-16 h-16 bg-green-500/10 rounded-full flex items-center justify-center" style={{ background: t.success_icon_background_color || undefined }}>
+              <CheckCircle2 className="w-10 h-10 text-green-500" style={{ color: t.success_icon_color || undefined }} />
             </div>
             <div className="space-y-2">
-              <h3 className="text-xl font-semibold text-green-500">Pagamento concluído!</h3>
+              <h3 className="text-xl font-semibold text-green-500" style={{ color: t.success_icon_color || undefined }}>Pagamento concluído!</h3>
               <p className="text-sm text-muted-foreground">
                 Seu agendamento foi confirmado com sucesso.
                 <br />
@@ -467,7 +482,7 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
           </div>
         ) : confirmingBooking ? (
           <div className="py-8 flex flex-col items-center justify-center space-y-4 text-center" role="status">
-            <Loader2 className="w-10 h-10 animate-spin text-primary" />
+            <Loader2 className={`w-10 h-10 ${spinClass} text-primary`} style={{ color: t.spinner_color || undefined }} />
             <div className="space-y-2">
               <h3 className="text-xl font-semibold">Pagamento recebido</h3>
               <p className="text-sm text-muted-foreground">Confirmando seu agendamento… Não pague de novo.</p>
@@ -479,12 +494,12 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
               <div className="space-y-3 text-center">
                 <p className="text-sm text-destructive font-medium">{outcome}</p>
                 {isPaid && payment ? (
-                  <Button className="w-full" disabled={confirmingBooking} onClick={() => finishPaidBooking(payment.id, holdId)}>
-                    {confirmingBooking && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
+                  <Button className="w-full" style={btnStyle(t.primary_button)} disabled={confirmingBooking} onClick={() => finishPaidBooking(payment.id, holdId)}>
+                    {confirmingBooking && <Loader2 className={`w-4 h-4 mr-2 ${spinClass}`} style={{ color: t.spinner_color || undefined }} />}
                     Concluir agendamento
                   </Button>
                 ) : (
-                  <Button className="w-full" onClick={() => { setOutcome(null); setPayment(null); }}>
+                  <Button className="w-full" style={btnStyle(t.primary_button)} onClick={() => { setOutcome(null); setPayment(null); }}>
                     Gerar novo pagamento
                   </Button>
                 )}
@@ -504,12 +519,18 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
             {!outcome && !payment && methods.length > 0 && (
               <div className="space-y-4">
                 <div>
-                  <Label>Escolha o método</Label>
+                  <Label style={getTypographyStyles(t.input_label_typography)}>Escolha o método</Label>
                   <RadioGroup value={selected} onValueChange={setSelected} className="grid grid-cols-2 gap-2 mt-2">
                     {methods.map((m) => {
                       const Icon = ICON[m];
                       return (
-                        <label key={m} className={`flex items-center gap-2 p-3 border rounded-lg cursor-pointer ${selected === m ? "border-primary bg-primary/5" : ""}`}>
+                        <label key={m} className={`flex items-center gap-2 p-3 border rounded-lg cursor-pointer ${selected === m ? "border-primary bg-primary/5" : ""}`}
+                          style={{
+                            background: selected === m ? (t.method_selected_background_color || undefined) : (t.method_background_color || undefined),
+                            color: selected === m ? (t.method_selected_text_color || undefined) : (t.method_text_color || undefined),
+                            borderColor: selected === m ? (t.method_selected_border_color || undefined) : (t.method_border_color || undefined),
+                            borderRadius: t.method_border_radius != null ? `${t.method_border_radius}px` : undefined,
+                          }}>
                           <RadioGroupItem value={m} className="sr-only" />
                           <Icon className="w-4 h-4" /> <span className="text-sm">{LABEL[m]}</span>
                         </label>
@@ -517,7 +538,7 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
                     })}
                   </RadioGroup>
                   {debitOffered && (
-                    <p className="mt-2 text-xs text-muted-foreground" role="note">
+                    <p className="mt-2 text-xs text-muted-foreground" role="note" style={mutedStyle}>
                       Cartão de débito não é aceito no pagamento online: débito só
                       no local, na maquininha da empresa. Online, use um dos
                       métodos acima.
@@ -536,13 +557,13 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
                       payerInitial={payer}
                     />
                     {!selectedCardId && (
-                      <div className="space-y-3 rounded-xl border p-3">
+                      <div className="space-y-3 rounded-xl border p-3" style={{ borderColor: t.input_border_color || undefined, borderRadius: t.input_border_radius != null ? `${t.input_border_radius}px` : undefined, background: t.input_background_color || undefined, color: t.input_text_color || undefined }}>
                         <NewCardFields value={newCard} onChange={setNewCard} idPrefix="checkout-card" />
                         <label className="flex items-center gap-2 text-sm cursor-pointer">
                           <Checkbox checked={saveNewCard} onCheckedChange={(v) => setSaveNewCard(v === true)} />
                           Salvar este cartão de crédito para os próximos pagamentos
                         </label>
-                        <p className="text-xs text-muted-foreground">
+                        <p className="text-xs text-muted-foreground" style={mutedStyle}>
                           Só cartão de crédito pode ser salvo. Débito só no local, na
                           maquininha da empresa. Se este pagamento for aprovado, o
                           cartão fica salvo; se for recusado, ele não é salvo. Os
@@ -555,70 +576,71 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
                 )}
 
                 <div className="space-y-2">
-                  <Label>CPF/CNPJ do pagador</Label>
+                  <Label style={getTypographyStyles(t.input_label_typography)}>CPF/CNPJ do pagador</Label>
                   <Input
+                    style={inputStyle}
                     value={payer.cpf_cnpj || ""}
                     onChange={(e) => setPayer({ ...payer, cpf_cnpj: e.target.value.replace(/\D/g, "") })}
                     placeholder="Apenas números"
                   />
                 </div>
 
-                <Button onClick={generate} disabled={loading || holdSecondsLeft === 0} className="w-full">
-                  {loading && <Loader2 className="w-4 h-4 mr-2 animate-spin" />} Gerar pagamento
+                <Button onClick={generate} disabled={loading || holdSecondsLeft === 0} className="w-full" style={btnStyle(t.primary_button)}>
+                  {loading && <Loader2 className={`w-4 h-4 mr-2 ${spinClass}`} style={{ color: t.spinner_color || undefined }} />} Gerar pagamento
                 </Button>
               </div>
             )}
 
             {!outcome && payment && payment.method === "PIX" && (payment.pix_qr_code || payment.pix_payload) && (
               <div className="space-y-3 text-center">
-                <PixQrCode payload={payment.pix_payload} qrCode={payment.pix_qr_code} />
+                <div className="inline-block p-3" style={{ background: t.qr_frame_background_color || undefined, border: t.qr_frame_border_color ? `1px solid ${t.qr_frame_border_color}` : undefined, borderRadius: t.qr_frame_border_radius != null ? `${t.qr_frame_border_radius}px` : undefined }}><PixQrCode payload={payment.pix_payload} qrCode={payment.pix_qr_code} /></div>
                 {payment.pix_payload && (
                   <>
-                    <p className="text-xs text-muted-foreground break-all max-h-20 overflow-y-auto border rounded-lg p-2">
+                    <p className="text-xs text-muted-foreground break-all max-h-20 overflow-y-auto border rounded-lg p-2" style={{ background: t.payload_background_color || undefined, color: t.payload_text_color || undefined, borderColor: t.qr_frame_border_color || undefined }}>
                       {payment.pix_payload}
                     </p>
-                    <Button variant="outline" size="sm" onClick={() => { navigator.clipboard.writeText(payment.pix_payload || ""); toast({ title: "Copiado!" }); }}>
+                    <Button variant="outline" size="sm" style={btnStyle(t.copy_button)} onClick={() => { navigator.clipboard.writeText(payment.pix_payload || ""); toast({ title: "Copiado!" }); }}>
                       <Copy className="w-3 h-3 mr-1" /> Copiar código PIX
                     </Button>
                   </>
                 )}
-                <p className="text-xs text-muted-foreground flex items-center justify-center gap-1">
-                  <Loader2 className="w-3 h-3 animate-spin" /> Aguardando confirmação...
+                <p className="text-xs text-muted-foreground flex items-center justify-center gap-1" style={{ color: t.waiting_color || t.modal_muted_color || undefined }}>
+                  <Loader2 className={`w-3 h-3 ${spinClass}`} style={{ color: t.spinner_color || undefined }} /> Aguardando confirmação...
                 </p>
               </div>
             )}
 
             {!outcome && payment && payment.method === "PIX" && !payment.pix_qr_code && !payment.pix_payload && payment.invoice_url && (
               <div className="space-y-3 text-center">
-                <QrCode className="w-12 h-12 mx-auto text-primary" />
+                <QrCode className="w-12 h-12 mx-auto text-primary" style={{ color: t.spinner_color || undefined }} />
                 <p className="text-sm">Você será redirecionado para gerar o QR PIX no checkout do Zailom Pay.</p>
-                <Button asChild><a href={payment.invoice_url} target="_blank" rel="noreferrer">Abrir pagamento PIX</a></Button>
-                <p className="text-xs text-muted-foreground flex items-center justify-center gap-1">
-                  <Loader2 className="w-3 h-3 animate-spin" /> Aguardando confirmação...
+                <Button asChild style={btnStyle(t.primary_button)}><a href={payment.invoice_url} target="_blank" rel="noreferrer">Abrir pagamento PIX</a></Button>
+                <p className="text-xs text-muted-foreground flex items-center justify-center gap-1" style={{ color: t.waiting_color || t.modal_muted_color || undefined }}>
+                  <Loader2 className={`w-3 h-3 ${spinClass}`} style={{ color: t.spinner_color || undefined }} /> Aguardando confirmação...
                 </p>
               </div>
             )}
 
             {!outcome && payment && payment.method === "PIX" && !payment.pix_qr_code && !payment.pix_payload && !payment.invoice_url && (
               <div className="space-y-3 text-center">
-                <QrCode className="w-12 h-12 mx-auto text-primary" />
+                <QrCode className="w-12 h-12 mx-auto text-primary" style={{ color: t.spinner_color || undefined }} />
                 <p className="text-sm">Gerando o QR Code do Pix…</p>
-                <p className="text-xs text-muted-foreground flex items-center justify-center gap-1">
-                  <Loader2 className="w-3 h-3 animate-spin" /> Aguardando o código para pagamento. Não feche esta tela.
+                <p className="text-xs text-muted-foreground flex items-center justify-center gap-1" style={{ color: t.waiting_color || t.modal_muted_color || undefined }}>
+                  <Loader2 className={`w-3 h-3 ${spinClass}`} style={{ color: t.spinner_color || undefined }} /> Aguardando o código para pagamento. Não feche esta tela.
                 </p>
               </div>
             )}
 
             {!outcome && payment && payment.method === "BOLETO" && (
               <div className="space-y-3 text-center">
-                <Receipt className="w-12 h-12 mx-auto text-primary" />
+                <Receipt className="w-12 h-12 mx-auto text-primary" style={{ color: t.spinner_color || undefined }} />
                 {(payment.bank_slip_url || payment.invoice_url) ? (
                   <>
                     <p className="text-sm">Seu boleto foi gerado.</p>
-                    <Button asChild><a href={payment.bank_slip_url || payment.invoice_url} target="_blank" rel="noreferrer">Abrir boleto</a></Button>
+                    <Button asChild style={btnStyle(t.primary_button)}><a href={payment.bank_slip_url || payment.invoice_url} target="_blank" rel="noreferrer">Abrir boleto</a></Button>
                     <p className="text-xs text-muted-foreground">Compensação em 1-3 dias úteis.</p>
-                    <p className="text-xs text-muted-foreground flex items-center justify-center gap-1">
-                      <Loader2 className="w-3 h-3 animate-spin" /> Aguardando confirmação...
+                    <p className="text-xs text-muted-foreground flex items-center justify-center gap-1" style={{ color: t.waiting_color || t.modal_muted_color || undefined }}>
+                      <Loader2 className={`w-3 h-3 ${spinClass}`} style={{ color: t.spinner_color || undefined }} /> Aguardando confirmação...
                     </p>
                   </>
                 ) : (
@@ -629,14 +651,14 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
 
             {!outcome && payment && (payment.method === "CREDIT_CARD" || payment.method === "DEBIT_CARD") && (
               <div className="space-y-3 text-center">
-                <CreditCard className="w-12 h-12 mx-auto text-primary" />
+                <CreditCard className="w-12 h-12 mx-auto text-primary" style={{ color: t.spinner_color || undefined }} />
                 {payment.invoice_url ? (
-                  <Button asChild><a href={payment.invoice_url} target="_blank" rel="noreferrer">Pagar com cartão</a></Button>
+                  <Button asChild style={btnStyle(t.primary_button)}><a href={payment.invoice_url} target="_blank" rel="noreferrer">Pagar com cartão</a></Button>
                 ) : (
                   <p className="text-sm text-muted-foreground">Estamos aguardando a confirmação do pagamento pelo Zailom Pay.</p>
                 )}
-                <p className="text-xs text-muted-foreground flex items-center justify-center gap-1">
-                  <Loader2 className="w-3 h-3 animate-spin" /> Aguardando confirmação...
+                <p className="text-xs text-muted-foreground flex items-center justify-center gap-1" style={{ color: t.waiting_color || t.modal_muted_color || undefined }}>
+                  <Loader2 className={`w-3 h-3 ${spinClass}`} style={{ color: t.spinner_color || undefined }} /> Aguardando confirmação...
                 </p>
               </div>
             )}
@@ -645,11 +667,11 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
 
         <DialogFooter className="flex-col gap-2 sm:flex-col">
           {allowPayLater && !payment && !isPaid && (
-            <Button variant="outline" onClick={onPayLater} className="w-full">
+            <Button variant="outline" onClick={onPayLater} className="w-full" style={btnStyle(t.pay_later_button)}>
               {amount === 0 ? "Resgatar brinde" : "Pagar no local"}
             </Button>
           )}
-          {!bookingConfirmed && !confirmingBooking && <Button variant="ghost" onClick={onClose}>Fechar</Button>}
+          {!bookingConfirmed && !confirmingBooking && <Button variant="ghost" onClick={onClose} style={btnStyle(t.back_button)}>Fechar</Button>}
         </DialogFooter>
       </DialogContent>
     </Dialog>

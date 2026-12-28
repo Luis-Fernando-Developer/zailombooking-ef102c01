@@ -1072,6 +1072,7 @@ export default function ClientBooking() {
       background: bg,
       color: lum != null && lum > 0.55 ? '#0f172a' : lum != null && lum <= 0.35 ? '#f8fafc' : undefined,
       borderRadius: cfg?.container_border_radius != null ? `${cfg.container_border_radius}px` : '12px',
+      border: cfg?.container_border_color ? `${cfg.container_border_width ?? 1}px solid ${cfg.container_border_color}` : undefined,
     };
   };
 
@@ -1086,6 +1087,42 @@ export default function ClientBooking() {
     return style;
   };
   const stepCheckColor = (cfg: any) => cfg?.check_color || '#3b82f6';
+  const cfgPayment = steps.payment || {};
+  // Item (serviço/profissional): card próprio do step vence; sem ele, herda
+  // o card da seção da landing (comportamento anterior).
+  const itemCardStyles = (cfg: any, section: "services" | "professionals", selected: boolean): React.CSSProperties => {
+    const base: Record<string, any> = cfg?.item_card ? { ...getCardStyles(cfg.item_card) } : { ...stepCardStyles(section) };
+    if (cfg?.item_card && !cfg.item_card.has_border) delete base.border;
+    if (selected) {
+      if (cfg?.item_selected_background_color) { base.background = cfg.item_selected_background_color; delete base.backgroundColor; }
+      const bw = cfg?.item_card?.border_width ?? 2;
+      base.border = `${bw}px solid ${cfg?.item_selected_border_color || '#22c55e'}`;
+      if (cfg?.item_selected_text_color) base.color = cfg.item_selected_text_color;
+    }
+    return base as React.CSSProperties;
+  };
+  const itemTypo = (cfg: any, section: "services" | "professionals", key: "title_typography" | "description_typography" | "price_typography", selected: boolean) => {
+    const style: Record<string, any> = cfg?.item_card?.[key]
+      ? { ...getTypographyStyles(cfg.item_card[key], customization?.body) }
+      : { ...stepCardTypography(section, key) };
+    if (selected && cfg?.item_selected_text_color) style.color = cfg.item_selected_text_color;
+    return style;
+  };
+  const summaryStyles = (cfg: any): React.CSSProperties => ({
+    background: cfg?.summary_background_color || 'rgba(0,0,0,0.05)',
+    border: cfg?.summary_border_width ? `${cfg.summary_border_width}px solid ${cfg.summary_border_color || '#e2e8f0'}` : undefined,
+    borderRadius: `${cfg?.summary_border_radius ?? 8}px`,
+  });
+  const summaryLabel = (cfg: any) => getTypographyStyles(cfg?.summary_label_typography, customization?.body);
+  const summaryValue = (cfg: any) => getTypographyStyles(cfg?.summary_value_typography, customization?.body);
+  const inputStyles = (cfg: any): React.CSSProperties => ({
+    background: cfg?.input_background_color || undefined,
+    color: cfg?.input_text_color || undefined,
+    borderColor: cfg?.input_border_color || undefined,
+    borderRadius: cfg?.input_border_radius != null ? `${cfg.input_border_radius}px` : undefined,
+  });
+  const inputLabelStyle = (cfg: any) => getTypographyStyles(cfg?.input_label_typography, customization?.body);
+  const sectionLabelStyle = (cfg: any) => getTypographyStyles(cfg?.section_label_typography, customization?.body);
 
   const isPayLater = paymentDialog._clientId != null && createdBookingId == null;
   const isPaid = paymentDialog.wasPaid === true;
@@ -1162,7 +1199,7 @@ export default function ClientBooking() {
                     <div
                       key={`combo-${combo.id}`}
                       className={`p-4 border-2 rounded-lg cursor-pointer transition-all ${selectedService?.id === synthetic.id ? "border-primary bg-primary/10" : "border-primary/20 hover:border-primary/50"}`}
-                      style={stepCardStyles("services")}
+                      style={itemCardStyles(cfgServices, "services", selectedService?.id === synthetic.id)}
                       onClick={() => handleSelectCombo(combo)}
                     >
                       <div className="flex justify-between items-start gap-3">
@@ -1175,15 +1212,15 @@ export default function ClientBooking() {
                             />
                           )}
                           <div className="min-w-0">
-                            <h3 style={stepCardTypography("services", "title_typography")} className="font-semibold text-lg">{combo.name}</h3>
-                            <p style={stepCardTypography("services", "description_typography")} className="text-muted-foreground text-sm mb-2">{combo.description}</p>
+                            <h3 style={itemTypo(cfgServices, "services", "title_typography", selectedService?.id === synthetic.id)} className="font-semibold text-lg">{combo.name}</h3>
+                            <p style={itemTypo(cfgServices, "services", "description_typography", selectedService?.id === synthetic.id)} className="text-muted-foreground text-sm mb-2">{combo.description}</p>
 
                             <div className="flex gap-4 text-sm flex-wrap">
                               <div className="flex items-center gap-1">
                                 <Clock className="w-4 h-4" />
                                 {synthetic.duration_minutes} min
                               </div>
-                              <div className="flex items-center gap-1" style={stepCardTypography("services", "price_typography")}>
+                              <div className="flex items-center gap-1" style={itemTypo(cfgServices, "services", "price_typography", selectedService?.id === synthetic.id)}>
                                 <DollarSign className="w-4 h-4" />
                                 R$ {synthetic.price.toFixed(2)}
                               </div>
@@ -1206,7 +1243,7 @@ export default function ClientBooking() {
                         ? "border-primary bg-primary/10"
                         : "border-primary/20 hover:border-primary/50"
                     } `}
-                    style={stepCardStyles("services")}
+                    style={itemCardStyles(cfgServices, "services", selectedService?.id === service.id)}
 
                     onClick={() => setSelectedService(service)}
                   >
@@ -1220,14 +1257,14 @@ export default function ClientBooking() {
                           />
                         )}
                         <div className="min-w-0">
-                          <h3 style={stepCardTypography("services", "title_typography")} className="font-semibold text-lg">{service.name}</h3>
-                          <p style={stepCardTypography("services", "description_typography")} className="text-muted-foreground text-sm mb-2">{service.description}</p>
+                          <h3 style={itemTypo(cfgServices, "services", "title_typography", selectedService?.id === service.id)} className="font-semibold text-lg">{service.name}</h3>
+                          <p style={itemTypo(cfgServices, "services", "description_typography", selectedService?.id === service.id)} className="text-muted-foreground text-sm mb-2">{service.description}</p>
                           <div className="flex gap-4 text-sm flex-wrap">
                             <div className="flex items-center gap-1">
                               <Clock className="w-4 h-4" />
                               {service.duration_minutes} min
                             </div>
-                            <div className="flex items-center gap-1" style={stepCardTypography("services", "price_typography")}>
+                            <div className="flex items-center gap-1" style={itemTypo(cfgServices, "services", "price_typography", selectedService?.id === service.id)}>
                               <DollarSign className="w-4 h-4" />
                               R$ {(rewardAchievement ? effectivePrice : service.price).toFixed(2)}
                             </div>
@@ -1279,7 +1316,7 @@ export default function ClientBooking() {
                   employees.map((employee) => (
                     <div
                       key={employee.id}
-                      style={stepCardStyles("professionals")}
+                      style={itemCardStyles(cfgProfessional, "professionals", selectedEmployee?.id === employee.id)}
 
                       className={`p-4 border-2 rounded-lg cursor-pointer transition-all ${
                         selectedEmployee?.id === employee.id
@@ -1290,7 +1327,7 @@ export default function ClientBooking() {
                     >
                       <div className="flex justify-between items-center">
                         <div className="flex items-center gap-3">
-                          <div className="w-12 h-12 bg-primary/20 rounded-full flex items-center justify-center overflow-hidden">
+                          <div className="w-12 h-12 bg-primary/20 rounded-full flex items-center justify-center overflow-hidden" style={{ background: cfgProfessional.avatar_background_color || undefined, color: cfgProfessional.avatar_icon_color || undefined }}>
                             {employee.avatar_url ? (
                               <img src={employee.avatar_url} alt={employee.name} className="w-full h-full object-cover" />
                             ) : (
@@ -1298,7 +1335,7 @@ export default function ClientBooking() {
                             )}
                           </div>
                           <div>
-                            <h3 style={stepCardTypography("professionals", "title_typography")} className="font-semibold text-lg">{employee.name}</h3>
+                            <h3 style={itemTypo(cfgProfessional, "professionals", "title_typography", selectedEmployee?.id === employee.id)} className="font-semibold text-lg">{employee.name}</h3>
                           </div>
                         </div>
                         {selectedEmployee?.id === employee.id && (
@@ -1344,10 +1381,10 @@ export default function ClientBooking() {
             </CardHeader>
             <CardContent className="space-y-6">
               <div>
-                {availabilityReason !== 'booking_unavailable' && <Label className="text-base font-medium">Datas disponíveis</Label>}
+                {availabilityReason !== 'booking_unavailable' && <Label className="text-base font-medium" style={sectionLabelStyle(cfgCalendar)}>Datas disponíveis</Label>}
                 {isLoadingAvailability ? (
                   <div className="flex items-center justify-center py-8">
-                    <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+                    <div className={`${cfgCalendar.loading_animation === "none" ? "" : cfgCalendar.loading_animation === "pulse" ? "animate-pulse" : "animate-spin"} rounded-full h-8 w-8 border-b-2 border-primary`} style={{ borderBottomColor: cfgCalendar.spinner_color || undefined }}></div>
                     <span className="ml-3 text-muted-foreground">Buscando disponibilidade...</span>
                   </div>
                 ) : availableDates.length === 0 ? (
@@ -1368,20 +1405,25 @@ export default function ClientBooking() {
                           availableDate.toDateString() === date.toDateString()
                         );
                       }}
-                      className="rounded-xl border-2 border-primary/30 bg-black/5 p-4 md:p-6 shadow-lg [&_.rdp-months]:justify-center [&_table]:w-full [&_.rdp-cell]:h-12 [&_.rdp-cell]:w-12 md:[&_.rdp-cell]:h-14 md:[&_.rdp-cell]:w-14 [&_.rdp-head_cell]:w-12 md:[&_.rdp-head_cell]:w-14 [&_button]:h-11 [&_button]:w-11 md:[&_button]:h-12 md:[&_button]:w-12 [&_button]:text-base [&_.rdp-caption_label]:text-lg [&_.rdp-nav_button]:h-9 [&_.rdp-nav_button]:w-9"
+                      style={{ background: cfgCalendar.calendar_frame_background_color || undefined, border: `${cfgCalendar.calendar_frame_border_width ?? 2}px solid ${cfgCalendar.calendar_frame_border_color || "rgba(34,197,94,0.3)"}`, borderRadius: `${cfgCalendar.calendar_frame_border_radius ?? 12}px` }} className="rounded-xl border-2 border-primary/30 bg-black/5 p-4 md:p-6 shadow-lg [&_.rdp-months]:justify-center [&_table]:w-full [&_.rdp-cell]:h-12 [&_.rdp-cell]:w-12 md:[&_.rdp-cell]:h-14 md:[&_.rdp-cell]:w-14 [&_.rdp-head_cell]:w-12 md:[&_.rdp-head_cell]:w-14 [&_button]:h-11 [&_button]:w-11 md:[&_button]:h-12 md:[&_button]:w-12 [&_button]:text-base [&_.rdp-caption_label]:text-lg [&_.rdp-nav_button]:h-9 [&_.rdp-nav_button]:w-9"
                     />
                     <style>{`
                       .rdp-day_available:not(.rdp-day_selected) {
                         background-color: ${cfgCalendar.available_date_color || '#3b82f6'}20 !important;
-                        color: ${cfgCalendar.available_date_color || '#3b82f6'} !important;
+                        color: ${cfgCalendar.available_date_text_color || cfgCalendar.available_date_color || '#3b82f6'} !important;
+                      }
+                      .rdp-day_today:not(.rdp-day_selected) {
+                        box-shadow: inset 0 0 0 2px ${cfgCalendar.current_date_color || '#8b5cf6'} !important;
+                        color: ${cfgCalendar.current_date_text_color || cfgCalendar.current_date_color || '#8b5cf6'} !important;
+                        font-weight: 700;
                       }
                       .rdp-day_selected {
-                        background-color: ${cfgCalendar.current_date_color || '#8b5cf6'} !important;
-                        color: #fff !important;
+                        background-color: ${cfgCalendar.selected_date_color || cfgCalendar.current_date_color || '#22c55e'} !important;
+                        color: ${cfgCalendar.selected_date_text_color || '#fff'} !important;
                       }
-                      .rdp-day_unavailable {
+                      .rdp-day_unavailable, .rdp-day_disabled {
                         background-color: ${cfgCalendar.unavailable_date_color || '#cbd5e1'} !important;
-                        color: #94a3b8 !important;
+                        color: ${cfgCalendar.unavailable_date_text_color || '#94a3b8'} !important;
                         opacity: 0.5;
                       }
                       .rdp-head_cell {
@@ -1434,7 +1476,7 @@ export default function ClientBooking() {
             <CardContent className="space-y-6">
               {isLoadingAvailability ? (
                 <div className="flex items-center justify-center py-8">
-                  <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+                  <div className={`${cfgSlots.loading_animation === "none" ? "" : cfgSlots.loading_animation === "pulse" ? "animate-pulse" : "animate-spin"} rounded-full h-8 w-8 border-b-2 border-primary`} style={{ borderBottomColor: cfgSlots.spinner_color || undefined }}></div>
                   <span className="ml-3 text-muted-foreground">Buscando horários...</span>
                 </div>
               ) : availableTimes.length === 0 ? (
@@ -1444,7 +1486,7 @@ export default function ClientBooking() {
 
               ) : (
                 <div>
-                  <Label className="text-base font-medium">Horários disponíveis</Label>
+                  <Label className="text-base font-medium" style={sectionLabelStyle(cfgSlots)}>Horários disponíveis</Label>
                   <div className="grid grid-cols-4 gap-2 mt-2" style={{ fontFamily: customStyles["--font-family"] }}>
                     {availableTimes.map((time) => {
                       const isSelected = selectedTime === time;
@@ -1455,10 +1497,12 @@ export default function ClientBooking() {
                           size="sm"
                           onClick={() => setSelectedTime(time)}
                           style={{
+                            ...getTypographyStyles(cfgSlots.slot_typography, customization?.body),
                             borderRadius: cfgSlots.slot_border_radius != null ? `${cfgSlots.slot_border_radius}px` : '8px',
-                            background: isSelected ? (cfgSlots.slot_selected_color || '#3b82f6') : (customStyles["--cards-background"] || '#ffffff'),
-                            color: isSelected ? readableOn(cfgSlots.slot_selected_color || '#3b82f6', '#ffffff') : readableOn(customStyles["--cards-background"] || '#ffffff', customStyles["--font-color"]),
-                            fontFamily: customStyles["--font-family"],
+                            border: `${cfgSlots.slot_border_width ?? 1}px solid ${isSelected ? (cfgSlots.slot_selected_color || '#3b82f6') : (cfgSlots.slot_border_color || '#e2e8f0')}`,
+                            background: isSelected ? (cfgSlots.slot_selected_color || '#3b82f6') : (cfgSlots.slot_background_color || customStyles["--cards-background"] || '#ffffff'),
+                            color: isSelected ? (cfgSlots.slot_selected_text_color || readableOn(cfgSlots.slot_selected_color || '#3b82f6', '#ffffff')) : (cfgSlots.slot_text_color || readableOn(cfgSlots.slot_background_color || customStyles["--cards-background"] || '#ffffff', customStyles["--font-color"])),
+                            fontFamily: cfgSlots.slot_typography?.family || customStyles["--font-family"],
                           }}
                         >
                           {time}
@@ -1500,45 +1544,34 @@ export default function ClientBooking() {
                 </CardDescription>
               </CardHeader>
               <CardContent >
+                {cfgLogin.input_placeholder_color && <style>{`#booking-coupon::placeholder,#notes::placeholder{color:${cfgLogin.input_placeholder_color} !important;opacity:1}`}</style>}
                 <div className="space-y-4">
-                  <div className="bg-black/5 p-4 rounded-lg space-y-2">
+                  <div className="bg-black/5 p-4 rounded-lg space-y-2" style={summaryStyles(cfgLogin)}>
                     <div className="flex justify-between">
-                      <span className="text-muted-foreground">Serviço:</span>
-                      <span className="font-medium" style={{
-                        fontFamily: customStyles["--font-family"],
-                      }}>{selectedService?.name}</span>
+                      <span className="text-muted-foreground" style={summaryLabel(cfgLogin)}>Serviço:</span>
+                      <span className="font-medium" style={summaryValue(cfgLogin)}>{selectedService?.name}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-muted-foreground">Profissional:</span>
-                      <span className="font-medium" style={{
-                        fontFamily: customStyles["--font-family"],
-                      }}>{selectedEmployee?.name}</span>
+                      <span className="text-muted-foreground" style={summaryLabel(cfgLogin)}>Profissional:</span>
+                      <span className="font-medium" style={summaryValue(cfgLogin)}>{selectedEmployee?.name}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-muted-foreground">Data:</span>
-                      <span className="font-medium" style={{
-                        fontFamily: customStyles["--font-family"],
-                      }}>
+                      <span className="text-muted-foreground" style={summaryLabel(cfgLogin)}>Data:</span>
+                      <span className="font-medium" style={summaryValue(cfgLogin)}>
                         {selectedDate && format(selectedDate, "dd/MM/yyyy", { locale: ptBR })}
                       </span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-muted-foreground">Horário:</span>
-                      <span className="font-medium" style={{
-                        fontFamily: customStyles["--font-family"],
-                      }}>{selectedTime}</span>
+                      <span className="text-muted-foreground" style={summaryLabel(cfgLogin)}>Horário:</span>
+                      <span className="font-medium" style={summaryValue(cfgLogin)}>{selectedTime}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-muted-foreground">Duração:</span>
-                      <span className="font-medium" style={{
-                        fontFamily: customStyles["--font-family"],
-                      }}>{selectedService?.duration_minutes} min</span>
+                      <span className="text-muted-foreground" style={summaryLabel(cfgLogin)}>Duração:</span>
+                      <span className="font-medium" style={summaryValue(cfgLogin)}>{selectedService?.duration_minutes} min</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-muted-foreground">Valor:</span>
-                      <span className="font-medium" style={{
-                        fontFamily: customStyles["--font-family"],
-                      }}>
+                      <span className="text-muted-foreground" style={summaryLabel(cfgLogin)}>Valor:</span>
+                      <span className="font-medium" style={summaryValue(cfgLogin)}>
                         {rewardAchievement
                           ? (effectivePrice === 0 ? 'Grátis — Brinde' : 'R$ ' + effectivePrice.toFixed(2) + ' — Valor do brinde')
                           : 'R$ ' + Number(selectedService?.price ?? 0).toFixed(2)}
@@ -1546,7 +1579,7 @@ export default function ClientBooking() {
                     </div>
                     {couponPreview && (
                       <>
-                        <div className="flex justify-between text-sm text-emerald-600">
+                        <div className="flex justify-between text-sm text-emerald-600" style={{ color: cfgLogin.discount_color || undefined }}>
                           <span>Cupom {couponPreview.code}:</span>
                           <span>− R$ {Number(couponPreview.discount_amount).toFixed(2)}</span>
                         </div>
@@ -1559,37 +1592,39 @@ export default function ClientBooking() {
                   </div>
 
                   {!rewardAchievement && paymentSettings.enabled && !paymentDialog.hasPayment && (
-                    <div className="rounded-lg border p-3 space-y-2">
-                      <Label htmlFor="booking-coupon">Cupom promocional (pagamento online)</Label>
+                    <div className="rounded-lg border p-3 space-y-2" style={{ borderColor: cfgLogin.input_border_color || undefined, borderRadius: cfgLogin.input_border_radius != null ? `${cfgLogin.input_border_radius}px` : undefined }}>
+                      <Label htmlFor="booking-coupon" style={inputLabelStyle(cfgLogin)}>Cupom promocional (pagamento online)</Label>
                       <div className="flex gap-2">
                         <Input
                           id="booking-coupon"
                           value={couponCode}
                           onChange={(e) => { setCouponCode(e.target.value.toUpperCase()); setCouponPreview(null); }}
                           placeholder="Digite seu cupom"
+                          style={inputStyles(cfgLogin)}
                           maxLength={64}
                           disabled={isApplyingCoupon || Boolean(couponPreview)}
                         />
                         {couponPreview ? (
-                          <Button type="button" variant="outline" onClick={() => { setCouponPreview(null); setCouponCode(""); }}>Remover</Button>
+                          <Button type="button" variant="outline" style={stepBtnStyle(cfgLogin.coupon_button)} onClick={() => { setCouponPreview(null); setCouponCode(""); }}>Remover</Button>
                         ) : (
-                          <Button type="button" variant="outline" onClick={applyBookingCoupon} disabled={isApplyingCoupon || !couponCode.trim()}>
+                          <Button type="button" variant="outline" style={stepBtnStyle(cfgLogin.coupon_button)} onClick={applyBookingCoupon} disabled={isApplyingCoupon || !couponCode.trim()}>
                             {isApplyingCoupon ? "Validando..." : "Aplicar"}
                           </Button>
                         )}
                       </div>
-                      <p className="text-xs text-muted-foreground">O desconto é aplicado somente ao pagamento online. Um cupom por agendamento.</p>
+                      <p className="text-xs text-muted-foreground" style={{ color: cfgLogin.hint_color || undefined }}>O desconto é aplicado somente ao pagamento online. Um cupom por agendamento.</p>
                     </div>
                   )}
 
                   <div className="space-y-2">
-                    <Label htmlFor="notes">Observações (opcional)</Label>
+                    <Label htmlFor="notes" style={inputLabelStyle(cfgLogin)}>Observações (opcional)</Label>
                     <Textarea
                       id="notes"
                       name="notes"
                       value={formData.notes}
                       onChange={handleInputChange}
                       placeholder="Alguma observação especial?"
+                      style={inputStyles(cfgLogin)}
                       rows={3}
                     />
                   </div>
@@ -1690,9 +1725,11 @@ export default function ClientBooking() {
         return (
           <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20 [&_.text-muted-foreground]:text-inherit [&_.text-muted-foreground]:opacity-70" style={stepContainerBase(cfgConfirm)}>
             <CardHeader className="text-center">
-              <div className="w-16 h-16 bg-green-500/20 rounded-full flex items-center justify-center mx-auto mb-4">
-                <Check className="w-8 h-8 text-green-500" />
+              <div className="w-16 h-16 bg-green-500/20 rounded-full flex items-center justify-center mx-auto mb-4"
+                style={{ background: cfgConfirm.success_icon_background_color || undefined, animation: cfgConfirm.success_animation === 'none' ? undefined : cfgConfirm.success_animation === 'pulse' ? 'stepSuccessPulse 1.2s ease-in-out infinite' : 'stepSuccessPop .45s ease both' }}>
+                <Check className="w-8 h-8 text-green-500" style={{ color: cfgConfirm.success_icon_color || undefined, animation: cfgConfirm.success_animation === 'draw' ? 'stepSuccessDraw .6s ease both' : undefined }} />
               </div>
+              <style>{`@keyframes stepSuccessPop{0%{transform:scale(.4);opacity:0}70%{transform:scale(1.12)}100%{transform:scale(1);opacity:1}}@keyframes stepSuccessPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.1)}}@keyframes stepSuccessDraw{0%{clip-path:inset(0 100% 0 0)}100%{clip-path:inset(0 0 0 0)}}@media (prefers-reduced-motion: reduce){.card-glow *{animation:none !important}}`}</style>
               <CardTitle style={stepTitleStyle(cfgConfirm.title_typography, cfgConfirm)}>
                 {cfgConfirm.title_typography?.text || 'Agendamento Confirmado!'}
               </CardTitle>
@@ -1701,32 +1738,32 @@ export default function ClientBooking() {
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div className="bg-black/5 p-4 rounded-lg space-y-2">
+              <div className="bg-black/5 p-4 rounded-lg space-y-2" style={summaryStyles(cfgConfirm)}>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Serviço:</span>
-                  <span className="font-medium">{selectedService?.name}</span>
+                  <span className="text-muted-foreground" style={summaryLabel(cfgConfirm)}>Serviço:</span>
+                  <span className="font-medium" style={summaryValue(cfgConfirm)}>{selectedService?.name}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Profissional:</span>
-                  <span className="font-medium">{selectedEmployee?.name}</span>
+                  <span className="text-muted-foreground" style={summaryLabel(cfgConfirm)}>Profissional:</span>
+                  <span className="font-medium" style={summaryValue(cfgConfirm)}>{selectedEmployee?.name}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Data:</span>
-                  <span className="font-medium">
+                  <span className="text-muted-foreground" style={summaryLabel(cfgConfirm)}>Data:</span>
+                  <span className="font-medium" style={summaryValue(cfgConfirm)}>
                     {selectedDate && format(selectedDate, "dd/MM/yyyy", { locale: ptBR })}
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Horário:</span>
-                  <span className="font-medium">{selectedTime}</span>
+                  <span className="text-muted-foreground" style={summaryLabel(cfgConfirm)}>Horário:</span>
+                  <span className="font-medium" style={summaryValue(cfgConfirm)}>{selectedTime}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Duração:</span>
-                  <span className="font-medium">{selectedService?.duration_minutes} min</span>
+                  <span className="text-muted-foreground" style={summaryLabel(cfgConfirm)}>Duração:</span>
+                  <span className="font-medium" style={summaryValue(cfgConfirm)}>{selectedService?.duration_minutes} min</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">{(paymentDialog.couponCode || couponPreview?.code) ? "Valor original:" : "Valor:"}</span>
-                  <span className="font-medium">
+                  <span className="text-muted-foreground" style={summaryLabel(cfgConfirm)}>{(paymentDialog.couponCode || couponPreview?.code) ? "Valor original:" : "Valor:"}</span>
+                  <span className="font-medium" style={summaryValue(cfgConfirm)}>
                     {rewardAchievement
                       ? (effectivePrice === 0 ? 'Grátis — Brinde' : 'R$ ' + effectivePrice.toFixed(2) + ' — Valor do brinde')
                       : 'R$ ' + Number(paymentDialog.originalAmount ?? selectedService?.price ?? effectivePrice).toFixed(2)}
@@ -1734,7 +1771,7 @@ export default function ClientBooking() {
                 </div>
                 {((paymentDialog.couponCode || couponPreview?.code) && !rewardAchievement) && (
                   <>
-                    <div className="flex justify-between text-sm text-emerald-600">
+                    <div className="flex justify-between text-sm text-emerald-600" style={{ color: cfgConfirm.discount_color || undefined }}>
                       <span>Desconto do cupom ({paymentDialog.couponCode || couponPreview?.code}):</span>
                       <span>− R$ {Number(paymentDialog.discountAmount ?? couponPreview?.discount_amount ?? 0).toFixed(2)}</span>
                     </div>
@@ -1747,14 +1784,14 @@ export default function ClientBooking() {
               </div>
 
               {attendanceCode ? (
-                <div className="rounded-lg border border-primary/40 bg-primary/5 p-4 text-center space-y-1">
-                  <p className="text-sm text-muted-foreground">
+                <div className="rounded-lg border border-primary/40 bg-primary/5 p-4 text-center space-y-1" style={{ background: cfgConfirm.password_card_background_color || undefined, borderColor: cfgConfirm.password_card_border_color || undefined, borderRadius: cfgConfirm.password_card_border_radius != null ? `${cfgConfirm.password_card_border_radius}px` : undefined }}>
+                  <p className="text-sm text-muted-foreground" style={{ color: cfgConfirm.password_label_color || undefined }}>
                     Sua senha de atendimento
                   </p>
-                  <p className="text-4xl font-bold tracking-[0.3em]" aria-label={`Senha de atendimento ${attendanceCode.split("").join(" ")}`}>
+                  <p className="text-4xl font-bold tracking-[0.3em]" style={{ color: cfgConfirm.password_text_color || undefined }} aria-label={`Senha de atendimento ${attendanceCode.split("").join(" ")}`}>
                     {attendanceCode}
                   </p>
-                  <p className="text-sm text-muted-foreground">
+                  <p className="text-sm text-muted-foreground" style={{ color: cfgConfirm.password_hint_color || undefined }}>
                     Informe esta senha na chegada e na saída. Ela também foi
                     enviada para o seu e-mail e WhatsApp, quando disponíveis.
                     Sem a senha, a equipe localiza você pelo nome ou CPF.
@@ -1778,6 +1815,7 @@ export default function ClientBooking() {
                 <Badge
                   variant="default"
                   className="bg-green-500 hover:bg-green-600"
+                  style={{ background: cfgConfirm.badge_background_color || undefined, color: cfgConfirm.badge_text_color || undefined }}
                 >
                   {rewardAchievement && effectivePrice === 0
                     ? "Brinde resgatado • Agendamento confirmado"
@@ -1795,6 +1833,7 @@ export default function ClientBooking() {
                   onClick={openPaymentDialog}
                   className="w-full"
                   variant="neon"
+                  style={cfgConfirm.pay_now_button ? stepBtnStyle(cfgConfirm.pay_now_button) : undefined}
                 >
                   <CreditCard className="w-4 h-4 mr-2" />
                   {paymentDialog.openedOnce ? "Continuar Pagamento" : "Pagar agora"}
@@ -1805,6 +1844,7 @@ export default function ClientBooking() {
                 onClick={() => navigate(`/${slug}`)}
                 className="w-full"
                 variant={paymentSettings.enabled && createdBookingId && !paymentDialog.wasPaid ? "outline" : "neon"}
+                style={cfgConfirm.home_button ? stepBtnStyle(cfgConfirm.home_button) : undefined}
               >
                 Voltar ao Início
               </Button>
@@ -1881,7 +1921,7 @@ export default function ClientBooking() {
   }
 
   return (
-    <div className="min-h-screen bg-gradient-hero">
+    <div className="min-h-screen bg-gradient-hero" style={{ background: customization?.body?.background_color || undefined }}>
       <header className="border-b border-primary/20 bg-card/30 backdrop-blur-sm">
         <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
           <div className="flex items-center justify-between">
@@ -1938,6 +1978,7 @@ export default function ClientBooking() {
             Boolean(paymentDialog.allowLater) && !couponPreview
           }
           couponCode={couponPreview?.code || null}
+          theme={cfgPayment}
         
           /*
            * IMPORTANTE:
