@@ -724,7 +724,8 @@ export function AddBookingDialog({ companyId, companySlug, companyName, onBookin
                   disabled={(date) => 
                     isBefore(date, startOfDay(new Date())) || !isDateAvailable(date)
                   }
-                  className="rounded-md border mx-auto"
+                  className="rounded-md border mx-auto p-2 [--cell-size:1.85rem] sm:[--cell-size:2.1rem]"
+                  classNames={{ month: "flex w-[calc(var(--cell-size)*7)] flex-col gap-1", week: "mt-0 grid w-full grid-cols-7" }}
                 />
               )}
             </div>

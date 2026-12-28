@@ -62,19 +62,16 @@ Deno.serve(async (req) => {
     const isOwner = (comp?.owner_email ?? '').toLowerCase() === (user.email ?? '').toLowerCase();
     const actor_role = isOwner ? 'owner' : (emp?.role ?? 'employee');
 
-    step = 'fetch_rule';
-    const { data: rule } = await supabase
-      .from('request_approval_rules').select('*')
-      .eq('tenant_id', reqRow.tenant_id).eq('request_type', reqRow.request_type).maybeSingle();
+    // Aprovação pelas permissões individuais do colaborador (Colaboradores >
+    // cadastrar/editar). Sem regras configuráveis separadas: cada tipo exige
+    // uma permissão fixa, atribuída à pessoa.
     const defaults: Record<string, string[]> = {
       schedule_change: ['hr.manage_attendance'],
       absence_request: ['hr.manage_absences'],
       overtime_request: ['hr.manage_attendance'],
       marketing_campaign: ['marketing.approve'],
     };
-    const approverPermissions: string[] = rule?.approver_permissions?.length
-      ? rule.approver_permissions
-      : (defaults[reqRow.request_type] ?? []);
+    const approverPermissions: string[] = defaults[reqRow.request_type] ?? [];
     const canCancel = decision === 'cancel' && reqRow.created_by === user.id;
     let isApprover = isOwner;
     if (!isApprover && decision !== 'cancel') {

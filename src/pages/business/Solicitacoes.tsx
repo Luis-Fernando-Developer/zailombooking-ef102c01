@@ -5,14 +5,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
-import { Inbox, History, Settings as SettingsIcon } from "lucide-react";
-import {
-  fetchRequests, isFinal, SolicitacaoRow, REQUEST_TYPE_LABELS,
-} from "@/lib/api/requests";
+import { Inbox, History } from "lucide-react";
+import { fetchRequests, isFinal, SolicitacaoRow } from "@/lib/api/requests";
 import { RequestList } from "@/components/business/requests/RequestList";
 import { RequestDetailDrawer } from "@/components/business/requests/RequestDetailDrawer";
 import { NewAbsenceRequestDialog } from "@/components/business/requests/NewAbsenceRequestDialog";
-import { ApprovalRulesPanel } from "@/components/business/requests/ApprovalRulesPanel";
 
 export default function Solicitacoes() {
   const { slug } = useParams<{ slug: string }>();
@@ -32,7 +29,7 @@ export default function Solicitacoes() {
   }, [company, user, employee]);
 
   const [myPermissions, setMyPermissions] = useState<string[]>([]);
-  const canDecide = role === "owner" || myPermissions.length > 0;
+  const canDecide = role === "owner" || myPermissions.some((c) => ["hr.manage_attendance", "hr.manage_absences", "marketing.approve"].includes(c));
 
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [slug]);
 
@@ -105,9 +102,6 @@ export default function Solicitacoes() {
           <TabsList className="flex h-auto max-w-full flex-wrap justify-start">
             <TabsTrigger value="pending"><Inbox className="w-4 h-4 mr-1" /> Pendentes ({pending.length})</TabsTrigger>
             <TabsTrigger value="history"><History className="w-4 h-4 mr-1" /> Histórico ({history.length})</TabsTrigger>
-            {role === "owner" || myPermissions.includes("employees.manage_permissions") ? (
-              <TabsTrigger value="settings"><SettingsIcon className="w-4 h-4 mr-1" /> Configurações</TabsTrigger>
-            ) : null}
           </TabsList>
 
           <TabsContent value="pending" className="mt-4">
@@ -137,23 +131,6 @@ export default function Solicitacoes() {
               </CardContent>
             </Card>
           </TabsContent>
-
-          {(role === "owner" || myPermissions.includes("employees.manage_permissions")) && (
-            <TabsContent value="settings" className="mt-4">
-              <Card>
-                <CardHeader>
-                  <CardTitle className="text-base">Regras de aprovação</CardTitle>
-                  <p className="text-xs text-muted-foreground">
-                    Defina quem pode aprovar cada tipo de solicitação. Tipos conhecidos:{" "}
-                    {Object.values(REQUEST_TYPE_LABELS).join(", ")}.
-                  </p>
-                </CardHeader>
-                <CardContent>
-                  <ApprovalRulesPanel tenantId={company.id} />
-                </CardContent>
-              </Card>
-            </TabsContent>
-          )}
         </Tabs>
 
         <RequestDetailDrawer

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import {
   MessageSquare, Send, Users, MessageCircle, Loader2, Search, Plus, PenSquare,
-  Image as ImageIcon, Paperclip, Mic, Square, X, FileText, Play, Pause,
+  Image as ImageIcon, Paperclip, Mic, Square, X, FileText, Play, Pause, PanelLeft,
 } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
 import { useAuth } from "@/contexts/AuthContext";
@@ -99,6 +99,7 @@ export default function Chat() {
   const [sending, setSending] = useState(false);
   const [tab, setTab] = useState<"geral" | "particular">("geral");
   const [search, setSearch] = useState("");
+  const [contactsOpen, setContactsOpen] = useState(false);
   const [reads, setReads] = useState<Record<string, string>>({});
   const [pendingFile, setPendingFile] = useState<{ file: File; type: AttachmentType; previewUrl?: string } | null>(null);
   const generalEndRef = useRef<HTMLDivElement>(null);
@@ -391,7 +392,7 @@ export default function Chat() {
 
   return (
     <BusinessLayout companySlug={slug || ""} companyName={companyName} companyId={companyId || undefined} userRole={myRole} currentUser={user}>
-      <div className="container max-w-6xl mx-auto p-6">
+      <div className="container max-w-6xl mx-auto p-4 sm:p-6">
         <div className="flex items-center justify-between mb-6">
           <div>
             <h1 className="text-2xl font-semibold flex items-center gap-2"><MessageSquare className="w-6 h-6" /> Bate-papo</h1>
@@ -434,14 +435,16 @@ export default function Chat() {
           </TabsContent>
 
           <TabsContent value="particular" className="mt-0">
-            <div className="border rounded-lg overflow-hidden bg-background grid grid-cols-[280px_1fr] min-h-[55vh]">
-              <div className="border-r p-3">
+            <div className="relative border rounded-lg overflow-hidden bg-background grid grid-cols-1 md:grid-cols-[280px_1fr] min-h-[55vh]">
+              {contactsOpen && <button aria-label="Fechar contatos" className="absolute inset-0 z-10 bg-black/40 md:hidden" onClick={() => setContactsOpen(false)} />}
+              <div className={cn("absolute inset-y-0 left-0 z-20 w-[85%] max-w-[320px] border-r bg-background p-3 shadow-xl transition-transform duration-200 md:static md:w-auto md:max-w-none md:shadow-none md:translate-x-0", contactsOpen ? "translate-x-0" : "-translate-x-full")}>
+                <div className="mb-3 flex items-center justify-between md:hidden"><span className="text-sm font-medium">Contatos</span><Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setContactsOpen(false)} aria-label="Fechar contatos"><X className="w-4 h-4" /></Button></div>
                 <div className="relative mb-3"><Search className="absolute left-2 top-2.5 w-4 h-4 text-muted-foreground" /><Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Buscar colaborador..." className="pl-8" /></div>
                 <ScrollArea className="h-[48vh]">
                   <div className="space-y-1">
                     {contacts.map((m) => {
                       const unread = unreadByPeer.get(m.user_id) || 0;
-                      return <button key={m.user_id} onClick={() => setActiveDmUserId(m.user_id)} className={cn("w-full flex items-center gap-2 p-2 rounded-md text-left hover:bg-muted", activeDmUserId === m.user_id && "bg-muted")}>
+                      return <button key={m.user_id} onClick={() => { setActiveDmUserId(m.user_id); setContactsOpen(false); }} className={cn("w-full flex items-center gap-2 p-2 rounded-md text-left hover:bg-muted", activeDmUserId === m.user_id && "bg-muted")}>
                         <Avatar className="w-8 h-8"><AvatarImage src={m.avatar_url || undefined} /><AvatarFallback>{initials(m.name)}</AvatarFallback></Avatar>
                         <div className="min-w-0 flex-1"><div className="text-sm font-medium truncate">{m.name}</div><div className="text-xs text-muted-foreground truncate">{ROLE_LABEL[m.role] || m.role}</div></div>
                         {unread > 0 && <Badge variant="secondary">{unread}</Badge>}
@@ -454,7 +457,7 @@ export default function Chat() {
 
               <div className="flex flex-col min-w-0">
                 {activeContact ? <>
-                  <div className="border-b p-3 flex items-center gap-2"><Avatar className="w-9 h-9"><AvatarImage src={activeContact.avatar_url || undefined} /><AvatarFallback>{initials(activeContact.name)}</AvatarFallback></Avatar><div><div className="font-medium">{activeContact.name}</div><div className="text-xs text-muted-foreground">{ROLE_LABEL[activeContact.role] || activeContact.role}</div></div></div>
+                  <div className="border-b p-3 flex items-center gap-2"><Button variant="ghost" size="icon" className="h-8 w-8 shrink-0 md:hidden" onClick={() => setContactsOpen(true)} aria-label="Abrir contatos"><PanelLeft className="w-4 h-4" /></Button><Avatar className="w-9 h-9"><AvatarImage src={activeContact.avatar_url || undefined} /><AvatarFallback>{initials(activeContact.name)}</AvatarFallback></Avatar><div><div className="font-medium">{activeContact.name}</div><div className="text-xs text-muted-foreground">{ROLE_LABEL[activeContact.role] || activeContact.role}</div></div></div>
                   <ScrollArea className="flex-1 p-4 h-[46vh]"><div className="space-y-4">
                     {activeDmMessages.map((m) => {
                       const mine = m.sender_user_id === user?.id;
@@ -466,7 +469,7 @@ export default function Chat() {
                     <div ref={dmEndRef} />
                   </div></ScrollArea>
                   <div className="border-t p-3 flex gap-2"><Textarea value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={onKeyDown} placeholder="Digite uma mensagem..." disabled={!canSendChat || sending} className="min-h-10 max-h-32" /><Button onClick={handleSend} disabled={!canSendChat || sending || !activeDmUserId || (!input.trim() && !pendingFile)}><Send className="w-4 h-4" /></Button></div>
-                </> : <div className="flex-1 flex items-center justify-center text-sm text-muted-foreground">Selecione um colaborador para iniciar uma conversa.</div>}
+                </> : <div className="flex-1 flex flex-col items-center justify-center gap-3 p-4 text-center text-sm text-muted-foreground">Selecione um colaborador para iniciar uma conversa.<Button variant="outline" className="md:hidden" onClick={() => setContactsOpen(true)}><PanelLeft className="w-4 h-4 mr-2" /> Contatos</Button></div>}
               </div>
             </div>
           </TabsContent>
