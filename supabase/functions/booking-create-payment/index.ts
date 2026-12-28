@@ -145,7 +145,7 @@ serve(async (req) => {
       // O hold já contém todo o contexto necessário para o checkout.
       const { data: hold, error: holdError } = await supabaseClient
         .from('booking_slot_holds')
-        .select('id, company_id, employee_id, service_id, client_id, booking_date, booking_time, start_time, end_time, expires_at, status')
+        .select('id, company_id, employee_id, service_id, combo_id, client_id, booking_date, booking_time, start_time, end_time, expires_at, status')
         .eq('id', hold_id)
         .maybeSingle();
 
@@ -175,7 +175,8 @@ serve(async (req) => {
         company_id: hold.company_id,
         client_id: hold.client_id,
         employee_id: hold.employee_id,
-        service_id: hold.service_id,
+        service_id: hold.combo_id ? null : hold.service_id,
+        combo_id: hold.combo_id ?? null,
         booking_date: hold.booking_date,
         booking_time: String(hold.booking_time).slice(0, 5),
         start_time: hold.start_time,
@@ -192,7 +193,7 @@ serve(async (req) => {
 
       const { data: hold, error: holdError } = await supabaseClient
         .from('booking_slot_holds')
-        .select('id, company_id, employee_id, service_id, client_id, booking_date, booking_time, start_time, end_time, expires_at, status')
+        .select('id, company_id, employee_id, service_id, combo_id, client_id, booking_date, booking_time, start_time, end_time, expires_at, status')
         .eq('id', hold_id)
         .maybeSingle();
 
@@ -201,6 +202,10 @@ serve(async (req) => {
         throw new UserError('O tempo para concluir a reserva acabou. O horário foi liberado.');
       }
       holdRow = hold
+      if (hold.combo_id && resolvedBookingData && !resolvedBookingData.combo_id) {
+        resolvedBookingData.combo_id = hold.combo_id
+        resolvedBookingData.service_id = null
+      }
       if (
         String(hold.company_id) !== String(companyId) ||
         String(hold.employee_id) !== String(resolvedBookingData?.employee_id) ||

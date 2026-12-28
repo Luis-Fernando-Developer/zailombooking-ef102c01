@@ -978,7 +978,7 @@ x-api-key: zlm_XXXXXXXXXXXXXXXX`}
             Reconsulte <code>/availability/slots</code> imediatamente antes de reservar (os slots podem ficar stale em segundos) e então chame <code>POST /booking-holds</code> com <code>booking_date</code> + <code>booking_time</code> para segurar o horário durante o checkout.
           </li>
           <li>
-            Gere a cobrança com <code>POST /payments</code> usando o <code>hold_id</code>. A resposta fornece o identificador do pagamento e, para PIX, os dados do QR Code e do copia-e-cola.
+            Gere a cobrança com <code>POST /payments</code> usando o <code>hold_id</code> e <code>method</code> (<code>pix</code>, <code>credit_card</code> ou <code>boleto</code>), sempre pelo Zailom Pay. Pix retorna QR/copia-e-cola; crédito retorna <code>invoice_url</code> do checkout. Débito/dinheiro são só no local.
           </li>
           <li>
             Consulte <code>GET /payments/:id</code> até o pagamento estar confirmado.
@@ -987,8 +987,9 @@ x-api-key: zlm_XXXXXXXXXXXXXXXX`}
             Finalize com <code>POST /booking-holds/:id/complete</code> enviando <code>payment_id</code>. Só então o hold vira um agendamento definitivo.
           </li>
           <li>
-            Opcionalmente crie uma cobrança via <code>POST /payments</code> e
-            monitore as mudanças de status.
+            Sem pagamento online, <code>POST /bookings</code> cria direto para
+            pagar no local. Cancelar pago online estorna pelo Zailom Pay;
+            reagendar nunca estorna.
           </li>
         </ol>
       </Section>
@@ -1031,10 +1032,12 @@ x-api-key: zlm_XXXXXXXXXXXXXXXX`}
 
       <Section title="Rate limit e idempotência">
         <p className="text-sm leading-relaxed text-muted-foreground">
-          A API aplica rate limits por chave e valida cada escrita contra o
-          portão de disponibilidade — retentar um <code>POST /bookings</code>{" "}
-          que falhou não cria duplicados: a segunda tentativa retorna{" "}
-          <code>409 slot_unavailable</code> caso o horário já esteja ocupado.
+          Cada escrita valida disponibilidade, limite de plano e suspensão
+          no servidor. Cobrança do mesmo hold/agendamento é idempotente
+          (retornar a mesma pendente, sem cobrar duas vezes), concluir hold
+          e cancelar repetem sem duplicar, e retentar um{" "}
+          <code>POST /bookings</code> com o horário já ocupado retorna{" "}
+          <code>409 slot_unavailable</code>.
         </p>
       </Section>
 

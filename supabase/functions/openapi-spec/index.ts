@@ -77,7 +77,7 @@ const spec = {
           "Serviços"
         ],
         "summary": "Listar serviços",
-        "description": "Retorna todos os serviços ativos da empresa vinculada à API key.",
+        "description": "Retorna serviços e combos ativos da empresa vinculada à API key. Combo vem com id \"combo:<id>\", combo_id, type \"combo\", preço do combo e duração igual à soma atual dos itens; use esse id (ou combo_id) nas próximas chamadas.",
         "x-integration-template": "/v1/services",
         "x-business-variables": [],
         "operationId": "list_services",
@@ -169,13 +169,368 @@ const spec = {
         ]
       }
     },
+    "/services/details/{service_id}": {
+      "get": {
+        "tags": [
+          "Serviços"
+        ],
+        "summary": "Detalhes do serviço",
+        "description": "Retorna os detalhes do serviço ou combo identificado por service_id (aceita \"combo:<id>\") no contexto da empresa vinculada à API key. Use o identificador retornado por GET /services; não use o nome como identificador.",
+        "x-integration-template": "/v1/services/details/{{service_id}}",
+        "x-business-variables": [
+          {
+            "name": "service_id",
+            "location": "path",
+            "type": "uuid",
+            "required": true,
+            "description": "Identificador do serviço",
+            "businessVariable": "service_id",
+            "template": "{{service_id}}"
+          }
+        ],
+        "operationId": "get_service",
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "description": "Identificador do serviço",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "x-business-variable": "service_id",
+            "x-template-placeholder": "{{service_id}}",
+            "example": "123e4567-e89b-12d3-a456-426614174000"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Sucesso",
+            "content": {
+              "application/json": {
+                "example": {
+                  "id": "uuid",
+                  "name": "Corte masculino",
+                  "duration_minutes": 30,
+                  "price": 50
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Requisição inválida",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "invalid_request",
+                  "message": "Payload inválido ou parâmetros faltando."
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "API key ausente/ inválida",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "unauthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Escopo insuficiente",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "forbidden"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Recurso não encontrado",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "not_found"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflito (ex.: slot indisponível)",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "slot_unavailable"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Erro interno",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "internal_error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
+    "/services/{service_id}/duration": {
+      "get": {
+        "tags": [
+          "Serviços"
+        ],
+        "summary": "Duração do serviço",
+        "description": "Retorna a duração em minutos do serviço identificado por service_id. Use o identificador retornado por GET /services.",
+        "x-integration-template": "/v1/services/{{service_id}}/duration",
+        "x-business-variables": [
+          {
+            "name": "service_id",
+            "location": "path",
+            "type": "uuid",
+            "required": true,
+            "description": "Identificador do serviço",
+            "businessVariable": "service_id",
+            "template": "{{service_id}}"
+          }
+        ],
+        "operationId": "get_service_duration",
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "description": "Identificador do serviço",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "x-business-variable": "service_id",
+            "x-template-placeholder": "{{service_id}}"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Sucesso",
+            "content": {
+              "application/json": {
+                "example": {
+                  "duration_minutes": 30
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Requisição inválida",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "invalid_request",
+                  "message": "Payload inválido ou parâmetros faltando."
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "API key ausente/ inválida",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "unauthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Escopo insuficiente",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "forbidden"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Recurso não encontrado",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "not_found"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflito (ex.: slot indisponível)",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "slot_unavailable"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Erro interno",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "internal_error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
+    "/services/{service_id}/price": {
+      "get": {
+        "tags": [
+          "Serviços"
+        ],
+        "summary": "Preço do serviço",
+        "description": "Retorna o preço do serviço identificado por service_id. Use o identificador retornado por GET /services.",
+        "x-integration-template": "/v1/services/{{service_id}}/price",
+        "x-business-variables": [
+          {
+            "name": "service_id",
+            "location": "path",
+            "type": "uuid",
+            "required": true,
+            "description": "Identificador do serviço",
+            "businessVariable": "service_id",
+            "template": "{{service_id}}"
+          }
+        ],
+        "operationId": "get_service_price",
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "description": "Identificador do serviço",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "x-business-variable": "service_id",
+            "x-template-placeholder": "{{service_id}}"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Sucesso",
+            "content": {
+              "application/json": {
+                "example": {
+                  "price": 50
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Requisição inválida",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "invalid_request",
+                  "message": "Payload inválido ou parâmetros faltando."
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "API key ausente/ inválida",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "unauthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Escopo insuficiente",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "forbidden"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Recurso não encontrado",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "not_found"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflito (ex.: slot indisponível)",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "slot_unavailable"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Erro interno",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "internal_error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
     "/services/{service_id}/employees": {
       "get": {
         "tags": [
           "Serviços"
         ],
         "summary": "Listar profissionais do serviço",
-        "description": "Lista os profissionais ativos habilitados a executar o serviço identificado por service_id. Substitua {{service_id}} pelo identificador real retornado por GET /services antes de enviar a requisição.",
+        "description": "Lista profissionais ativos e agendáveis habilitados ao serviço/combo de service_id (combo: precisa executar todos os itens e ter slot real na janela).",
         "x-integration-template": "/v1/services/{{service_id}}/employees",
         "x-business-variables": [
           {
@@ -183,9 +538,9 @@ const spec = {
             "location": "path",
             "type": "uuid",
             "required": true,
-            "description": "ID do serviço",
-            "template": "{{service_id}}",
-            "businessVariable": "service_id"
+            "description": "Identificador do serviço",
+            "businessVariable": "service_id",
+            "template": "{{service_id}}"
           }
         ],
         "operationId": "service_employees",
@@ -194,7 +549,7 @@ const spec = {
             "name": "service_id",
             "in": "path",
             "required": true,
-            "description": "ID do serviço",
+            "description": "Identificador do serviço",
             "schema": {
               "type": "string",
               "format": "uuid"
@@ -295,17 +650,26 @@ const spec = {
           "Profissionais"
         ],
         "summary": "Listar profissionais",
-        "description": "Lista profissionais ativos. Filtre pelo identificador do serviço usando service_id.",
-        "x-integration-template": "/v1/employees?service_id={{service_id}}",
+        "description": "Lista profissionais ativos. Filtre por `service_id` (aceita \"combo:<id>\") ou `combo_id`; filtrando, só quem executa a oferta e tem slot real.",
+        "x-integration-template": "/v1/employees?service_id={{service_id}}&combo_id={{combo_id}}",
         "x-business-variables": [
           {
             "name": "service_id",
             "location": "query",
+            "type": "string",
+            "required": false,
+            "description": "Filtra por serviço ou combo:<id>",
+            "businessVariable": "service_id",
+            "template": "{{service_id}}"
+          },
+          {
+            "name": "combo_id",
+            "location": "query",
             "type": "uuid",
             "required": false,
-            "description": "Filtra por serviço",
-            "template": "{{service_id}}",
-            "businessVariable": "service_id"
+            "description": "Alternativa explícita ao service_id combo:<id>",
+            "businessVariable": "combo_id",
+            "template": "{{combo_id}}"
           }
         ],
         "operationId": "list_employees",
@@ -314,14 +678,25 @@ const spec = {
             "name": "service_id",
             "in": "query",
             "required": false,
-            "description": "Filtra profissionais pelo identificador do serviço",
+            "description": "Filtra por serviço ou combo:<id>",
+            "schema": {
+              "type": "string"
+            },
+            "x-business-variable": "service_id",
+            "x-template-placeholder": "{{service_id}}",
+            "example": "123e4567-e89b-12d3-a456-426614174000"
+          },
+          {
+            "name": "combo_id",
+            "in": "query",
+            "required": false,
+            "description": "Alternativa explícita ao service_id combo:<id>",
             "schema": {
               "type": "string",
               "format": "uuid"
             },
-            "x-business-variable": "service_id",
-            "example": "123e4567-e89b-12d3-a456-426614174000",
-            "x-template-placeholder": "{{service_id}}"
+            "x-business-variable": "combo_id",
+            "x-template-placeholder": "{{combo_id}}"
           }
         ],
         "responses": {
@@ -411,14 +786,300 @@ const spec = {
         ]
       }
     },
+    "/employees/{employee_id}": {
+      "get": {
+        "tags": [
+          "Profissionais"
+        ],
+        "summary": "Detalhes do profissional",
+        "description": "Retorna os dados do profissional identificado por employee_id.",
+        "x-integration-template": "/v1/employees/{{employee_id}}",
+        "x-business-variables": [
+          {
+            "name": "employee_id",
+            "location": "path",
+            "type": "uuid",
+            "required": true,
+            "description": "Identificador do profissional",
+            "businessVariable": "employee_id",
+            "template": "{{employee_id}}"
+          }
+        ],
+        "operationId": "get_employee",
+        "parameters": [
+          {
+            "name": "employee_id",
+            "in": "path",
+            "required": true,
+            "description": "Identificador do profissional",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "x-business-variable": "employee_id",
+            "x-template-placeholder": "{{employee_id}}"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Sucesso",
+            "content": {
+              "application/json": {
+                "example": {
+                  "id": "uuid",
+                  "name": "João",
+                  "role": "Barbeiro",
+                  "is_active": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Requisição inválida",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "invalid_request",
+                  "message": "Payload inválido ou parâmetros faltando."
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "API key ausente/ inválida",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "unauthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Escopo insuficiente",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "forbidden"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Recurso não encontrado",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "not_found"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflito (ex.: slot indisponível)",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "slot_unavailable"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Erro interno",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "internal_error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
+    "/employees/{employee_id}/interval": {
+      "get": {
+        "tags": [
+          "Profissionais"
+        ],
+        "summary": "Agenda ocupada por intervalo",
+        "description": "Retorna os agendamentos ativos do profissional identificado por employee_id no intervalo informado. Use date_init para a data inicial e date_end para a data final, ambas no formato YYYY-MM-DD. Substitua os placeholders pelos valores reais antes de enviar a requisição.",
+        "x-integration-template": "/v1/employees/{{employee_id}}/interval?date_init={{date_init}}&date_end={{date_end}}",
+        "x-business-variables": [
+          {
+            "name": "employee_id",
+            "location": "path",
+            "type": "uuid",
+            "required": true,
+            "description": "Identificador do profissional retornado pela API",
+            "businessVariable": "employee_id",
+            "template": "{{employee_id}}"
+          },
+          {
+            "name": "date_init",
+            "location": "query",
+            "type": "date",
+            "required": true,
+            "description": "Data inicial do intervalo (YYYY-MM-DD). Use date_init na query string.",
+            "businessVariable": "date_init",
+            "template": "{{date_init}}"
+          },
+          {
+            "name": "date_end",
+            "location": "query",
+            "type": "date",
+            "required": true,
+            "description": "Data final do intervalo (YYYY-MM-DD). Use date_end na query string.",
+            "businessVariable": "date_end",
+            "template": "{{date_end}}"
+          }
+        ],
+        "operationId": "employee_busy",
+        "parameters": [
+          {
+            "name": "employee_id",
+            "in": "path",
+            "required": true,
+            "description": "Identificador do profissional retornado pela API",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "x-business-variable": "employee_id",
+            "x-template-placeholder": "{{employee_id}}"
+          },
+          {
+            "name": "date_init",
+            "in": "query",
+            "required": true,
+            "description": "Data inicial do intervalo (YYYY-MM-DD). Use date_init na query string.",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "x-business-variable": "date_init",
+            "x-template-placeholder": "{{date_init}}",
+            "example": "2026-10-05"
+          },
+          {
+            "name": "date_end",
+            "in": "query",
+            "required": true,
+            "description": "Data final do intervalo (YYYY-MM-DD). Use date_end na query string.",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "x-business-variable": "date_end",
+            "x-template-placeholder": "{{date_end}}",
+            "example": "2026-10-31"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Sucesso",
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "id": "uuid",
+                    "booking_date": "2026-07-10",
+                    "start_time": "14:00",
+                    "end_time": "14:30"
+                  }
+                ]
+              }
+            }
+          },
+          "400": {
+            "description": "Requisição inválida",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "invalid_request",
+                  "message": "Payload inválido ou parâmetros faltando."
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "API key ausente/ inválida",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "unauthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Escopo insuficiente",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "forbidden"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Recurso não encontrado",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "not_found"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflito (ex.: slot indisponível)",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "slot_unavailable"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Erro interno",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "internal_error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
     "/availability/dates": {
       "get": {
         "tags": [
           "Disponibilidade"
         ],
         "summary": "Dias disponíveis",
-        "description": "Retorna os dias no intervalo que possuem ao menos um horário livre. Respeita escala, ausências, bloqueios e configurações da empresa. Informe employee_id, service_id, date_init e date_end; as datas usam YYYY-MM-DD.",
-        "x-integration-template": "/v1/availability/dates?employee_id={{employee_id}}&service_id={{service_id}}&date_init={{date_init}}&date_end={{date_end}}",
+        "description": "Retorna os dias com ao menos um horário livre para a duração inteira do serviço/combo. Respeita escala, ausências, bloqueios, holds, limite de plano e suspensão (indisponível genérico, sem motivo interno). Informe employee_id, service_id (aceita combo:<id>) ou combo_id, date_init e date_end.",
+        "x-integration-template": "/v1/availability/dates?employee_id={{employee_id}}&service_id={{service_id}}&combo_id={{combo_id}}&date_init={{date_init}}&date_end={{date_end}}",
         "x-business-variables": [
           {
             "name": "employee_id",
@@ -426,35 +1087,44 @@ const spec = {
             "type": "uuid",
             "required": true,
             "description": "Identificador do profissional",
-            "template": "{{employee_id}}",
-            "businessVariable": "employee_id"
+            "businessVariable": "employee_id",
+            "template": "{{employee_id}}"
           },
           {
             "name": "service_id",
             "location": "query",
-            "type": "uuid",
+            "type": "string",
             "required": true,
-            "description": "Identificador do serviço",
-            "template": "{{service_id}}",
-            "businessVariable": "service_id"
+            "description": "Serviço ou combo:<id> (ou use combo_id)",
+            "businessVariable": "service_id",
+            "template": "{{service_id}}"
+          },
+          {
+            "name": "combo_id",
+            "location": "query",
+            "type": "uuid",
+            "required": false,
+            "description": "Alternativa explícita ao service_id combo:<id>",
+            "businessVariable": "combo_id",
+            "template": "{{combo_id}}"
           },
           {
             "name": "date_init",
             "location": "query",
             "type": "date",
             "required": true,
-            "description": "Data inicial do intervalo (YYYY-MM-DD). No template, o valor vem de {{date_init}}.",
-            "template": "{{date_init}}",
-            "businessVariable": "date_init"
+            "description": "Data inicial do intervalo (YYYY-MM-DD). Use date_init na query string.",
+            "businessVariable": "date_init",
+            "template": "{{date_init}}"
           },
           {
             "name": "date_end",
             "location": "query",
             "type": "date",
             "required": true,
-            "description": "Data final do intervalo (YYYY-MM-DD). No template, o valor vem de {{date_end}}.",
-            "template": "{{date_end}}",
-            "businessVariable": "date_end"
+            "description": "Data final do intervalo (YYYY-MM-DD). Use date_end na query string.",
+            "businessVariable": "date_end",
+            "template": "{{date_end}}"
           }
         ],
         "operationId": "availability_dates",
@@ -475,39 +1145,50 @@ const spec = {
             "name": "service_id",
             "in": "query",
             "required": true,
-            "description": "Identificador do serviço",
+            "description": "Serviço ou combo:<id> (ou use combo_id)",
             "schema": {
-              "type": "string",
-              "format": "uuid"
+              "type": "string"
             },
             "x-business-variable": "service_id",
             "x-template-placeholder": "{{service_id}}"
           },
           {
+            "name": "combo_id",
+            "in": "query",
+            "required": false,
+            "description": "Alternativa explícita ao service_id combo:<id>",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "x-business-variable": "combo_id",
+            "x-template-placeholder": "{{combo_id}}"
+          },
+          {
             "name": "date_init",
             "in": "query",
             "required": true,
-            "description": "Data inicial do intervalo (YYYY-MM-DD). No template, o valor vem de {{date_init}}.",
+            "description": "Data inicial do intervalo (YYYY-MM-DD). Use date_init na query string.",
             "schema": {
               "type": "string",
               "format": "date"
             },
             "x-business-variable": "date_init",
-            "example": "2026-10-05",
-            "x-template-placeholder": "{{date_init}}"
+            "x-template-placeholder": "{{date_init}}",
+            "example": "2026-10-05"
           },
           {
             "name": "date_end",
             "in": "query",
             "required": true,
-            "description": "Data final do intervalo (YYYY-MM-DD). No template, o valor vem de {{date_end}}.",
+            "description": "Data final do intervalo (YYYY-MM-DD). Use date_end na query string.",
             "schema": {
               "type": "string",
               "format": "date"
             },
             "x-business-variable": "date_end",
-            "example": "2026-10-31",
-            "x-template-placeholder": "{{date_end}}"
+            "x-template-placeholder": "{{date_end}}",
+            "example": "2026-10-31"
           }
         ],
         "responses": {
@@ -601,8 +1282,8 @@ const spec = {
           "Disponibilidade"
         ],
         "summary": "Horários disponíveis no dia",
-        "description": "Lista horários livres para um serviço/colaborador num dia específico.",
-        "x-integration-template": "/v1/availability/slots?employee_id={{employee_id}}&service_id={{service_id}}&date={{date}}",
+        "description": "Lista horários livres para a duração inteira do serviço/combo na data (YYYY-MM-DD). Empresa em limite/suspensão retorna slots vazios com aviso genérico.",
+        "x-integration-template": "/v1/availability/slots?employee_id={{employee_id}}&service_id={{service_id}}&combo_id={{combo_id}}&date={{date}}",
         "x-business-variables": [
           {
             "name": "employee_id",
@@ -610,17 +1291,26 @@ const spec = {
             "type": "uuid",
             "required": true,
             "description": "Identificador do profissional",
-            "template": "{{employee_id}}",
-            "businessVariable": "employee_id"
+            "businessVariable": "employee_id",
+            "template": "{{employee_id}}"
           },
           {
             "name": "service_id",
             "location": "query",
-            "type": "uuid",
+            "type": "string",
             "required": true,
-            "description": "Identificador do serviço",
-            "template": "{{service_id}}",
-            "businessVariable": "service_id"
+            "description": "Serviço ou combo:<id> (ou use combo_id)",
+            "businessVariable": "service_id",
+            "template": "{{service_id}}"
+          },
+          {
+            "name": "combo_id",
+            "location": "query",
+            "type": "uuid",
+            "required": false,
+            "description": "Alternativa explícita ao service_id combo:<id>",
+            "businessVariable": "combo_id",
+            "template": "{{combo_id}}"
           },
           {
             "name": "date",
@@ -628,8 +1318,8 @@ const spec = {
             "type": "date",
             "required": true,
             "description": "Data (YYYY-MM-DD)",
-            "template": "{{date}}",
-            "businessVariable": "date"
+            "businessVariable": "date",
+            "template": "{{date}}"
           }
         ],
         "operationId": "availability_slots",
@@ -638,7 +1328,7 @@ const spec = {
             "name": "employee_id",
             "in": "query",
             "required": true,
-            "description": "ID do colaborador",
+            "description": "Identificador do profissional",
             "schema": {
               "type": "string",
               "format": "uuid"
@@ -650,13 +1340,24 @@ const spec = {
             "name": "service_id",
             "in": "query",
             "required": true,
-            "description": "ID do serviço",
+            "description": "Serviço ou combo:<id> (ou use combo_id)",
+            "schema": {
+              "type": "string"
+            },
+            "x-business-variable": "service_id",
+            "x-template-placeholder": "{{service_id}}"
+          },
+          {
+            "name": "combo_id",
+            "in": "query",
+            "required": false,
+            "description": "Alternativa explícita ao service_id combo:<id>",
             "schema": {
               "type": "string",
               "format": "uuid"
             },
-            "x-business-variable": "service_id",
-            "x-template-placeholder": "{{service_id}}"
+            "x-business-variable": "combo_id",
+            "x-template-placeholder": "{{combo_id}}"
           },
           {
             "name": "date",
@@ -668,8 +1369,8 @@ const spec = {
               "format": "date"
             },
             "x-business-variable": "date",
-            "example": "2026-10-05",
-            "x-template-placeholder": "{{date}}"
+            "x-template-placeholder": "{{date}}",
+            "example": "2026-10-05"
           }
         ],
         "responses": {
@@ -764,8 +1465,8 @@ const spec = {
           "Disponibilidade"
         ],
         "summary": "Próximo horário livre",
-        "description": "Encontra o próximo horário livre dentro de 60 dias.",
-        "x-integration-template": "/v1/availability/next?employee_id={{employee_id}}&service_id={{service_id}}",
+        "description": "Encontra o próximo horário livre para a duração inteira do serviço/combo, em janela de até 60 dias.",
+        "x-integration-template": "/v1/availability/next?employee_id={{employee_id}}&service_id={{service_id}}&combo_id={{combo_id}}",
         "x-business-variables": [
           {
             "name": "employee_id",
@@ -773,17 +1474,26 @@ const spec = {
             "type": "uuid",
             "required": true,
             "description": "Identificador do profissional",
-            "template": "{{employee_id}}",
-            "businessVariable": "employee_id"
+            "businessVariable": "employee_id",
+            "template": "{{employee_id}}"
           },
           {
             "name": "service_id",
             "location": "query",
-            "type": "uuid",
+            "type": "string",
             "required": true,
-            "description": "Identificador do serviço",
-            "template": "{{service_id}}",
-            "businessVariable": "service_id"
+            "description": "Serviço ou combo:<id> (ou use combo_id)",
+            "businessVariable": "service_id",
+            "template": "{{service_id}}"
+          },
+          {
+            "name": "combo_id",
+            "location": "query",
+            "type": "uuid",
+            "required": false,
+            "description": "Alternativa explícita ao service_id combo:<id>",
+            "businessVariable": "combo_id",
+            "template": "{{combo_id}}"
           }
         ],
         "operationId": "availability_next",
@@ -792,7 +1502,7 @@ const spec = {
             "name": "employee_id",
             "in": "query",
             "required": true,
-            "description": "ID do colaborador",
+            "description": "Identificador do profissional",
             "schema": {
               "type": "string",
               "format": "uuid"
@@ -804,13 +1514,24 @@ const spec = {
             "name": "service_id",
             "in": "query",
             "required": true,
-            "description": "ID do serviço",
+            "description": "Serviço ou combo:<id> (ou use combo_id)",
+            "schema": {
+              "type": "string"
+            },
+            "x-business-variable": "service_id",
+            "x-template-placeholder": "{{service_id}}"
+          },
+          {
+            "name": "combo_id",
+            "in": "query",
+            "required": false,
+            "description": "Alternativa explícita ao service_id combo:<id>",
             "schema": {
               "type": "string",
               "format": "uuid"
             },
-            "x-business-variable": "service_id",
-            "x-template-placeholder": "{{service_id}}"
+            "x-business-variable": "combo_id",
+            "x-template-placeholder": "{{combo_id}}"
           }
         ],
         "responses": {
@@ -902,8 +1623,8 @@ const spec = {
         "tags": [
           "Clientes"
         ],
-        "summary": "Buscar cliente por telefone",
-        "description": "Localiza um cliente pelo WhatsApp/telefone (E.164 ou nacional).",
+        "summary": "Buscar cliente por telefone/WhatsApp",
+        "description": "Localiza um cliente pelo telefone/WhatsApp. Substitua {{phone}} pelo telefone do cliente; aceite os formatos E.164 ou nacional conforme a validação da API.",
         "x-integration-template": "/v1/clients?phone={{phone}}",
         "x-business-variables": [
           {
@@ -912,8 +1633,8 @@ const spec = {
             "type": "string",
             "required": true,
             "description": "Telefone/WhatsApp (E.164 ou nacional)",
-            "template": "{{phone}}",
-            "businessVariable": "phone"
+            "businessVariable": "phone",
+            "template": "{{phone}}"
           }
         ],
         "operationId": "find_client",
@@ -927,8 +1648,8 @@ const spec = {
               "type": "string"
             },
             "x-business-variable": "phone",
-            "example": "5511999998888",
-            "x-template-placeholder": "{{phone}}"
+            "x-template-placeholder": "{{phone}}",
+            "example": "5511999998888"
           }
         ],
         "responses": {
@@ -1020,7 +1741,7 @@ const spec = {
           "Clientes"
         ],
         "summary": "Criar cliente",
-        "description": "Cria um novo cliente. Se o telefone já estiver cadastrado, retorna conflito e não altera o cliente existente.",
+        "description": "Cria um cliente. Se o telefone já existir na empresa, retorna o existente com existing=true (idempotente, sem duplicar nem alterar).",
         "x-integration-template": "/v1/clients",
         "x-business-variables": [
           {
@@ -1029,8 +1750,8 @@ const spec = {
             "type": "string",
             "required": true,
             "description": "Nome do cliente",
-            "template": "{{name}}",
-            "businessVariable": "name"
+            "businessVariable": "name",
+            "template": "{{name}}"
           },
           {
             "name": "phone",
@@ -1038,8 +1759,8 @@ const spec = {
             "type": "string",
             "required": true,
             "description": "Telefone/WhatsApp",
-            "template": "{{phone}}",
-            "businessVariable": "phone"
+            "businessVariable": "phone",
+            "template": "{{phone}}"
           },
           {
             "name": "email",
@@ -1047,8 +1768,8 @@ const spec = {
             "type": "string",
             "required": false,
             "description": "E-mail opcional",
-            "template": "{{email}}",
-            "businessVariable": "email"
+            "businessVariable": "email",
+            "template": "{{email}}"
           }
         ],
         "operationId": "create_client",
@@ -1189,9 +1910,9 @@ const spec = {
             "location": "path",
             "type": "uuid",
             "required": true,
-            "description": "ID do cliente",
-            "template": "{{client_id}}",
-            "businessVariable": "client_id"
+            "description": "Identificador do cliente",
+            "businessVariable": "client_id",
+            "template": "{{client_id}}"
           },
           {
             "name": "name",
@@ -1199,8 +1920,8 @@ const spec = {
             "type": "string",
             "required": false,
             "description": "Novo nome",
-            "template": "{{name}}",
-            "businessVariable": "name"
+            "businessVariable": "name",
+            "template": "{{name}}"
           },
           {
             "name": "phone",
@@ -1208,8 +1929,8 @@ const spec = {
             "type": "string",
             "required": false,
             "description": "Novo telefone/WhatsApp",
-            "template": "{{phone}}",
-            "businessVariable": "phone"
+            "businessVariable": "phone",
+            "template": "{{phone}}"
           },
           {
             "name": "email",
@@ -1217,8 +1938,8 @@ const spec = {
             "type": "string",
             "required": false,
             "description": "Novo e-mail; envie null para remover",
-            "template": "{{email}}",
-            "businessVariable": "email"
+            "businessVariable": "email",
+            "template": "{{email}}"
           }
         ],
         "operationId": "update_client",
@@ -1227,7 +1948,7 @@ const spec = {
             "name": "client_id",
             "in": "path",
             "required": true,
-            "description": "ID do cliente",
+            "description": "Identificador do cliente",
             "schema": {
               "type": "string",
               "format": "uuid"
@@ -1370,9 +2091,9 @@ const spec = {
             "location": "path",
             "type": "uuid",
             "required": true,
-            "description": "ID do cliente",
-            "template": "{{client_id}}",
-            "businessVariable": "client_id"
+            "description": "Identificador do cliente",
+            "businessVariable": "client_id",
+            "template": "{{client_id}}"
           },
           {
             "name": "scope",
@@ -1380,8 +2101,8 @@ const spec = {
             "type": "enum",
             "required": false,
             "description": "upcoming | past | all (default: all)",
-            "template": "{{scope}}",
-            "businessVariable": "scope"
+            "businessVariable": "scope",
+            "template": "{{scope}}"
           }
         ],
         "operationId": "client_bookings",
@@ -1390,7 +2111,7 @@ const spec = {
             "name": "client_id",
             "in": "path",
             "required": true,
-            "description": "ID do cliente",
+            "description": "Identificador do cliente",
             "schema": {
               "type": "string",
               "format": "uuid"
@@ -1407,8 +2128,8 @@ const spec = {
               "type": "string"
             },
             "x-business-variable": "scope",
-            "example": "upcoming",
-            "x-template-placeholder": "{{scope}}"
+            "x-template-placeholder": "{{scope}}",
+            "example": "upcoming"
           }
         ],
         "responses": {
@@ -1505,7 +2226,7 @@ const spec = {
           "Reservas temporárias"
         ],
         "summary": "Criar reserva temporária",
-        "description": "Reserva temporariamente o horário escolhido antes do pagamento. O hold expira automaticamente se não for concluído.",
+        "description": "Reserva temporariamente o horário para checkout online (serviço ou combo). O hold NÃO é agendamento: só vira agendamento real após pagamento confirmado + complete. Expira sozinho se não concluir.",
         "x-integration-template": "/v1/booking-holds",
         "x-business-variables": [
           {
@@ -1513,27 +2234,36 @@ const spec = {
             "location": "body",
             "type": "uuid",
             "required": true,
-            "description": "ID do cliente",
-            "template": "{{client_id}}",
-            "businessVariable": "client_id"
+            "description": "Identificador do cliente",
+            "businessVariable": "client_id",
+            "template": "{{client_id}}"
           },
           {
             "name": "service_id",
             "location": "body",
-            "type": "uuid",
+            "type": "string",
             "required": true,
-            "description": "ID do serviço",
-            "template": "{{service_id}}",
-            "businessVariable": "service_id"
+            "description": "Serviço ou combo:<id> (ou use combo_id)",
+            "businessVariable": "service_id",
+            "template": "{{service_id}}"
+          },
+          {
+            "name": "combo_id",
+            "location": "body",
+            "type": "uuid",
+            "required": false,
+            "description": "Alternativa explícita ao service_id combo:<id>",
+            "businessVariable": "combo_id",
+            "template": "{{combo_id}}"
           },
           {
             "name": "employee_id",
             "location": "body",
             "type": "uuid",
             "required": true,
-            "description": "ID do colaborador",
-            "template": "{{employee_id}}",
-            "businessVariable": "employee_id"
+            "description": "Identificador do profissional",
+            "businessVariable": "employee_id",
+            "template": "{{employee_id}}"
           },
           {
             "name": "booking_date",
@@ -1541,8 +2271,8 @@ const spec = {
             "type": "date",
             "required": true,
             "description": "YYYY-MM-DD",
-            "template": "{{booking_date}}",
-            "businessVariable": "booking_date"
+            "businessVariable": "booking_date",
+            "template": "{{booking_date}}"
           },
           {
             "name": "booking_time",
@@ -1550,8 +2280,8 @@ const spec = {
             "type": "time",
             "required": true,
             "description": "HH:mm",
-            "template": "{{booking_time}}",
-            "businessVariable": "booking_time"
+            "businessVariable": "booking_time",
+            "template": "{{booking_time}}"
           },
           {
             "name": "hold_minutes",
@@ -1559,8 +2289,8 @@ const spec = {
             "type": "integer",
             "required": false,
             "description": "Duração do hold em minutos (1–30; padrão: 10)",
-            "template": "{{hold_minutes}}",
-            "businessVariable": "hold_minutes"
+            "businessVariable": "hold_minutes",
+            "template": "{{hold_minutes}}"
           }
         ],
         "operationId": "create_booking_hold",
@@ -1581,21 +2311,27 @@ const spec = {
                   "client_id": {
                     "type": "string",
                     "format": "uuid",
-                    "description": "ID do cliente",
+                    "description": "Identificador do cliente",
                     "x-business-variable": "client_id",
                     "x-template-placeholder": "{{client_id}}"
                   },
                   "service_id": {
                     "type": "string",
-                    "format": "uuid",
-                    "description": "ID do serviço",
+                    "description": "Serviço ou combo:<id> (ou use combo_id)",
                     "x-business-variable": "service_id",
                     "x-template-placeholder": "{{service_id}}"
+                  },
+                  "combo_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Alternativa explícita ao service_id combo:<id>",
+                    "x-business-variable": "combo_id",
+                    "x-template-placeholder": "{{combo_id}}"
                   },
                   "employee_id": {
                     "type": "string",
                     "format": "uuid",
-                    "description": "ID do colaborador",
+                    "description": "Identificador do profissional",
                     "x-business-variable": "employee_id",
                     "x-template-placeholder": "{{employee_id}}"
                   },
@@ -1608,15 +2344,13 @@ const spec = {
                   },
                   "booking_time": {
                     "type": "string",
-                    "pattern": "^([01]\\\\d|2[0-3]):[0-5]\\\\d$",
+                    "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
                     "description": "HH:mm",
                     "x-business-variable": "booking_time",
                     "x-template-placeholder": "{{booking_time}}"
                   },
                   "hold_minutes": {
                     "type": "integer",
-                    "minimum": 1,
-                    "maximum": 30,
                     "description": "Duração do hold em minutos (1–30; padrão: 10)",
                     "x-business-variable": "hold_minutes",
                     "x-template-placeholder": "{{hold_minutes}}"
@@ -1735,9 +2469,9 @@ const spec = {
             "location": "path",
             "type": "uuid",
             "required": true,
-            "description": "ID da reserva temporária",
-            "template": "{{hold_id}}",
-            "businessVariable": "hold_id"
+            "description": "Identificador da reserva temporária",
+            "businessVariable": "hold_id",
+            "template": "{{hold_id}}"
           }
         ],
         "operationId": "get_booking_hold",
@@ -1746,7 +2480,7 @@ const spec = {
             "name": "hold_id",
             "in": "path",
             "required": true,
-            "description": "ID da reserva temporária",
+            "description": "Identificador da reserva temporária",
             "schema": {
               "type": "string",
               "format": "uuid"
@@ -1854,9 +2588,9 @@ const spec = {
             "location": "path",
             "type": "uuid",
             "required": true,
-            "description": "ID da reserva temporária",
-            "template": "{{hold_id}}",
-            "businessVariable": "hold_id"
+            "description": "Identificador da reserva temporária",
+            "businessVariable": "hold_id",
+            "template": "{{hold_id}}"
           }
         ],
         "operationId": "cancel_booking_hold",
@@ -1865,7 +2599,7 @@ const spec = {
             "name": "hold_id",
             "in": "path",
             "required": true,
-            "description": "ID da reserva temporária",
+            "description": "Identificador da reserva temporária",
             "schema": {
               "type": "string",
               "format": "uuid"
@@ -1964,7 +2698,7 @@ const spec = {
           "Reservas temporárias"
         ],
         "summary": "Finalizar reserva temporária",
-        "description": "Conclui o checkout e transforma o hold em agendamento somente quando o pagamento informado está confirmado.",
+        "description": "Transforma o hold em agendamento real somente com pagamento confirmado no Zailom Pay e correspondente a este hold. Repetir é idempotente (already_completed).",
         "x-integration-template": "/v1/booking-holds/{{hold_id}}/complete",
         "x-business-variables": [
           {
@@ -1972,9 +2706,9 @@ const spec = {
             "location": "path",
             "type": "uuid",
             "required": true,
-            "description": "ID da reserva temporária",
-            "template": "{{hold_id}}",
-            "businessVariable": "hold_id"
+            "description": "Identificador da reserva temporária",
+            "businessVariable": "hold_id",
+            "template": "{{hold_id}}"
           },
           {
             "name": "payment_id",
@@ -1982,8 +2716,8 @@ const spec = {
             "type": "string",
             "required": true,
             "description": "ID do pagamento confirmado",
-            "template": "{{payment_id}}",
-            "businessVariable": "payment_id"
+            "businessVariable": "payment_id",
+            "template": "{{payment_id}}"
           }
         ],
         "operationId": "complete_booking_hold",
@@ -1992,7 +2726,7 @@ const spec = {
             "name": "hold_id",
             "in": "path",
             "required": true,
-            "description": "ID da reserva temporária",
+            "description": "Identificador da reserva temporária",
             "schema": {
               "type": "string",
               "format": "uuid"
@@ -2117,7 +2851,7 @@ const spec = {
           "Agendamentos"
         ],
         "summary": "Criar agendamento",
-        "description": "Cria um agendamento. Para bots, envie sempre `booking_date` + `booking_time` como fonte única; evite campos genéricos como `data`, `date`, `time` e não envie `start_time` ISO.",
+        "description": "Cria agendamento direto (pagar no local, payment_status pending). Pagamento online não nasce aqui: use booking-holds -> payments -> complete. Preço/duração derivados do banco (price do corpo é ignorado). Envie booking_date + booking_time; service_id aceita combo:<id> ou use combo_id.",
         "x-integration-template": "/v1/bookings",
         "x-business-variables": [
           {
@@ -2125,27 +2859,36 @@ const spec = {
             "location": "body",
             "type": "uuid",
             "required": true,
-            "description": "ID do cliente",
-            "template": "{{client_id}}",
-            "businessVariable": "client_id"
+            "description": "Identificador do cliente",
+            "businessVariable": "client_id",
+            "template": "{{client_id}}"
           },
           {
             "name": "service_id",
             "location": "body",
-            "type": "uuid",
+            "type": "string",
             "required": true,
-            "description": "ID do serviço",
-            "template": "{{service_id}}",
-            "businessVariable": "service_id"
+            "description": "Serviço ou combo:<id> (ou use combo_id)",
+            "businessVariable": "service_id",
+            "template": "{{service_id}}"
+          },
+          {
+            "name": "combo_id",
+            "location": "body",
+            "type": "uuid",
+            "required": false,
+            "description": "Alternativa explícita ao service_id combo:<id>",
+            "businessVariable": "combo_id",
+            "template": "{{combo_id}}"
           },
           {
             "name": "employee_id",
             "location": "body",
             "type": "uuid",
             "required": true,
-            "description": "ID do colaborador",
-            "template": "{{employee_id}}",
-            "businessVariable": "employee_id"
+            "description": "Identificador do profissional",
+            "businessVariable": "employee_id",
+            "template": "{{employee_id}}"
           },
           {
             "name": "booking_date",
@@ -2153,8 +2896,8 @@ const spec = {
             "type": "date",
             "required": true,
             "description": "YYYY-MM-DD, ex.: 2026-07-15",
-            "template": "{{booking_date}}",
-            "businessVariable": "booking_date"
+            "businessVariable": "booking_date",
+            "template": "{{booking_date}}"
           },
           {
             "name": "booking_time",
@@ -2162,8 +2905,8 @@ const spec = {
             "type": "time",
             "required": true,
             "description": "HH:mm, ex.: 15:00",
-            "template": "{{booking_time}}",
-            "businessVariable": "booking_time"
+            "businessVariable": "booking_time",
+            "template": "{{booking_time}}"
           }
         ],
         "operationId": "create_booking",
@@ -2184,21 +2927,27 @@ const spec = {
                   "client_id": {
                     "type": "string",
                     "format": "uuid",
-                    "description": "ID do cliente",
+                    "description": "Identificador do cliente",
                     "x-business-variable": "client_id",
                     "x-template-placeholder": "{{client_id}}"
                   },
                   "service_id": {
                     "type": "string",
-                    "format": "uuid",
-                    "description": "ID do serviço",
+                    "description": "Serviço ou combo:<id> (ou use combo_id)",
                     "x-business-variable": "service_id",
                     "x-template-placeholder": "{{service_id}}"
+                  },
+                  "combo_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Alternativa explícita ao service_id combo:<id>",
+                    "x-business-variable": "combo_id",
+                    "x-template-placeholder": "{{combo_id}}"
                   },
                   "employee_id": {
                     "type": "string",
                     "format": "uuid",
-                    "description": "ID do colaborador",
+                    "description": "Identificador do profissional",
                     "x-business-variable": "employee_id",
                     "x-template-placeholder": "{{employee_id}}"
                   },
@@ -2211,7 +2960,7 @@ const spec = {
                   },
                   "booking_time": {
                     "type": "string",
-                    "pattern": "^([01]\\\\d|2[0-3]):[0-5]\\\\d$",
+                    "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
                     "description": "HH:mm, ex.: 15:00",
                     "x-business-variable": "booking_time",
                     "x-template-placeholder": "{{booking_time}}"
@@ -2326,9 +3075,9 @@ const spec = {
             "location": "path",
             "type": "uuid",
             "required": true,
-            "description": "ID do agendamento",
-            "template": "{{booking_id}}",
-            "businessVariable": "booking_id"
+            "description": "Identificador do agendamento",
+            "businessVariable": "booking_id",
+            "template": "{{booking_id}}"
           }
         ],
         "operationId": "get_booking",
@@ -2337,7 +3086,7 @@ const spec = {
             "name": "booking_id",
             "in": "path",
             "required": true,
-            "description": "ID do agendamento",
+            "description": "Identificador do agendamento",
             "schema": {
               "type": "string",
               "format": "uuid"
@@ -2436,7 +3185,7 @@ const spec = {
           "Agendamentos"
         ],
         "summary": "Cancelar agendamento",
-        "description": "Cancela um agendamento (respeita regras de imutabilidade).",
+        "description": "Cancela pelo caminho central: pago online estorna integralmente pelo Zailom Pay (refund_status/refund_message/refund_protocol na resposta; retry automático por 24h); pago no local fica devolução manual pendente. Repetir é idempotente.",
         "x-integration-template": "/v1/bookings/{{booking_id}}/cancel",
         "x-business-variables": [
           {
@@ -2444,9 +3193,9 @@ const spec = {
             "location": "path",
             "type": "uuid",
             "required": true,
-            "description": "ID do agendamento",
-            "template": "{{booking_id}}",
-            "businessVariable": "booking_id"
+            "description": "Identificador do agendamento",
+            "businessVariable": "booking_id",
+            "template": "{{booking_id}}"
           },
           {
             "name": "reason",
@@ -2454,8 +3203,8 @@ const spec = {
             "type": "string",
             "required": false,
             "description": "Motivo opcional",
-            "template": "{{reason}}",
-            "businessVariable": "reason"
+            "businessVariable": "reason",
+            "template": "{{reason}}"
           }
         ],
         "operationId": "cancel_booking",
@@ -2464,7 +3213,7 @@ const spec = {
             "name": "booking_id",
             "in": "path",
             "required": true,
-            "description": "ID do agendamento",
+            "description": "Identificador do agendamento",
             "schema": {
               "type": "string",
               "format": "uuid"
@@ -2578,13 +3327,133 @@ const spec = {
         ]
       }
     },
+    "/bookings/{booking_id}/confirm": {
+      "post": {
+        "tags": [
+          "Agendamentos"
+        ],
+        "summary": "Confirmar agendamento",
+        "description": "Confirma agendamento pendente da empresa da API key (confirmado repete idempotente; cancelado/concluído retorna 409). Não confirma pagamento.",
+        "x-integration-template": "/v1/bookings/{{booking_id}}/confirm",
+        "x-business-variables": [
+          {
+            "name": "booking_id",
+            "location": "path",
+            "type": "uuid",
+            "required": true,
+            "description": "Identificador do agendamento",
+            "businessVariable": "booking_id",
+            "template": "{{booking_id}}"
+          }
+        ],
+        "operationId": "confirm_booking",
+        "parameters": [
+          {
+            "name": "booking_id",
+            "in": "path",
+            "required": true,
+            "description": "Identificador do agendamento",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "x-business-variable": "booking_id",
+            "x-template-placeholder": "{{booking_id}}"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Sucesso",
+            "content": {
+              "application/json": {
+                "example": {
+                  "data": {
+                    "id": "uuid",
+                    "booking_status": "confirmed"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Requisição inválida",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "invalid_request",
+                  "message": "Payload inválido ou parâmetros faltando."
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "API key ausente/ inválida",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "unauthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Escopo insuficiente",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "forbidden"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Recurso não encontrado",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "not_found"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflito (ex.: slot indisponível)",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "slot_unavailable"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Erro interno",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "internal_error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
     "/bookings/{booking_id}/reschedule": {
       "post": {
         "tags": [
           "Agendamentos"
         ],
         "summary": "Reagendar",
-        "description": "Reagenda usando `client_reschedule_booking` — mesma fonte da UI.",
+        "description": "Reagenda data/hora (e opcionalmente profissional) com as mesmas validações de disponibilidade/duração inteira. Reagendar NÃO estorna: o pagamento continua valendo. Pago não troca de serviço/combo aqui.",
         "x-integration-template": "/v1/bookings/{{booking_id}}/reschedule",
         "x-business-variables": [
           {
@@ -2592,9 +3461,9 @@ const spec = {
             "location": "path",
             "type": "uuid",
             "required": true,
-            "description": "ID do agendamento",
-            "template": "{{booking_id}}",
-            "businessVariable": "booking_id"
+            "description": "Identificador do agendamento",
+            "businessVariable": "booking_id",
+            "template": "{{booking_id}}"
           },
           {
             "name": "new_date",
@@ -2602,8 +3471,8 @@ const spec = {
             "type": "date",
             "required": true,
             "description": "Nova data",
-            "template": "{{new_date}}",
-            "businessVariable": "new_date"
+            "businessVariable": "new_date",
+            "template": "{{new_date}}"
           },
           {
             "name": "new_time",
@@ -2611,8 +3480,35 @@ const spec = {
             "type": "time",
             "required": true,
             "description": "Novo horário",
-            "template": "{{new_time}}",
-            "businessVariable": "new_time"
+            "businessVariable": "new_time",
+            "template": "{{new_time}}"
+          },
+          {
+            "name": "new_employee_id",
+            "location": "body",
+            "type": "uuid",
+            "required": false,
+            "description": "Novo profissional opcional",
+            "businessVariable": "new_employee_id",
+            "template": "{{new_employee_id}}"
+          },
+          {
+            "name": "new_service_id",
+            "location": "body",
+            "type": "string",
+            "required": false,
+            "description": "Troca de oferta opcional (só se não pago); aceita combo:<id>",
+            "businessVariable": "new_service_id",
+            "template": "{{new_service_id}}"
+          },
+          {
+            "name": "new_combo_id",
+            "location": "body",
+            "type": "uuid",
+            "required": false,
+            "description": "Alternativa explícita para trocar para um combo",
+            "businessVariable": "new_combo_id",
+            "template": "{{new_combo_id}}"
           }
         ],
         "operationId": "reschedule_booking",
@@ -2621,7 +3517,7 @@ const spec = {
             "name": "booking_id",
             "in": "path",
             "required": true,
-            "description": "ID do agendamento",
+            "description": "Identificador do agendamento",
             "schema": {
               "type": "string",
               "format": "uuid"
@@ -2650,10 +3546,30 @@ const spec = {
                   },
                   "new_time": {
                     "type": "string",
-                    "pattern": "^([01]\\\\d|2[0-3]):[0-5]\\\\d$",
+                    "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
                     "description": "Novo horário",
                     "x-business-variable": "new_time",
                     "x-template-placeholder": "{{new_time}}"
+                  },
+                  "new_employee_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Novo profissional opcional",
+                    "x-business-variable": "new_employee_id",
+                    "x-template-placeholder": "{{new_employee_id}}"
+                  },
+                  "new_service_id": {
+                    "type": "string",
+                    "description": "Troca de oferta opcional (só se não pago); aceita combo:<id>",
+                    "x-business-variable": "new_service_id",
+                    "x-template-placeholder": "{{new_service_id}}"
+                  },
+                  "new_combo_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Alternativa explícita para trocar para um combo",
+                    "x-business-variable": "new_combo_id",
+                    "x-template-placeholder": "{{new_combo_id}}"
                   }
                 }
               },
@@ -2753,7 +3669,7 @@ const spec = {
           "Pagamentos"
         ],
         "summary": "Formas de pagamento",
-        "description": "Retorna as formas aceitas pela empresa.",
+        "description": "Retorna métodos de cobrança ONLINE pelo Zailom Pay (pix, credit_card, boleto) quando a carteira está vinculada e o método está aceito. Débito/dinheiro são pagamento no local e não aparecem.",
         "x-integration-template": "/v1/payments/methods",
         "x-business-variables": [],
         "operationId": "payment_methods",
@@ -2762,11 +3678,15 @@ const spec = {
             "description": "Sucesso",
             "content": {
               "application/json": {
-                "example": [
-                  "pix",
-                  "credit_card",
-                  "cash"
-                ]
+                "example": {
+                  "payment_mode": "zailom_pay",
+                  "provider": "zailom_pay",
+                  "methods": [
+                    "pix",
+                    "credit_card"
+                  ],
+                  "payout_flow": null
+                }
               }
             }
           },
@@ -2848,7 +3768,7 @@ const spec = {
           "Pagamentos"
         ],
         "summary": "Gerar cobrança",
-        "description": "Gera uma cobrança para um agendamento existente ou para uma reserva temporária do checkout online. Para checkout com hold, envie hold_id em vez de booking_id.",
+        "description": "Gera cobrança online no Zailom Pay (split empresa/autônomo/taxa; saque PIX só do recebedor com KYC). Envie booking_id XOR hold_id; valor derivado do banco (amount ignorado). Pix retorna QR/copia-e-cola; crédito retorna invoice_url do checkout — nunca envie número/CVV nem cartão salvo pela API. Repetir devolve a mesma cobrança pendente.",
         "x-integration-template": "/v1/payments",
         "x-business-variables": [
           {
@@ -2857,8 +3777,8 @@ const spec = {
             "type": "uuid",
             "required": false,
             "description": "ID do agendamento existente. Não envie junto com hold_id.",
-            "template": "{{booking_id}}",
-            "businessVariable": "booking_id"
+            "businessVariable": "booking_id",
+            "template": "{{booking_id}}"
           },
           {
             "name": "hold_id",
@@ -2866,17 +3786,35 @@ const spec = {
             "type": "uuid",
             "required": false,
             "description": "ID da reserva temporária criada por POST /booking-holds. Não envie junto com booking_id.",
-            "template": "{{hold_id}}",
-            "businessVariable": "hold_id"
+            "businessVariable": "hold_id",
+            "template": "{{hold_id}}"
           },
           {
             "name": "method",
             "location": "body",
             "type": "enum",
             "required": true,
-            "description": "pix | credit_card",
-            "template": "{{method}}",
-            "businessVariable": "method"
+            "description": "pix | credit_card | boleto (debit_card é só no local e retorna 422)",
+            "businessVariable": "method",
+            "template": "{{method}}"
+          },
+          {
+            "name": "payer",
+            "location": "body",
+            "type": "string",
+            "required": false,
+            "description": "Objeto opcional {name,email,phone,cpf_cnpj}; sem ele usa o cliente do agendamento/hold",
+            "businessVariable": "payer",
+            "template": "{{payer}}"
+          },
+          {
+            "name": "coupon_code",
+            "location": "body",
+            "type": "string",
+            "required": false,
+            "description": "Cupom opcional validado/reservado no servidor",
+            "businessVariable": "coupon_code",
+            "template": "{{coupon_code}}"
           }
         ],
         "operationId": "create_payment",
@@ -2906,9 +3844,21 @@ const spec = {
                   },
                   "method": {
                     "type": "string",
-                    "description": "pix | credit_card",
+                    "description": "pix | credit_card | boleto (debit_card é só no local e retorna 422)",
                     "x-business-variable": "method",
                     "x-template-placeholder": "{{method}}"
+                  },
+                  "payer": {
+                    "type": "string",
+                    "description": "Objeto opcional {name,email,phone,cpf_cnpj}; sem ele usa o cliente do agendamento/hold",
+                    "x-business-variable": "payer",
+                    "x-template-placeholder": "{{payer}}"
+                  },
+                  "coupon_code": {
+                    "type": "string",
+                    "description": "Cupom opcional validado/reservado no servidor",
+                    "x-business-variable": "coupon_code",
+                    "x-template-placeholder": "{{coupon_code}}"
                   }
                 }
               },
@@ -2927,7 +3877,7 @@ const spec = {
                 "example": {
                   "id": "pay_xxx",
                   "method": "PIX",
-                  "invoice_url": "https://sandbox.asaas.com/i/xxx",
+                  "invoice_url": "https://example.com/i/xxx",
                   "pix_qr_code": "data:image/png;base64,...",
                   "pix_payload": "00020126...",
                   "status": "pending"
@@ -3013,7 +3963,7 @@ const spec = {
           "Pagamentos"
         ],
         "summary": "Consultar pagamento",
-        "description": "Consulta o pagamento local e atualiza seu status com o gateway quando necessário. payment_id pode ser o ID interno do pagamento ou o ID da cobrança no gateway.",
+        "description": "Consulta e reconcilia o status no Zailom Pay (webhook é o caminho principal). payment_id pode ser o ID da cobrança no Pay ou o UUID interno. Inclui refund_status quando houver estorno.",
         "x-integration-template": "/v1/payments/{{payment_id}}",
         "x-business-variables": [
           {
@@ -3021,9 +3971,9 @@ const spec = {
             "location": "path",
             "type": "string",
             "required": true,
-            "description": "ID do pagamento ou identificador da cobrança no gateway",
-            "template": "{{payment_id}}",
-            "businessVariable": "payment_id"
+            "description": "ID do pagamento ou identificador da cobrança no Zailom Pay",
+            "businessVariable": "payment_id",
+            "template": "{{payment_id}}"
           }
         ],
         "operationId": "get_payment",
@@ -3032,7 +3982,7 @@ const spec = {
             "name": "payment_id",
             "in": "path",
             "required": true,
-            "description": "ID do pagamento ou identificador da cobrança no gateway",
+            "description": "ID do pagamento ou identificador da cobrança no Zailom Pay",
             "schema": {
               "type": "string"
             },
@@ -3126,925 +4076,13 @@ const spec = {
         ]
       }
     },
-    "/notifications": {
-      "post": {
-        "tags": [
-          "Notificações"
-        ],
-        "summary": "Disparar notificação",
-        "description": "Solicita envio de notificação. Eventos `booking.*` disparam automaticamente `notify-booking-change`.",
-        "x-integration-template": "/v1/notifications",
-        "x-business-variables": [
-          {
-            "name": "event",
-            "location": "body",
-            "type": "string",
-            "required": true,
-            "description": "Ex.: booking.created",
-            "template": "{{event}}",
-            "businessVariable": "event"
-          },
-          {
-            "name": "booking_id",
-            "location": "body",
-            "type": "uuid",
-            "required": false,
-            "description": "Se evento de booking",
-            "template": "{{booking_id}}",
-            "businessVariable": "booking_id"
-          }
-        ],
-        "operationId": "send_notification",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "event"
-                ],
-                "properties": {
-                  "event": {
-                    "type": "string",
-                    "description": "Ex.: booking.created",
-                    "x-business-variable": "event",
-                    "x-template-placeholder": "{{event}}"
-                  },
-                  "booking_id": {
-                    "type": "string",
-                    "format": "uuid",
-                    "description": "Se evento de booking",
-                    "x-business-variable": "booking_id",
-                    "x-template-placeholder": "{{booking_id}}"
-                  }
-                }
-              },
-              "example": {
-                "event": "booking.created",
-                "booking_id": "uuid"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Sucesso",
-            "content": {
-              "application/json": {
-                "example": {
-                  "ok": true
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Requisição inválida",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "invalid_request",
-                  "message": "Payload inválido ou parâmetros faltando."
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "API key ausente/ inválida",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "unauthorized"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Escopo insuficiente",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "forbidden"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Recurso não encontrado",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "not_found"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Conflito (ex.: slot indisponível)",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "slot_unavailable"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Erro interno",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "internal_error"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "ApiKeyAuth": []
-          },
-          {
-            "BearerAuth": []
-          }
-        ]
-      }
-    },
-    "/services/details/{service_id}": {
-      "get": {
-        "tags": [
-          "Serviços"
-        ],
-        "summary": "Detalhes do serviço",
-        "description": "Retorna os detalhes completos do serviço identificado por service_id no contexto da empresa vinculada à API key. Use o identificador retornado por GET /services; substitua {{service_id}} pelo valor real antes de enviar a requisição. Não use o nome do serviço como identificador.",
-        "x-integration-template": "/v1/services/details/{{service_id}}",
-        "x-business-variables": [
-          {
-            "name": "service_id",
-            "location": "path",
-            "type": "uuid",
-            "required": true,
-            "description": "ID do serviço",
-            "template": "{{service_id}}",
-            "businessVariable": "service_id"
-          }
-        ],
-        "operationId": "get_service",
-        "parameters": [
-          {
-            "name": "service_id",
-            "in": "path",
-            "required": true,
-            "description": "Identificador do serviço",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "x-business-variable": "service_id",
-            "x-template-placeholder": "{{service_id}}",
-            "example": "123e4567-e89b-12d3-a456-426614174000"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Sucesso",
-            "content": {
-              "application/json": {
-                "example": {
-                  "id": "uuid",
-                  "name": "Corte masculino",
-                  "duration_minutes": 30,
-                  "price": 50
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Requisição inválida",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "invalid_request",
-                  "message": "Payload inválido ou parâmetros faltando."
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "API key ausente/ inválida",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "unauthorized"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Escopo insuficiente",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "forbidden"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Recurso não encontrado",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "not_found"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Conflito (ex.: slot indisponível)",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "slot_unavailable"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Erro interno",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "internal_error"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "ApiKeyAuth": []
-          },
-          {
-            "BearerAuth": []
-          }
-        ]
-      }
-    },
-    "/employees/{employee_id}/interval": {
-      "get": {
-        "tags": [
-          "Profissionais"
-        ],
-        "summary": "Agenda ocupada por intervalo",
-        "description": "Retorna os agendamentos ativos do profissional identificado por employee_id no intervalo informado. Use date_init para a data inicial e date_end para a data final, ambas no formato YYYY-MM-DD.",
-        "x-integration-template": "/v1/employees/{{employee_id}}/interval?date_init={{date_init}}&date_end={{date_end}}",
-        "x-business-variables": [
-          {
-            "name": "employee_id",
-            "location": "path",
-            "type": "uuid",
-            "required": true,
-            "description": "Identificador do profissional",
-            "template": "{{employee_id}}",
-            "businessVariable": "employee_id"
-          },
-          {
-            "name": "date_init",
-            "location": "query",
-            "type": "date",
-            "required": true,
-            "description": "Data inicial do intervalo (YYYY-MM-DD). No template, o valor vem de {{date_init}}.",
-            "template": "{{date_init}}",
-            "businessVariable": "date_init"
-          },
-          {
-            "name": "date_end",
-            "location": "query",
-            "type": "date",
-            "required": true,
-            "description": "Data final do intervalo (YYYY-MM-DD). No template, o valor vem de {{date_end}}.",
-            "template": "{{date_end}}",
-            "businessVariable": "date_end"
-          }
-        ],
-        "operationId": "employee_busy",
-        "parameters": [
-          {
-            "name": "employee_id",
-            "in": "path",
-            "required": true,
-            "description": "Identificador do profissional",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "x-business-variable": "employee_id",
-            "x-template-placeholder": "{{employee_id}}",
-            "example": "123e4567-e89b-12d3-a456-426614174000"
-          },
-          {
-            "name": "date_init",
-            "in": "query",
-            "required": true,
-            "description": "Data inicial do intervalo (YYYY-MM-DD). No template, o valor vem de {{date_init}}.",
-            "schema": {
-              "type": "string",
-              "format": "date"
-            },
-            "x-business-variable": "date_init",
-            "example": "2026-10-05",
-            "x-template-placeholder": "{{date_init}}"
-          },
-          {
-            "name": "date_end",
-            "in": "query",
-            "required": true,
-            "description": "Data final do intervalo (YYYY-MM-DD). No template, o valor vem de {{date_end}}.",
-            "schema": {
-              "type": "string",
-              "format": "date"
-            },
-            "x-business-variable": "date_end",
-            "example": "2026-10-31",
-            "x-template-placeholder": "{{date_end}}"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Sucesso",
-            "content": {
-              "application/json": {
-                "example": [
-                  {
-                    "id": "uuid",
-                    "booking_date": "2026-07-10",
-                    "start_time": "14:00",
-                    "end_time": "14:30"
-                  }
-                ]
-              }
-            }
-          },
-          "400": {
-            "description": "Requisição inválida",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "invalid_request",
-                  "message": "Payload inválido ou parâmetros faltando."
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "API key ausente/ inválida",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "unauthorized"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Escopo insuficiente",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "forbidden"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Recurso não encontrado",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "not_found"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Conflito (ex.: slot indisponível)",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "slot_unavailable"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Erro interno",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "internal_error"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "ApiKeyAuth": []
-          },
-          {
-            "BearerAuth": []
-          }
-        ]
-      }
-    },
-    "/services/{service_id}/duration": {
-      "get": {
-        "tags": [
-          "Serviços"
-        ],
-        "summary": "Duração do serviço",
-        "description": "Retorna a duração em minutos do serviço identificado por service_id.",
-        "x-integration-template": "/v1/services/{{service_id}}/duration",
-        "x-business-variables": [
-          {
-            "name": "service_id",
-            "location": "path",
-            "type": "uuid",
-            "required": true,
-            "description": "Identificador do serviço",
-            "template": "{{service_id}}",
-            "businessVariable": "service_id"
-          }
-        ],
-        "operationId": "get_service_duration",
-        "parameters": [
-          {
-            "name": "service_id",
-            "in": "path",
-            "required": true,
-            "description": "Identificador do serviço",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "x-business-variable": "service_id",
-            "x-template-placeholder": "{{service_id}}",
-            "example": "123e4567-e89b-12d3-a456-426614174000"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Sucesso",
-            "content": {
-              "application/json": {
-                "example": {
-                  "duration_minutes": 30
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Requisição inválida",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "invalid_request",
-                  "message": "Payload inválido ou parâmetros faltando."
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "API key ausente/ inválida",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "unauthorized"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Escopo insuficiente",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "forbidden"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Recurso não encontrado",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "not_found"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Conflito (ex.: slot indisponível)",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "slot_unavailable"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Erro interno",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "internal_error"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "ApiKeyAuth": []
-          },
-          {
-            "BearerAuth": []
-          }
-        ]
-      }
-    },
-    "/services/{service_id}/price": {
-      "get": {
-        "tags": [
-          "Serviços"
-        ],
-        "summary": "Preço do serviço",
-        "description": "Retorna o preço do serviço identificado por service_id.",
-        "x-integration-template": "/v1/services/{{service_id}}/price",
-        "x-business-variables": [
-          {
-            "name": "service_id",
-            "location": "path",
-            "type": "uuid",
-            "required": true,
-            "description": "Identificador do serviço",
-            "template": "{{service_id}}",
-            "businessVariable": "service_id"
-          }
-        ],
-        "operationId": "get_service_price",
-        "parameters": [
-          {
-            "name": "service_id",
-            "in": "path",
-            "required": true,
-            "description": "Identificador do serviço",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "x-business-variable": "service_id",
-            "x-template-placeholder": "{{service_id}}",
-            "example": "123e4567-e89b-12d3-a456-426614174000"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Sucesso",
-            "content": {
-              "application/json": {
-                "example": {
-                  "price": 50
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Requisição inválida",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "invalid_request",
-                  "message": "Payload inválido ou parâmetros faltando."
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "API key ausente/ inválida",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "unauthorized"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Escopo insuficiente",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "forbidden"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Recurso não encontrado",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "not_found"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Conflito (ex.: slot indisponível)",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "slot_unavailable"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Erro interno",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "internal_error"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "ApiKeyAuth": []
-          },
-          {
-            "BearerAuth": []
-          }
-        ]
-      }
-    },
-    "/employees/{employee_id}": {
-      "get": {
-        "tags": [
-          "Profissionais"
-        ],
-        "summary": "Detalhes do profissional",
-        "description": "Retorna os dados do profissional identificado por employee_id.",
-        "x-integration-template": "/v1/employees/{{employee_id}}",
-        "x-business-variables": [
-          {
-            "name": "employee_id",
-            "location": "path",
-            "type": "uuid",
-            "required": true,
-            "description": "Identificador do profissional",
-            "template": "{{employee_id}}",
-            "businessVariable": "employee_id"
-          }
-        ],
-        "operationId": "get_employee",
-        "parameters": [
-          {
-            "name": "employee_id",
-            "in": "path",
-            "required": true,
-            "description": "Identificador do profissional",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "x-business-variable": "employee_id",
-            "x-template-placeholder": "{{employee_id}}",
-            "example": "123e4567-e89b-12d3-a456-426614174000"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Sucesso",
-            "content": {
-              "application/json": {
-                "example": {
-                  "data": {
-                    "id": "uuid",
-                    "name": "João",
-                    "role": "Barbeiro",
-                    "is_active": true
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Requisição inválida",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "invalid_request",
-                  "message": "Payload inválido ou parâmetros faltando."
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "API key ausente/ inválida",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "unauthorized"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Escopo insuficiente",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "forbidden"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Recurso não encontrado",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "not_found"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Conflito (ex.: slot indisponível)",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "slot_unavailable"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Erro interno",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "internal_error"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "ApiKeyAuth": []
-          },
-          {
-            "BearerAuth": []
-          }
-        ]
-      }
-    },
-    "/bookings/{booking_id}/confirm": {
-      "post": {
-        "tags": [
-          "Agendamentos"
-        ],
-        "summary": "Confirmar agendamento",
-        "description": "Confirma o agendamento identificado por booking_id, dentro da empresa vinculada à API key.",
-        "x-integration-template": "/v1/bookings/{{booking_id}}/confirm",
-        "x-business-variables": [
-          {
-            "name": "booking_id",
-            "location": "path",
-            "type": "uuid",
-            "required": true,
-            "description": "Identificador do agendamento",
-            "template": "{{booking_id}}",
-            "businessVariable": "booking_id"
-          }
-        ],
-        "operationId": "confirm_booking",
-        "parameters": [
-          {
-            "name": "booking_id",
-            "in": "path",
-            "required": true,
-            "description": "Identificador do agendamento",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "x-business-variable": "booking_id",
-            "x-template-placeholder": "{{booking_id}}",
-            "example": "123e4567-e89b-12d3-a456-426614174000"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Sucesso",
-            "content": {
-              "application/json": {
-                "example": {
-                  "data": {
-                    "id": "uuid",
-                    "booking_status": "confirmed"
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Requisição inválida",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "invalid_request",
-                  "message": "Payload inválido ou parâmetros faltando."
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "API key ausente/ inválida",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "unauthorized"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Escopo insuficiente",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "forbidden"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Recurso não encontrado",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "not_found"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Conflito (ex.: slot indisponível)",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "slot_unavailable"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Erro interno",
-            "content": {
-              "application/json": {
-                "example": {
-                  "error": "internal_error"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "ApiKeyAuth": []
-          },
-          {
-            "BearerAuth": []
-          }
-        ]
-      }
-    },
     "/payments/{payment_id}/confirm": {
       "post": {
         "tags": [
           "Pagamentos"
         ],
         "summary": "Confirmar pagamento",
-        "description": "Marca como confirmado o pagamento identificado por payment_id. Use o identificador interno do pagamento aceito pelo endpoint.",
+        "description": "Reconsulta o Zailom Pay e só confirma com prova de pagamento (nunca marca pago na mão). Se for de um hold, completa o hold e devolve booking_id.",
         "x-integration-template": "/v1/payments/{{payment_id}}/confirm",
         "x-business-variables": [
           {
@@ -4053,8 +4091,8 @@ const spec = {
             "type": "string",
             "required": true,
             "description": "Identificador interno do pagamento",
-            "template": "{{payment_id}}",
-            "businessVariable": "payment_id"
+            "businessVariable": "payment_id",
+            "template": "{{payment_id}}"
           }
         ],
         "operationId": "confirm_payment",
@@ -4163,7 +4201,7 @@ const spec = {
           "Pagamentos"
         ],
         "summary": "Cancelar pagamento",
-        "description": "Marca como cancelado o pagamento identificado por payment_id.",
+        "description": "Cancela cobrança pendente e libera o hold (não apresente mais QR/link). Se já paga, estorna pelo caminho central (com booking) ou direto no Pay (hold sem booking) e devolve refund_status.",
         "x-integration-template": "/v1/payments/{{payment_id}}/cancel",
         "x-business-variables": [
           {
@@ -4172,8 +4210,8 @@ const spec = {
             "type": "string",
             "required": true,
             "description": "Identificador interno do pagamento",
-            "template": "{{payment_id}}",
-            "businessVariable": "payment_id"
+            "businessVariable": "payment_id",
+            "template": "{{payment_id}}"
           }
         ],
         "operationId": "cancel_payment",
@@ -4377,8 +4415,151 @@ const spec = {
           {
             "BearerAuth": []
           }
+        ]
+      }
+    },
+    "/notifications": {
+      "post": {
+        "tags": [
+          "Notificações"
         ],
-        "parameters": []
+        "summary": "Disparar notificação",
+        "description": "Solicita envio de notificação. Eventos `booking.*` disparam automaticamente `notify-booking-change`.",
+        "x-integration-template": "/v1/notifications",
+        "x-business-variables": [
+          {
+            "name": "event",
+            "location": "body",
+            "type": "string",
+            "required": true,
+            "description": "Ex.: booking.created",
+            "businessVariable": "event",
+            "template": "{{event}}"
+          },
+          {
+            "name": "booking_id",
+            "location": "body",
+            "type": "uuid",
+            "required": false,
+            "description": "Se evento de booking",
+            "businessVariable": "booking_id",
+            "template": "{{booking_id}}"
+          }
+        ],
+        "operationId": "send_notification",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "event"
+                ],
+                "properties": {
+                  "event": {
+                    "type": "string",
+                    "description": "Ex.: booking.created",
+                    "x-business-variable": "event",
+                    "x-template-placeholder": "{{event}}"
+                  },
+                  "booking_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Se evento de booking",
+                    "x-business-variable": "booking_id",
+                    "x-template-placeholder": "{{booking_id}}"
+                  }
+                }
+              },
+              "example": {
+                "event": "booking.created",
+                "booking_id": "uuid"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Sucesso",
+            "content": {
+              "application/json": {
+                "example": {
+                  "ok": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Requisição inválida",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "invalid_request",
+                  "message": "Payload inválido ou parâmetros faltando."
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "API key ausente/ inválida",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "unauthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Escopo insuficiente",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "forbidden"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Recurso não encontrado",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "not_found"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflito (ex.: slot indisponível)",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "slot_unavailable"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Erro interno",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "internal_error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ]
       }
     }
   }
