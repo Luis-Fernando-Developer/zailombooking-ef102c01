@@ -106,13 +106,13 @@ export function ClientAreaSettings({ config, onChange, disabled, companyId, comp
 
       {/* Pré-visualização em tempo real, sem salvar: grudada no topo no mobile */}
       {previewOpen ? (
-      <div className="sticky top-2 z-30 max-w-full overflow-hidden overflow-x-clip rounded-lg border shadow-lg lg:static lg:shadow-none" style={clientAreaThemeStyle(t)}>
+      <div className="sticky top-2 z-30 relative max-w-full overflow-hidden overflow-x-clip rounded-lg border shadow-lg lg:static lg:shadow-none" style={clientAreaThemeStyle(t)}>
         <span className="pointer-events-none absolute left-2 top-2 z-10 rounded-full border bg-background/90 px-2.5 py-1 text-[11px] font-medium text-foreground shadow-sm">Pré-visualização</span>
         <button type="button" onClick={() => setPreviewOpen(false)} aria-label="Fechar pré-visualização" title="Fechar pré-visualização"
           className="absolute right-2 top-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border bg-background/90 text-foreground shadow-sm hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <X className="h-4 w-4" />
         </button>
-        <div className="flex h-[36dvh] min-h-[240px] max-w-full overflow-hidden overflow-x-clip lg:h-auto lg:min-h-[340px]">
+        <div className="flex h-[36dvh] min-h-[240px] max-w-full touch-pan-y overflow-x-hidden overflow-y-auto overscroll-contain lg:h-auto lg:max-h-[560px] lg:min-h-[340px]">
           <aside className="flex w-32 min-w-0 shrink-0 flex-col sm:w-44 lg:w-56" style={{ backgroundColor: t.sidebar_background_color, color: t.sidebar_foreground_color }}>
             <div className="flex flex-col items-center gap-2 px-3 py-4">
               {logoSrc

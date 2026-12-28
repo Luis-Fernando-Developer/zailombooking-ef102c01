@@ -156,12 +156,16 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
   };
 
   const pendingPreviewTabRef = useRef<string | null>(null);
+  const previewScrollRef = useRef(0);
   const scrollPreviewToTab = (tab: string, behavior: ScrollBehavior = "smooth") => {
     const frame = previewFrameRef.current; const win = frame?.contentWindow; const doc = frame?.contentDocument;
     const el = doc?.getElementById(`preview-${tab}`) as HTMLElement | null;
     if (!win || !doc || !el) return false;
-    const headerH = tab === "header" || tab === "body" ? 0 : (doc.getElementById("preview-header")?.getBoundingClientRect().height || 0);
-    const top = Math.max(0, el.getBoundingClientRect().top + win.scrollY - headerH - 8);
+    const headerEl = doc.getElementById("preview-header") as HTMLElement | null;
+    const headerSticky = headerEl && ["sticky","fixed"].includes(win.getComputedStyle(headerEl).position);
+    const headerH = tab === "header" || tab === "body" || !headerSticky ? 0 : headerEl.getBoundingClientRect().height;
+    // Topo exato da seção: nada da seção anterior aparecendo acima dela.
+    const top = Math.max(0, el.getBoundingClientRect().top + win.scrollY - headerH);
     win.scrollTo({ top, left: 0, behavior });
     return true;
   };
@@ -198,7 +202,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
     const families=[...new Set(JSON.stringify(c).match(/"family":"([^"]+)"/g)?.map(x=>x.slice(10,-1))||[])].filter(f=>/^[A-Za-z ]+$/.test(f));
     const fontLink=families.length?`<link href="https://fonts.googleapis.com/css2?${families.map(f=>"family="+encodeURIComponent(f).replace(/%20/g,"+")).join("&")}&display=swap" rel="stylesheet">`:"";
     return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${fontLink}<style>
-      *{box-sizing:border-box;max-width:100%}html,body{overflow-x:hidden!important;width:100%}body{margin:0;overflow-wrap:anywhere;font-family:'${esc(c.body?.default_font_family||c.body?.font_family||"Inter")}',sans-serif;font-size:${num(c.body?.default_font_size,16)}px;color:${esc(c.body?.default_text_color||"#111827")};background:${bg(c.body,"#fff")}}
+      *{box-sizing:border-box;max-width:100%}html{overflow-y:auto;overflow-x:hidden!important}body{overflow-x:hidden!important;width:100%;touch-action:pan-y;overscroll-behavior:contain}body{margin:0;overflow-wrap:anywhere;font-family:'${esc(c.body?.default_font_family||c.body?.font_family||"Inter")}',sans-serif;font-size:${num(c.body?.default_font_size,16)}px;color:${esc(c.body?.default_text_color||"#111827")};background:${bg(c.body,"#fff")}}
       .wrap{width:100%;overflow-x:clip;max-width:${num(c.body?.max_width,1200)}px;margin:auto}header{position:${c.header?.position==="fixed"?"sticky":"relative"};top:0;z-index:2;padding:16px 24px;background:${bg(c.header,"#3b82f6")};display:flex;justify-content:space-between;align-items:center;gap:12px}
       .hero{padding:64px 24px;text-align:center;background:${bg(c.hero,"#3b82f6")}}section{padding:48px 24px;overflow-x:clip}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;max-width:1000px;margin:24px auto}
       .card{padding:20px;text-align:center}@keyframes igIn{from{opacity:0;transform:translateY(28px)}to{opacity:1;transform:none}}@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}footer{padding:24px;text-align:center}.hidden-note{text-align:center;opacity:.55}.slot{padding:8px 10px}
@@ -240,8 +244,8 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
               className="absolute right-2 top-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border bg-background/90 text-foreground shadow-sm transition-colors hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <X className="h-4 w-4" />
             </button>
-            <iframe ref={previewFrameRef} title="Pré-visualização da landing page" sandbox="allow-same-origin" srcDoc={previewHtml} scrolling="no" onLoad={() => { const tab = pendingPreviewTabRef.current; if (tab && scrollPreviewToTab(tab, "auto")) pendingPreviewTabRef.current = null; }}
-              className="pointer-events-none block h-full w-full max-w-full border-0 bg-white" />
+            <iframe ref={previewFrameRef} title="Pré-visualização da landing page" sandbox="allow-same-origin" srcDoc={previewHtml} scrolling="yes" onLoad={() => { const win = previewFrameRef.current?.contentWindow; win?.addEventListener("scroll", () => { previewScrollRef.current = win.scrollY; }, { passive: true }); const tab = pendingPreviewTabRef.current; if (tab && scrollPreviewToTab(tab, "auto")) pendingPreviewTabRef.current = null; else win?.scrollTo({ top: previewScrollRef.current, left: 0 }); }}
+              className="block h-full w-full max-w-full touch-pan-y overscroll-contain border-0 bg-white" />
           </div>
         </div>) : (
         <div className="sticky top-2 z-30 mb-4 lg:static">
