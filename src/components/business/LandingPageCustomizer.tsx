@@ -4,7 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
-import { Save, Lock, Palette } from "lucide-react";
+import { Save, Lock, Palette, X, Eye } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 import { usePermissions } from "@/hooks/use-permissions";
@@ -39,6 +39,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
   const previewWrapRef = useRef<HTMLDivElement>(null);
   const previewFrameRef = useRef<HTMLIFrameElement>(null);
   const [activeTab, setActiveTab] = useState("body");
+  const [previewOpen, setPreviewOpen] = useState(true);
   const [companyName, setCompanyName] = useState("");
   const [fallbackLogoUrl, setFallbackLogoUrl] = useState<string | null>(null);
   const [previewWrapWidth, setPreviewWrapWidth] = useState(0);
@@ -47,7 +48,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
     const ro = new ResizeObserver(() => setPreviewWrapWidth(el.clientWidth));
     ro.observe(el); setPreviewWrapWidth(el.clientWidth);
     return () => ro.disconnect();
-  }, [customization]);
+  }, [customization, previewOpen, activeTab]);
   const { toast } = useToast();
   const { hasPermission, loading: permissionsLoading } = usePermissions(companyId, authUser);
 
@@ -136,7 +137,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
   const saveCustomization = async () => {
     if (!customization) return;
     if (Object.entries(customization.extra.integrations||{}).some(([k,v])=>!validIntegrationId(k as any,v as string))) { toast({title:"ID inválido",description:"Confira os IDs em Integrações.",variant:"destructive"}); return; }
-    if (customization.extra.instagram_feed?.enabled && !sanitizeInstagramFeed(customization.extra.instagram_feed).username) { toast({title:"Perfil do Instagram inválido",description:"Na aba Instagram, informe o @ ou o link do perfil público, ou desative o feed.",variant:"destructive"}); setActiveTab("instagram"); return; }
+    if (customization.extra.instagram_feed?.enabled && !sanitizeInstagramFeed(customization.extra.instagram_feed).username) { toast({title:"Perfil do Instagram inválido",description:"Na aba Instagram, informe o @ ou o link do perfil público, ou desative o feed.",variant:"destructive"}); setActiveTab("instagram"); setPreviewOpen(true); return; }
     if (customization.client_area?.logo_url && !validClientLogoUrl(customization.client_area.logo_url)) { toast({title:"Logo inválida",description:"Na aba Área do cliente, o endereço da logo precisa começar com https:// (ou deixe vazio).",variant:"destructive"}); setActiveTab("client_area"); return; }
     setSaving(true);
     try {
@@ -167,7 +168,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
     const el = doc?.getElementById(`preview-${tab}`) as HTMLElement | null;
     if (wrap && el) wrap.scrollTo({ top: Math.max(0, el.offsetTop - 8), behavior });
   };
-  useEffect(() => { const t = setTimeout(() => scrollPreviewToTab(activeTab), 60); return () => clearTimeout(t); }, [activeTab]);
+  useEffect(() => { if (!previewOpen) return; const t = setTimeout(() => scrollPreviewToTab(activeTab), 60); return () => clearTimeout(t); }, [activeTab, previewOpen]);
   const previewHtml = useMemo(() => {
     if (!customization) return "";
     const c: any = customization;
@@ -224,7 +225,7 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
   if (!customization) return null;
 
   return (
-    <Card className={`w-full max-w-full min-w-0 overflow-hidden ${className ?? ""}`}>
+    <Card className={`w-full max-w-full min-w-0 ${className ?? ""}`}>
       <CardHeader className="flex flex-col items-stretch gap-3 px-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
         <div className="flex min-w-0 items-center gap-2">
           <Palette className="h-5 w-5 shrink-0" />
@@ -233,23 +234,37 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
         </div>
       </CardHeader>
       <CardContent className="min-w-0 px-4 sm:px-6">
-        {activeTab !== "client_area" && (<div ref={previewWrapRef} className="mb-4 h-[560px] w-full min-w-0 overflow-y-auto overflow-x-hidden rounded-lg border bg-muted/40">
-          <iframe ref={previewFrameRef} title="Pré-visualização da landing page" sandbox="allow-same-origin" srcDoc={previewHtml} onLoad={() => scrollPreviewToTab(activeTab, "auto")}
-            style={{ width: deviceWidth, height: 2400 }}
-            className="block border-0 bg-white" />
-        </div>)}
-        <Tabs value={activeTab} onValueChange={setActiveTab} className="min-w-0">
+        {activeTab !== "client_area" && (previewOpen ? (
+        <div className="sticky top-2 z-30 mb-4 lg:static">
+          <div ref={previewWrapRef} className="relative h-[36dvh] min-h-[220px] w-full min-w-0 overflow-hidden rounded-lg border bg-muted/40 shadow-lg lg:h-[560px] lg:shadow-none">
+            <span className="pointer-events-none absolute left-2 top-2 z-10 rounded-full border bg-background/90 px-2.5 py-1 text-[11px] font-medium text-foreground shadow-sm">Pré-visualização</span>
+            <button type="button" onClick={() => setPreviewOpen(false)} aria-label="Fechar pré-visualização" title="Fechar pré-visualização"
+              className="absolute right-2 top-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border bg-background/90 text-foreground shadow-sm transition-colors hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              <X className="h-4 w-4" />
+            </button>
+            <iframe ref={previewFrameRef} title="Pré-visualização da landing page" sandbox="allow-same-origin" srcDoc={previewHtml} onLoad={() => scrollPreviewToTab(activeTab, "auto")}
+              style={{ width: deviceWidth, height: 2400 }}
+              className="pointer-events-none block border-0 bg-white" />
+          </div>
+        </div>) : (
+        <div className="sticky top-2 z-30 mb-4 lg:static">
+          <button type="button" onClick={() => setPreviewOpen(true)}
+            className="flex w-full items-center justify-center gap-2 rounded-lg border bg-background/95 px-3 py-2.5 text-sm font-medium text-foreground shadow-sm transition-colors hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            <Eye className="h-4 w-4" /> Mostrar pré-visualização
+          </button>
+        </div>))}
+        <Tabs value={activeTab} onValueChange={(tab) => { setActiveTab(tab); if (tab !== "client_area") setPreviewOpen(true); }} className="min-w-0 max-lg:[&_input]:scroll-mt-[calc(36dvh_+_3rem)] max-lg:[&_textarea]:scroll-mt-[calc(36dvh_+_3rem)] max-lg:[&_select]:scroll-mt-[calc(36dvh_+_3rem)] max-lg:[&_button]:scroll-mt-[calc(36dvh_+_3rem)]">
           <TabsList className="grid h-auto w-full grid-cols-3 gap-1 sm:grid-cols-5 lg:grid-cols-11">
-            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="body">Corpo</TabsTrigger>
-            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="header">Header</TabsTrigger>
-            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="hero">Hero</TabsTrigger>
-            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="services">Serviços</TabsTrigger>
-            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="professionals">Profissionais</TabsTrigger>
-            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="about">Sobre</TabsTrigger>
-            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="footer">Rodapé</TabsTrigger>
-            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="steps">Steps</TabsTrigger>
-            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="extra">Integrações</TabsTrigger>
-            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="instagram">Instagram</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="body" onClick={() => setPreviewOpen(true)}>Corpo</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="header" onClick={() => setPreviewOpen(true)}>Header</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="hero" onClick={() => setPreviewOpen(true)}>Hero</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="services" onClick={() => setPreviewOpen(true)}>Serviços</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="professionals" onClick={() => setPreviewOpen(true)}>Profissionais</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="about" onClick={() => setPreviewOpen(true)}>Sobre</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="footer" onClick={() => setPreviewOpen(true)}>Rodapé</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="steps" onClick={() => setPreviewOpen(true)}>Steps</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="extra" onClick={() => setPreviewOpen(true)}>Integrações</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="instagram" onClick={() => setPreviewOpen(true)}>Instagram</TabsTrigger>
             <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="client_area">Área do cliente</TabsTrigger>
           </TabsList>
 
