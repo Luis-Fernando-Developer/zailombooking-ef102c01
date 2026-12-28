@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Calendar, Gift, LayoutDashboard, LogOut, Upload, User, X } from "lucide-react";
+import { Calendar, Eye, Gift, LayoutDashboard, LogOut, Upload, User, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -56,6 +56,7 @@ const TEXT_FIELDS: { key: keyof ClientAreaTheme["texts"]; label: string; max: nu
 export function ClientAreaSettings({ config, onChange, disabled, companyId, companyName, fallbackLogoUrl }: Props) {
   const { toast } = useToast();
   const [uploading, setUploading] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(true);
   // t = versão válida p/ pré-visualização; os campos editam o rascunho cru
   // (senão apagar um texto ou digitar um hex pela metade voltaria sozinho).
   const t = sanitizeClientAreaTheme(config);
@@ -103,10 +104,16 @@ export function ClientAreaSettings({ config, onChange, disabled, companyId, comp
         para o cliente até você clicar em <strong>Salvar</strong>.
       </p>
 
-      {/* Pré-visualização em tempo real, sem salvar */}
-      <div className="overflow-hidden rounded-lg border" style={clientAreaThemeStyle(t)}>
-        <div className="flex min-h-[340px]">
-          <aside className="flex w-44 shrink-0 flex-col sm:w-56" style={{ backgroundColor: t.sidebar_background_color, color: t.sidebar_foreground_color }}>
+      {/* Pré-visualização em tempo real, sem salvar: grudada no topo no mobile */}
+      {previewOpen ? (
+      <div className="sticky top-2 z-30 max-w-full overflow-hidden overflow-x-clip rounded-lg border shadow-lg lg:static lg:shadow-none" style={clientAreaThemeStyle(t)}>
+        <span className="pointer-events-none absolute left-2 top-2 z-10 rounded-full border bg-background/90 px-2.5 py-1 text-[11px] font-medium text-foreground shadow-sm">Pré-visualização</span>
+        <button type="button" onClick={() => setPreviewOpen(false)} aria-label="Fechar pré-visualização" title="Fechar pré-visualização"
+          className="absolute right-2 top-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border bg-background/90 text-foreground shadow-sm hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <X className="h-4 w-4" />
+        </button>
+        <div className="flex h-[36dvh] min-h-[240px] max-w-full overflow-hidden overflow-x-clip lg:h-auto lg:min-h-[340px]">
+          <aside className="flex w-32 min-w-0 shrink-0 flex-col sm:w-44 lg:w-56" style={{ backgroundColor: t.sidebar_background_color, color: t.sidebar_foreground_color }}>
             <div className="flex flex-col items-center gap-2 px-3 py-4">
               {logoSrc
                 ? <img src={logoSrc} alt="" style={{ height: t.logo_height }} className="max-w-full object-contain" />
@@ -122,7 +129,7 @@ export function ClientAreaSettings({ config, onChange, disabled, companyId, comp
                     backgroundColor: item.active ? t.sidebar_active_background_color : "transparent",
                     color: item.active ? t.sidebar_active_foreground_color : t.sidebar_foreground_color,
                   }}>
-                  <item.icon className="h-5 w-5 shrink-0" />{item.label}
+                  <item.icon className="h-5 w-5 shrink-0" /><span className="min-w-0 truncate">{item.label}</span>
                 </span>
               ))}
             </nav>
@@ -144,7 +151,7 @@ export function ClientAreaSettings({ config, onChange, disabled, companyId, comp
                   <Calendar className="h-4 w-4" />{t.texts.new_booking_label}
                 </span>
               </div>
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-2 gap-4 [&>*]:min-w-0">
                 {[t.texts.bookings_title, t.texts.rewards_title].map((title) => (
                   <div key={title} className="p-4" style={{ backgroundColor: t.card_background_color, color: t.card_foreground_color, border: `1px solid ${t.card_border_color}`, borderRadius: t.card_radius, boxShadow: t.card_shadow ? "0 8px 24px rgba(0,0,0,.18)" : "none" }}>
                     <p className="truncate text-sm font-bold">{title}</p>
@@ -155,9 +162,15 @@ export function ClientAreaSettings({ config, onChange, disabled, companyId, comp
             </div>
           </div>
         </div>
-      </div>
+      </div>) : (
+      <div className="sticky top-2 z-30 max-w-full lg:static">
+        <button type="button" onClick={() => setPreviewOpen(true)}
+          className="flex w-full items-center justify-center gap-2 rounded-lg border bg-background/95 px-3 py-2.5 text-sm font-medium text-foreground shadow-sm hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <Eye className="h-4 w-4" /> Mostrar pré-visualização
+        </button>
+      </div>)}
 
-      <fieldset disabled={disabled} className="space-y-6">
+      <fieldset disabled={disabled} className="space-y-6" onPointerDownCapture={() => setPreviewOpen(true)} onFocusCapture={() => setPreviewOpen(true)}>
         <section className="space-y-3">
           <h3 className="font-semibold">Logo</h3>
           <div className="flex flex-wrap items-center gap-3">

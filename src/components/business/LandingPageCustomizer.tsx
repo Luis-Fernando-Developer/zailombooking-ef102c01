@@ -42,13 +42,6 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
   const [previewOpen, setPreviewOpen] = useState(true);
   const [companyName, setCompanyName] = useState("");
   const [fallbackLogoUrl, setFallbackLogoUrl] = useState<string | null>(null);
-  const [previewWrapWidth, setPreviewWrapWidth] = useState(0);
-  useEffect(() => {
-    const el = previewWrapRef.current; if (!el) return;
-    const ro = new ResizeObserver(() => setPreviewWrapWidth(el.clientWidth));
-    ro.observe(el); setPreviewWrapWidth(el.clientWidth);
-    return () => ro.disconnect();
-  }, [customization, previewOpen, activeTab]);
   const { toast } = useToast();
   const { hasPermission, loading: permissionsLoading } = usePermissions(companyId, authUser);
 
@@ -162,13 +155,18 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
     }
   };
 
-  const deviceWidth = previewWrapWidth || 390;
+  const pendingPreviewTabRef = useRef<string | null>(null);
   const scrollPreviewToTab = (tab: string, behavior: ScrollBehavior = "smooth") => {
-    const wrap = previewWrapRef.current; const doc = previewFrameRef.current?.contentDocument;
+    const frame = previewFrameRef.current; const win = frame?.contentWindow; const doc = frame?.contentDocument;
     const el = doc?.getElementById(`preview-${tab}`) as HTMLElement | null;
-    if (wrap && el) wrap.scrollTo({ top: Math.max(0, el.offsetTop - 8), behavior });
+    if (!win || !doc || !el) return false;
+    const headerH = tab === "header" || tab === "body" ? 0 : (doc.getElementById("preview-header")?.getBoundingClientRect().height || 0);
+    const top = Math.max(0, el.getBoundingClientRect().top + win.scrollY - headerH - 8);
+    win.scrollTo({ top, left: 0, behavior });
+    return true;
   };
-  useEffect(() => { if (!previewOpen) return; const t = setTimeout(() => scrollPreviewToTab(activeTab), 60); return () => clearTimeout(t); }, [activeTab, previewOpen]);
+  const goPreviewTab = (tab: string) => { pendingPreviewTabRef.current = tab; setPreviewOpen(true); requestAnimationFrame(() => scrollPreviewToTab(tab)); };
+  useEffect(() => { if (previewOpen) goPreviewTab(activeTab); }, [activeTab]);
   const previewHtml = useMemo(() => {
     if (!customization) return "";
     const c: any = customization;
@@ -194,15 +192,15 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
     const igBg=igSan.background_type||igSan.background_color?bg(igSan,"#f8fafc"):bg(c.about,"#f8fafc");
     const igTitle=igSan.title_typography||c.about?.title_typography;
     const igAlign=igSan.title_typography?.alignment||"center";
-    const instagram=ig?.enabled?`<section id="preview-instagram" style="background:${igBg}"><h2 style="${typo(igTitle,{size:32,weight:"700",alignment:"center"})}">${esc((ig.title||"").trim()||"Siga a gente no Instagram")}</h2><p style="text-align:${esc(igAlign)};opacity:.75">@${esc(ig.username||"suaempresa")}</p><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:760px;margin:24px auto">${igTiles}</div></section>`:`<section id="preview-instagram"><p class="hidden-note">Feed do Instagram desativado</p></section>`;
+    const instagram=ig?.enabled?`<section id="preview-instagram" style="background:${igBg}"><h2 style="${typo(igTitle,{size:32,weight:"700",alignment:"center"})}">${esc((ig.title||"").trim()||"Siga a gente no Instagram")}</h2><p style="text-align:${esc(igAlign)};opacity:.75">@${esc(ig.username||"suaempresa")}</p><div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;max-width:760px;margin:24px auto">${igTiles}</div></section>`:`<section id="preview-instagram"><p class="hidden-note">Feed do Instagram desativado</p></section>`;
     const lead=c.extra?.lead_form;
     const extra=lead?.enabled?`<section id="preview-extra"><h2 style="${typo(null,{size:28,weight:"700",alignment:"center"})};color:#111827">${esc(lead.title||"Fale com a gente")}</h2><p style="text-align:center">${esc(lead.description||"")}</p><div class="card" style="max-width:420px;margin:auto">Nome<br><br>Telefone${lead.show_email?"<br><br>E-mail":""}${lead.show_message?"<br><br>Mensagem":""}<br><br><span style="${btn({background_color:"#3b82f6",typography:{color:"#fff",weight:"600"}})}">${esc(lead.button_text||"Quero contato")}</span></div></section>`:`<section id="preview-extra"><p class="hidden-note">Formulário de contato desativado</p></section>`;
     const families=[...new Set(JSON.stringify(c).match(/"family":"([^"]+)"/g)?.map(x=>x.slice(10,-1))||[])].filter(f=>/^[A-Za-z ]+$/.test(f));
     const fontLink=families.length?`<link href="https://fonts.googleapis.com/css2?${families.map(f=>"family="+encodeURIComponent(f).replace(/%20/g,"+")).join("&")}&display=swap" rel="stylesheet">`:"";
     return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${fontLink}<style>
-      *{box-sizing:border-box}body{margin:0;font-family:'${esc(c.body?.default_font_family||c.body?.font_family||"Inter")}',sans-serif;font-size:${num(c.body?.default_font_size,16)}px;color:${esc(c.body?.default_text_color||"#111827")};background:${bg(c.body,"#fff")}}
-      .wrap{max-width:${num(c.body?.max_width,1200)}px;margin:auto}header{position:${c.header?.position==="fixed"?"sticky":"relative"};top:0;z-index:2;padding:16px 24px;background:${bg(c.header,"#3b82f6")};display:flex;justify-content:space-between;align-items:center;gap:12px}
-      .hero{padding:64px 24px;text-align:center;background:${bg(c.hero,"#3b82f6")}}section{padding:48px 24px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;max-width:1000px;margin:24px auto}
+      *{box-sizing:border-box;max-width:100%}html,body{overflow-x:hidden!important;width:100%}body{margin:0;overflow-wrap:anywhere;font-family:'${esc(c.body?.default_font_family||c.body?.font_family||"Inter")}',sans-serif;font-size:${num(c.body?.default_font_size,16)}px;color:${esc(c.body?.default_text_color||"#111827")};background:${bg(c.body,"#fff")}}
+      .wrap{width:100%;overflow-x:clip;max-width:${num(c.body?.max_width,1200)}px;margin:auto}header{position:${c.header?.position==="fixed"?"sticky":"relative"};top:0;z-index:2;padding:16px 24px;background:${bg(c.header,"#3b82f6")};display:flex;justify-content:space-between;align-items:center;gap:12px}
+      .hero{padding:64px 24px;text-align:center;background:${bg(c.hero,"#3b82f6")}}section{padding:48px 24px;overflow-x:clip}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;max-width:1000px;margin:24px auto}
       .card{padding:20px;text-align:center}@keyframes igIn{from{opacity:0;transform:translateY(28px)}to{opacity:1;transform:none}}@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}footer{padding:24px;text-align:center}.hidden-note{text-align:center;opacity:.55}.slot{padding:8px 10px}
       @media(max-width:700px){.grid{grid-template-columns:1fr}header{flex-wrap:wrap}}
     </style></head><body><div class="wrap" id="preview-body">
@@ -235,16 +233,15 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
       </CardHeader>
       <CardContent className="min-w-0 px-4 sm:px-6">
         {activeTab !== "client_area" && (previewOpen ? (
-        <div className="sticky top-2 z-30 mb-4 lg:static">
-          <div ref={previewWrapRef} className="relative h-[36dvh] min-h-[220px] w-full min-w-0 overflow-hidden rounded-lg border bg-muted/40 shadow-lg lg:h-[560px] lg:shadow-none">
+        <div className="sticky top-2 z-30 mb-4 max-w-full overflow-x-clip lg:static">
+          <div ref={previewWrapRef} className="relative h-[36dvh] min-h-[220px] w-full max-w-full min-w-0 overflow-hidden overflow-x-clip rounded-lg border bg-muted/40 shadow-lg lg:h-[560px] lg:shadow-none">
             <span className="pointer-events-none absolute left-2 top-2 z-10 rounded-full border bg-background/90 px-2.5 py-1 text-[11px] font-medium text-foreground shadow-sm">Pré-visualização</span>
             <button type="button" onClick={() => setPreviewOpen(false)} aria-label="Fechar pré-visualização" title="Fechar pré-visualização"
               className="absolute right-2 top-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border bg-background/90 text-foreground shadow-sm transition-colors hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <X className="h-4 w-4" />
             </button>
-            <iframe ref={previewFrameRef} title="Pré-visualização da landing page" sandbox="allow-same-origin" srcDoc={previewHtml} onLoad={() => scrollPreviewToTab(activeTab, "auto")}
-              style={{ width: deviceWidth, height: 2400 }}
-              className="pointer-events-none block border-0 bg-white" />
+            <iframe ref={previewFrameRef} title="Pré-visualização da landing page" sandbox="allow-same-origin" srcDoc={previewHtml} scrolling="no" onLoad={() => { const tab = pendingPreviewTabRef.current; if (tab && scrollPreviewToTab(tab, "auto")) pendingPreviewTabRef.current = null; }}
+              className="pointer-events-none block h-full w-full max-w-full border-0 bg-white" />
           </div>
         </div>) : (
         <div className="sticky top-2 z-30 mb-4 lg:static">
@@ -253,19 +250,19 @@ export function LandingPageCustomizer({ companyId, companyPlan, canEdit, classNa
             <Eye className="h-4 w-4" /> Mostrar pré-visualização
           </button>
         </div>))}
-        <Tabs value={activeTab} onValueChange={(tab) => { setActiveTab(tab); if (tab !== "client_area") setPreviewOpen(true); }} className="min-w-0 max-lg:[&_input]:scroll-mt-[calc(36dvh_+_3rem)] max-lg:[&_textarea]:scroll-mt-[calc(36dvh_+_3rem)] max-lg:[&_select]:scroll-mt-[calc(36dvh_+_3rem)] max-lg:[&_button]:scroll-mt-[calc(36dvh_+_3rem)]">
+        <Tabs value={activeTab} onValueChange={(tab) => { setActiveTab(tab); setPreviewOpen(true); }} className="min-w-0 max-lg:[&_input]:scroll-mt-[calc(36dvh_+_3rem)] max-lg:[&_textarea]:scroll-mt-[calc(36dvh_+_3rem)] max-lg:[&_select]:scroll-mt-[calc(36dvh_+_3rem)] max-lg:[&_button]:scroll-mt-[calc(36dvh_+_3rem)]">
           <TabsList className="grid h-auto w-full grid-cols-3 gap-1 sm:grid-cols-5 lg:grid-cols-11">
-            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="body" onClick={() => setPreviewOpen(true)}>Corpo</TabsTrigger>
-            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="header" onClick={() => setPreviewOpen(true)}>Header</TabsTrigger>
-            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="hero" onClick={() => setPreviewOpen(true)}>Hero</TabsTrigger>
-            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="services" onClick={() => setPreviewOpen(true)}>Serviços</TabsTrigger>
-            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="professionals" onClick={() => setPreviewOpen(true)}>Profissionais</TabsTrigger>
-            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="about" onClick={() => setPreviewOpen(true)}>Sobre</TabsTrigger>
-            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="footer" onClick={() => setPreviewOpen(true)}>Rodapé</TabsTrigger>
-            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="steps" onClick={() => setPreviewOpen(true)}>Steps</TabsTrigger>
-            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="extra" onClick={() => setPreviewOpen(true)}>Integrações</TabsTrigger>
-            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="instagram" onClick={() => setPreviewOpen(true)}>Instagram</TabsTrigger>
-            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="client_area">Área do cliente</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="body" onClick={() => goPreviewTab("body")}>Corpo</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="header" onClick={() => goPreviewTab("header")}>Header</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="hero" onClick={() => goPreviewTab("hero")}>Hero</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="services" onClick={() => goPreviewTab("services")}>Serviços</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="professionals" onClick={() => goPreviewTab("professionals")}>Profissionais</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="about" onClick={() => goPreviewTab("about")}>Sobre</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="footer" onClick={() => goPreviewTab("footer")}>Rodapé</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="steps" onClick={() => goPreviewTab("steps")}>Steps</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="extra" onClick={() => goPreviewTab("extra")}>Integrações</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="instagram" onClick={() => goPreviewTab("instagram")}>Instagram</TabsTrigger>
+            <TabsTrigger className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm" value="client_area" onClick={() => setPreviewOpen(true)}>Área do cliente</TabsTrigger>
           </TabsList>
 
           <TabsContent value="body" className="pt-4"><BodySettings config={customization.body as any} onChange={(val) => setCustomization((prev) => prev ? { ...prev, body: val as any } : prev)} disabled={isLocked} /></TabsContent>
