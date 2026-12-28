@@ -20,12 +20,66 @@ export const INSTAGRAM_POSITION_OPTIONS: Array<{ value: InstagramFeedPosition; l
 
 export const DEFAULT_INSTAGRAM_POSITION: InstagramFeedPosition = "after_about";
 
+export interface InstagramGradient { type: "linear" | "radial"; angle: number; colors: string[] }
+export interface InstagramTitleTypography {
+  family: string; size: number; weight: string;
+  colorType: "solid" | "gradient"; color: string; gradient?: InstagramGradient;
+  alignment: "left" | "center" | "right"; lineHeight?: number; letterSpacing?: number;
+}
 export interface InstagramFeedConfig {
   enabled?: boolean;
   username?: string;
   title?: string;
   refresh_hours?: 6 | 12 | 24;
   position?: InstagramFeedPosition;
+  // Aparência igual às outras seções (Serviços/Profissionais/Sobre).
+  // Ausente = herda o estilo do Sobre (comportamento anterior).
+  background_type?: "solid" | "gradient";
+  background_color?: string;
+  background_gradient?: InstagramGradient;
+  title_typography?: InstagramTitleTypography;
+  photo_border_enabled?: boolean;
+  photo_border_color?: string;
+  photo_border_width?: number;
+  photo_border_radius?: number;
+  // Animação ao rolar: cada foto entra/sai com atraso em cascata.
+  animation_effect?: "none" | "fade" | "fade_up" | "zoom" | "slide_left" | "slide_right";
+  animation_duration_ms?: number;
+  animation_stagger_ms?: number;
+  animation_repeat?: boolean;
+}
+
+const COLOR_RE = /^(#[0-9a-fA-F]{3,8}|rgba?\([0-9.,%\s]+\)|hsla?\([0-9.,%\s]+\)|transparent)$/;
+export function sanitizeInstagramColor(raw: unknown, fallback = ""): string {
+  const v = String(raw ?? "").trim();
+  return COLOR_RE.test(v) ? v : fallback;
+}
+function sanitizeGradient(raw: any): InstagramGradient | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const colors = (Array.isArray(raw.colors) ? raw.colors : [])
+    .map((c: any) => sanitizeInstagramColor(c)).filter(Boolean).slice(0, 5);
+  if (colors.length < 2) return undefined;
+  const angle = Number(raw.angle);
+  return { type: raw.type === "radial" ? "radial" : "linear",
+    angle: Number.isFinite(angle) ? Math.min(360, Math.max(0, angle)) : 135, colors };
+}
+function clampNum(raw: any, min: number, max: number, fallback: number): number {
+  const n = Number(raw); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+}
+function sanitizeTitleTypography(raw: any): InstagramTitleTypography | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const family = String(raw.family ?? "Inter").replace(/[^A-Za-z ]/g, "").trim().slice(0, 40) || "Inter";
+  return {
+    family,
+    size: clampNum(raw.size, 8, 120, 32),
+    weight: ["300","400","500","600","700","800","900"].includes(String(raw.weight)) ? String(raw.weight) : "700",
+    colorType: raw.colorType === "gradient" ? "gradient" : "solid",
+    color: sanitizeInstagramColor(raw.color, "#111827"),
+    gradient: sanitizeGradient(raw.gradient),
+    alignment: ["left","center","right"].includes(raw.alignment) ? raw.alignment : "center",
+    lineHeight: clampNum(raw.lineHeight, 0.8, 3, 1.2),
+    letterSpacing: clampNum(raw.letterSpacing, -5, 20, 0),
+  };
 }
 
 /**
@@ -91,5 +145,17 @@ export function sanitizeInstagramFeed(raw: any): InstagramFeedConfig {
     position: INSTAGRAM_POSITION_OPTIONS.some((o) => o.value === cfg.position)
       ? (cfg.position as InstagramFeedPosition)
       : DEFAULT_INSTAGRAM_POSITION,
+    background_type: cfg.background_type === "gradient" ? "gradient" : cfg.background_type === "solid" ? "solid" : undefined,
+    background_color: sanitizeInstagramColor(cfg.background_color) || undefined,
+    background_gradient: sanitizeGradient(cfg.background_gradient),
+    title_typography: sanitizeTitleTypography(cfg.title_typography),
+    photo_border_enabled: cfg.photo_border_enabled === true,
+    photo_border_color: sanitizeInstagramColor(cfg.photo_border_color, "#e2e8f0"),
+    photo_border_width: clampNum(cfg.photo_border_width, 0, 12, 1),
+    photo_border_radius: clampNum(cfg.photo_border_radius, 0, 48, 12),
+    animation_effect: ["none","fade","fade_up","zoom","slide_left","slide_right"].includes(cfg.animation_effect) ? cfg.animation_effect : "fade_up",
+    animation_duration_ms: clampNum(cfg.animation_duration_ms, 100, 2000, 600),
+    animation_stagger_ms: clampNum(cfg.animation_stagger_ms, 0, 400, 80),
+    animation_repeat: cfg.animation_repeat !== false,
   };
 }

@@ -4,6 +4,11 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { Instagram, RefreshCw, TriangleAlert } from "lucide-react";
+import { ColorPicker } from "../ColorPicker";
+import { TypographySettings } from "./TypographySettings";
+import { defaultTypography } from "./types";
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
+import { Slider } from "@/components/ui/slider";
 import { supabase } from "@/lib/supabaseClient";
 import {
   INSTAGRAM_POSITION_OPTIONS,
@@ -160,6 +165,95 @@ export function InstagramSettings({ config, onChange, disabled, companyId }: Pro
           placeholder="Siga a gente no Instagram"
         />
       </div>
+
+
+      <Accordion type="single" collapsible className="w-full">
+        <AccordionItem value="appearance">
+          <AccordionTrigger>Aparência da Seção</AccordionTrigger>
+          <AccordionContent className="space-y-4 pt-4">
+            <ColorPicker
+              type={cfg.background_type || "solid"}
+              solidColor={cfg.background_color || "#f8fafc"}
+              gradientSettings={cfg.background_gradient || { type: "linear", angle: 135, colors: ["#ffffff", "#f8fafc"] }}
+              onTypeChange={(type) => set({ background_type: type })}
+              onSolidColorChange={(color) => set({ background_color: color })}
+              onGradientChange={(gradient) => set({ background_gradient: gradient })}
+              label="Fundo da Seção"
+            />
+            <TypographySettings
+              label="Título da Seção (fonte, tamanho, cor e alinhamento)"
+              config={cfg.title_typography || { ...defaultTypography, size: 32, weight: "700", alignment: "center", color: "#111827" }}
+              onChange={(val) => set({ title_typography: val as any })}
+              showText={false}
+              disabled={disabled}
+            />
+          </AccordionContent>
+        </AccordionItem>
+        <AccordionItem value="photos">
+          <AccordionTrigger>Borda das Fotos</AccordionTrigger>
+          <AccordionContent className="space-y-4 pt-4">
+            <div className="flex items-center justify-between gap-3">
+              <Label>Exibir borda nas fotos</Label>
+              <Switch disabled={disabled} checked={!!cfg.photo_border_enabled}
+                onCheckedChange={(v) => set({ photo_border_enabled: v })} aria-label="Exibir borda nas fotos" />
+            </div>
+            {cfg.photo_border_enabled && (<>
+              <div className="space-y-1">
+                <Label>Cor da borda</Label>
+                <Input type="color" disabled={disabled}
+                  value={/^#[0-9a-fA-F]{6}$/.test(cfg.photo_border_color || "") ? cfg.photo_border_color : "#e2e8f0"}
+                  onChange={(e) => set({ photo_border_color: e.target.value })} />
+              </div>
+              <div className="space-y-1">
+                <Label>Espessura da borda: {cfg.photo_border_width ?? 1}px</Label>
+                <Slider disabled={disabled} value={[cfg.photo_border_width ?? 1]} min={0} max={12} step={1}
+                  onValueChange={([v]) => set({ photo_border_width: v })} />
+              </div>
+            </>)}
+            <div className="space-y-1">
+              <Label>Arredondamento das fotos: {cfg.photo_border_radius ?? 12}px</Label>
+              <Slider disabled={disabled} value={[cfg.photo_border_radius ?? 12]} min={0} max={48} step={1}
+                onValueChange={([v]) => set({ photo_border_radius: v })} />
+            </div>
+          </AccordionContent>
+        </AccordionItem>
+        <AccordionItem value="animation">
+          <AccordionTrigger>Animação ao Rolar a Página</AccordionTrigger>
+          <AccordionContent className="space-y-4 pt-4">
+            <div className="space-y-2">
+              <Label>Efeito de entrada e saída das fotos</Label>
+              <div className="flex flex-wrap gap-2">
+                {([["none","Sem animação"],["fade","Aparecer"],["fade_up","Subir aparecendo"],["zoom","Ampliar"],["slide_left","Da esquerda"],["slide_right","Da direita"]] as const).map(([value,label]) => (
+                  <Button key={value} type="button" disabled={disabled}
+                    variant={(cfg.animation_effect ?? "fade_up") === value ? "default" : "outline"}
+                    onClick={() => set({ animation_effect: value })}>{label}</Button>
+                ))}
+              </div>
+              <p className="text-sm text-muted-foreground">Cada foto anima uma depois da outra. Quem ativou “reduzir movimento” no aparelho vê a grade sem animação.</p>
+            </div>
+            {(cfg.animation_effect ?? "fade_up") !== "none" && (<>
+              <div className="space-y-1">
+                <Label>Duração de cada foto: {cfg.animation_duration_ms ?? 600}ms</Label>
+                <Slider disabled={disabled} value={[cfg.animation_duration_ms ?? 600]} min={100} max={2000} step={50}
+                  onValueChange={([v]) => set({ animation_duration_ms: v })} />
+              </div>
+              <div className="space-y-1">
+                <Label>Atraso entre uma foto e outra: {cfg.animation_stagger_ms ?? 80}ms</Label>
+                <Slider disabled={disabled} value={[cfg.animation_stagger_ms ?? 80]} min={0} max={400} step={10}
+                  onValueChange={([v]) => set({ animation_stagger_ms: v })} />
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <Label>Repetir ao rolar de volta</Label>
+                  <p className="text-sm text-muted-foreground">Ligado: as fotos saem ao rolar para fora e entram de novo ao voltar. Desligado: anima só na primeira vez.</p>
+                </div>
+                <Switch disabled={disabled} checked={cfg.animation_repeat !== false}
+                  onCheckedChange={(v) => set({ animation_repeat: v })} aria-label="Repetir animação ao rolar de volta" />
+              </div>
+            </>)}
+          </AccordionContent>
+        </AccordionItem>
+      </Accordion>
 
       <div className="space-y-2">
         <Label>Onde mostrar a grade na landing</Label>
