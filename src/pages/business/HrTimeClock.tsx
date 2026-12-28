@@ -202,8 +202,10 @@ export default function HrTimeClock() {
   const [selfieUrls, setSelfieUrls] = useState<Record<string, string>>({});
 
   const initial = monthRange();
-  const [periodStart, setPeriodStart] = useState(initial.start);
-  const [periodEnd, setPeriodEnd] = useState(initial.end);
+  // Padrao da aba do dia: hoje. Ao ampliar inicio/fim, a aba lista
+  // todos os dias/registros do periodo (Luis, 28/12).
+  const [periodStart, setPeriodStart] = useState(todaySaoPaulo());
+  const [periodEnd, setPeriodEnd] = useState(todaySaoPaulo());
   const [employeeFilter, setEmployeeFilter] = useState("all");
   const [refreshing, setRefreshing] = useState(false);
 
@@ -306,6 +308,8 @@ export default function HrTimeClock() {
     }
   }, [slug]);
 
+  const rangeStart = periodStart <= periodEnd ? periodStart : periodEnd;
+  const rangeEnd = periodStart <= periodEnd ? periodEnd : periodStart;
   const loadTimeClock = useCallback(async () => {
     if (!company) return;
     const [summariesRes, punchesRes, adjustmentsRes, devicesRes, closuresRes, pinsRes, journeyRes, identityRes] =
@@ -314,22 +318,24 @@ export default function HrTimeClock() {
           .from("hr_time_clock_daily_summaries")
           .select("*")
           .eq("company_id", company.id)
-          .gte("work_date", periodStart)
-          .lte("work_date", periodEnd)
-          .order("work_date", { ascending: false }),
+          .gte("work_date", rangeStart)
+          .lte("work_date", rangeEnd)
+          .order("work_date", { ascending: false })
+          .limit(5000),
         supabase
           .from("hr_time_clock_effective_punches")
           .select("*")
           .eq("company_id", company.id)
-          .gte("work_date", periodStart)
-          .lte("work_date", periodEnd)
-          .order("effective_punched_at", { ascending: true }),
+          .gte("work_date", rangeStart)
+          .lte("work_date", rangeEnd)
+          .order("effective_punched_at", { ascending: true })
+          .limit(10000),
         supabase
           .from("hr_time_clock_adjustments")
           .select("*")
           .eq("company_id", company.id)
-          .gte("work_date", periodStart)
-          .lte("work_date", periodEnd)
+          .gte("work_date", rangeStart)
+          .lte("work_date", rangeEnd)
           .order("created_at", { ascending: false }),
         supabase
           .from("hr_time_clock_devices")
@@ -352,8 +358,8 @@ export default function HrTimeClock() {
           .from("hr_time_clock_punches")
           .select("id,identity_status")
           .eq("company_id", company.id)
-          .gte("work_date", periodStart)
-          .lte("work_date", periodEnd),
+          .gte("work_date", rangeStart)
+          .lte("work_date", rangeEnd),
       ]);
 
     if (summariesRes.error || devicesRes.error) {
@@ -431,7 +437,7 @@ export default function HrTimeClock() {
       };
     }
     setPinStatus(pins);
-  }, [company, periodStart, periodEnd]);
+  }, [company, rangeStart, rangeEnd]);
 
   useEffect(() => {
     void loadData();
@@ -479,21 +485,15 @@ export default function HrTimeClock() {
   );
 
   const today = todaySaoPaulo();
-  // A aba do dia segue o filtro: período de um dia só (ex.: 24/12 a
-  // 24/12) mostra aquele dia, não hoje; período passado mostra o
-  // último dia dele; período que inclui hoje mostra hoje.
-  const selectedDay =
-    periodStart === periodEnd
-      ? periodStart
-      : periodEnd < today
-        ? periodEnd
-        : periodStart > today
-          ? periodStart
-          : today;
-  const todaySummaries = useMemo(
-    () => summaries.filter((s) => s.work_date === selectedDay),
-    [summaries, selectedDay],
-  );
+  // A aba segue o filtro inteiro: um dia so mostra aquele dia (com
+  // quem nao tem registro); periodo maior lista um registro por
+  // colaborador/dia dentro de inicio-fim, respeitando o colaborador.
+  const isSingleDay = rangeStart === rangeEnd;
+  const isToday = isSingleDay && rangeStart === today;
+  const tabLabel = isToday ? "Hoje" : isSingleDay ? "Dia selecionado" : "Período selecionado";
+  const periodLabel = isSingleDay
+    ? formatDateBR(rangeStart)
+    : `${formatDateBR(rangeStart)} a ${formatDateBR(rangeEnd)}`;
   const filteredSummaries = useMemo(
     () => summaries.filter((s) => employeeFilter === "all" || s.employee_id === employeeFilter),
     [summaries, employeeFilter],
@@ -946,12 +946,22 @@ export default function HrTimeClock() {
             <Input
               type="date"
               value={periodStart}
-              onChange={(e) => setPeriodStart(e.target.value)}
+              onChange={(e) => {
+                setPeriodStart(e.target.value);
+                if (e.target.value && periodEnd && e.target.value > periodEnd) setPeriodEnd(e.target.value);
+              }}
             />
           </div>
           <div className="min-w-0 flex-1 basis-32 space-y-1 sm:flex-none">
             <Label className="text-xs text-muted-foreground">Fim</Label>
-            <Input type="date" value={periodEnd} onChange={(e) => setPeriodEnd(e.target.value)} />
+            <Input
+              type="date"
+              value={periodEnd}
+              onChange={(e) => {
+                setPeriodEnd(e.target.value);
+                if (e.target.value && periodStart && e.target.value < periodStart) setPeriodStart(e.target.value);
+              }}
+            />
           </div>
           <div className="max-w-full space-y-1">
             <Label className="text-xs text-muted-foreground">Colaborador</Label>
@@ -973,7 +983,7 @@ export default function HrTimeClock() {
 
         <Tabs defaultValue="today">
           <TabsList className="flex h-auto max-w-full flex-wrap justify-start">
-            <TabsTrigger value="today">{selectedDay === today ? "Hoje" : "Dia selecionado"}</TabsTrigger>
+            <TabsTrigger value="today">{tabLabel}</TabsTrigger>
             <TabsTrigger value="mirror">Espelho e resumo</TabsTrigger>
             <TabsTrigger value="devices">Aparelhos e PINs</TabsTrigger>
             <TabsTrigger value="closing">Fechamento</TabsTrigger>
@@ -984,7 +994,7 @@ export default function HrTimeClock() {
           <TabsContent value="today">
             <Card>
               <CardHeader className="px-4 sm:px-6">
-                <CardTitle>{selectedDay === today ? "Hoje" : "Dia selecionado"} ({formatDateBR(selectedDay)})</CardTitle>
+                <CardTitle>{tabLabel} ({periodLabel})</CardTitle>
                 <CardDescription>
                   Quem entrou, quem está em intervalo, quem já saiu e quem faltou ou atrasou.
                 </CardDescription>
@@ -993,6 +1003,7 @@ export default function HrTimeClock() {
                 <Table>
                   <TableHeader>
                     <TableRow>
+                      {!isSingleDay && <TableHead>Data</TableHead>}
                       <TableHead>Colaborador</TableHead>
                       <TableHead>Status</TableHead>
                       <TableHead>Entrada</TableHead>
@@ -1004,12 +1015,34 @@ export default function HrTimeClock() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {employees
-                      .filter((e) => employeeFilter === "all" || e.id === employeeFilter)
-                      .map((employee) => {
-                        const summary = todaySummaries.find((s) => s.employee_id === employee.id);
+                    {(isSingleDay
+                      ? employees
+                          .filter((e) => employeeFilter === "all" || e.id === employeeFilter)
+                          .map((employee) => ({
+                            employee,
+                            summary: summaries.find(
+                              (s) => s.employee_id === employee.id && s.work_date === rangeStart,
+                            ),
+                          }))
+                      : filteredSummaries
+                          .slice()
+                          .sort((a, b) => b.work_date.localeCompare(a.work_date))
+                          .map((summary) => ({
+                            employee: employees.find((e) => e.id === summary.employee_id) ?? {
+                              id: summary.employee_id,
+                              name: employeeName(summary.employee_id),
+                              avatar_url: null,
+                            },
+                            summary,
+                          }))
+                    ).map(({ employee, summary }) => {
                         return (
-                          <TableRow key={employee.id}>
+                          <TableRow key={`${employee.id}-${summary?.work_date ?? rangeStart}`}>
+                            {!isSingleDay && (
+                              <TableCell className="whitespace-nowrap">
+                                {summary ? formatDateBR(summary.work_date) : "—"}
+                              </TableCell>
+                            )}
                             <TableCell>
                               <div className="flex items-center gap-2">
                                 <Avatar className="h-8 w-8 shrink-0">
@@ -1064,6 +1097,13 @@ export default function HrTimeClock() {
                           </TableRow>
                         );
                       })}
+                    {!isSingleDay && filteredSummaries.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={9} className="text-center text-muted-foreground">
+                          Nenhum registro de ponto neste período.
+                        </TableCell>
+                      </TableRow>
+                    )}
                   </TableBody>
                 </Table>
               </CardContent>
