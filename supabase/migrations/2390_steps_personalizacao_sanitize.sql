@@ -86,9 +86,9 @@ returns jsonb language sql immutable as $$
   ) end
 $$;
 
-create or replace function public.sanitize_step_config(st jsonb)
+create or replace function public.sanitize_step_config_part1(st jsonb)
 returns jsonb language sql immutable as $$
-  select case when jsonb_typeof(st) <> 'object' then '{}'::jsonb else jsonb_build_object(
+  select jsonb_build_object(
     'container_background_type', case when st->>'container_background_type' in ('solid','gradient') then st->>'container_background_type' end,
     'container_background_color', public.sanitize_step_color(st->>'container_background_color', null),
     'container_background_gradient', public.sanitize_step_gradient(st->'container_background_gradient'),
@@ -113,7 +113,12 @@ returns jsonb language sql immutable as $$
     'calendar_frame_border_color', public.sanitize_step_color(st->>'calendar_frame_border_color', null),
     'calendar_frame_border_width', public.sanitize_step_num(st->>'calendar_frame_border_width', 2, 0, 12),
     'calendar_frame_border_radius', public.sanitize_step_num(st->>'calendar_frame_border_radius', 12, 0, 64),
-    'available_date_color', public.sanitize_step_color(st->>'available_date_color', null),
+    'available_date_color', public.sanitize_step_color(st->>'available_date_color', null)
+  )
+$$;
+create or replace function public.sanitize_step_config_part2(st jsonb)
+returns jsonb language sql immutable as $$
+  select jsonb_build_object(
     'available_date_text_color', public.sanitize_step_color(st->>'available_date_text_color', null),
     'current_date_color', public.sanitize_step_color(st->>'current_date_color', null),
     'current_date_text_color', public.sanitize_step_color(st->>'current_date_text_color', null),
@@ -138,7 +143,12 @@ returns jsonb language sql immutable as $$
     'summary_border_radius', public.sanitize_step_num(st->>'summary_border_radius', 8, 0, 64),
     'summary_label_typography', public.sanitize_step_typo(st->'summary_label_typography'),
     'summary_value_typography', public.sanitize_step_typo(st->'summary_value_typography'),
-    'discount_color', public.sanitize_step_color(st->>'discount_color', null),
+    'discount_color', public.sanitize_step_color(st->>'discount_color', null)
+  )
+$$;
+create or replace function public.sanitize_step_config_part3(st jsonb)
+returns jsonb language sql immutable as $$
+  select jsonb_build_object(
     'input_background_color', public.sanitize_step_color(st->>'input_background_color', null),
     'input_text_color', public.sanitize_step_color(st->>'input_text_color', null),
     'input_placeholder_color', public.sanitize_step_color(st->>'input_placeholder_color', null),
@@ -163,7 +173,12 @@ returns jsonb language sql immutable as $$
     'method_selected_background_color', public.sanitize_step_color(st->>'method_selected_background_color', null),
     'method_selected_border_color', public.sanitize_step_color(st->>'method_selected_border_color', null),
     'method_selected_text_color', public.sanitize_step_color(st->>'method_selected_text_color', null),
-    'primary_button', public.sanitize_step_button(st->'primary_button'),
+    'primary_button', public.sanitize_step_button(st->'primary_button')
+  )
+$$;
+create or replace function public.sanitize_step_config_part4(st jsonb)
+returns jsonb language sql immutable as $$
+  select jsonb_build_object(
     'pay_later_button', public.sanitize_step_button(st->'pay_later_button'),
     'copy_button', public.sanitize_step_button(st->'copy_button'),
     'qr_frame_background_color', public.sanitize_step_color(st->>'qr_frame_background_color', null),
@@ -187,7 +202,16 @@ returns jsonb language sql immutable as $$
     'badge_text_color', public.sanitize_step_color(st->>'badge_text_color', null),
     'pay_now_button', public.sanitize_step_button(st->'pay_now_button'),
     'home_button', public.sanitize_step_button(st->'home_button')
-  ) end
+  )
+$$;
+create or replace function public.sanitize_step_config(st jsonb)
+returns jsonb language sql immutable as $$
+  select case when jsonb_typeof(st) <> 'object' then '{}'::jsonb else
+    public.sanitize_step_config_part1(st) ||
+    public.sanitize_step_config_part2(st) ||
+    public.sanitize_step_config_part3(st) ||
+    public.sanitize_step_config_part4(st)
+  end
 $$;
 
 create or replace function public.sanitize_steps_theme(steps jsonb)
