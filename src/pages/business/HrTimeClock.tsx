@@ -68,7 +68,6 @@ import {
   initials,
   isPendingDay,
   forgotBreakReturnCorrection,
-  missingPunchType,
   todaySaoPaulo,
   type PinCodeState,
   type PunchType,
@@ -157,6 +156,13 @@ const ADJUSTMENT_LABEL: Record<Adjustment["adjustment_type"], string> = {
   void_punch: "Registro anulado",
 };
 
+const ADJUST_FIELD_LABEL: Record<PunchType, string> = {
+  clock_in: "Entrada",
+  break_start: "Saída para intervalo",
+  break_end: "Volta do intervalo",
+  clock_out: "Saída",
+};
+
 function monthRange() {
   const today = todaySaoPaulo();
   return { start: `${today.slice(0, 8)}01`, end: today };
@@ -227,19 +233,33 @@ export default function HrTimeClock() {
   const [adjustOpen, setAdjustOpen] = useState(false);
   const [adjustEmployeeId, setAdjustEmployeeId] = useState("");
   const [adjustDate, setAdjustDate] = useState(todaySaoPaulo());
-  const [adjustType, setAdjustType] = useState<Adjustment["adjustment_type"]>("add_punch");
-  const [adjustPunchType, setAdjustPunchType] = useState<PunchType>("clock_in");
-  const [adjustTime, setAdjustTime] = useState("08:00");
-  // Data do horário informado (plantão noturno: saída/retorno podem
-  // cair no dia seguinte ao work_date do ajuste).
-  const [adjustPunchDate, setAdjustPunchDate] = useState(todaySaoPaulo());
-  // Horário programado na escala, exibido só como sugestão: nunca
+  // Quatro campos separados (Luis, 28/12): registro real já vem
+  // preenchido; faltante fica livre p/ preencher. Salvar grava só o
+  // que mudou (adicionar/corrigir/anular), com motivo e histórico.
+  type AdjustField = {
+    time: string;
+    date: string;
+    originalAt: string | null;
+    voided: boolean;
+    source: string | null;
+  };
+  const emptyAdjustFields = (date: string): Record<PunchType, AdjustField> => ({
+    clock_in: { time: "", date, originalAt: null, voided: false, source: null },
+    break_start: { time: "", date, originalAt: null, voided: false, source: null },
+    break_end: { time: "", date, originalAt: null, voided: false, source: null },
+    clock_out: { time: "", date, originalAt: null, voided: false, source: null },
+  });
+  const [adjustFields, setAdjustFields] = useState<Record<PunchType, AdjustField>>(
+    () => emptyAdjustFields(todaySaoPaulo()),
+  );
+  const [adjustDayLoading, setAdjustDayLoading] = useState(false);
+  const [adjustHistory, setAdjustHistory] = useState<Adjustment[]>([]);
+  // Horário programado na escala por campo, só sugestão: nunca
   // preenche nem registra sozinho; o gestor confirma com motivo.
-  const [adjustSuggestion, setAdjustSuggestion] = useState<{
-    time: string; date: string;
-  } | null>(null);
+  const [adjustSuggestions, setAdjustSuggestions] = useState<
+    Partial<Record<PunchType, { time: string; date: string }>>
+  >({});
   const [adjustReason, setAdjustReason] = useState("");
-  const [adjustBreakStartAt, setAdjustBreakStartAt] = useState<string | null>(null);
   const [adjustSubmitting, setAdjustSubmitting] = useState(false);
   // Trava os demais botões de ação do painel enquanto um envio está em
   // andamento, para clique repetido não duplicar aparelho, token, código
@@ -685,22 +705,56 @@ export default function HrTimeClock() {
     }
   };
 
-  // Sugestão pelo programado da escala aprovada do dia (só exibição;
-  // usar é clique explícito do gestor, que ainda informa o motivo).
+  // Carrega o dia real (batidas efetivas + histórico + sugestões da
+  // escala) ao abrir e ao trocar colaborador/data, independente do
+  // filtro da lista.
   useEffect(() => {
-    if (!adjustOpen || !adjustEmployeeId || !adjustDate || adjustType === "void_punch") {
-      setAdjustSuggestion(null);
-      return;
-    }
+    if (!adjustOpen || !company || !adjustEmployeeId || !adjustDate) return;
     let cancelled = false;
+    setAdjustDayLoading(true);
     void (async () => {
-      const { data } = await supabase
-        .from("schedule_entries")
-        .select("*")
-        .eq("employee_id", adjustEmployeeId)
-        .eq("entry_date", adjustDate)
-        .eq("entry_type", "T");
-      const rows = (data ?? []) as Array<Record<string, unknown>>;
+      const [punchesRes, historyRes, entryRes] = await Promise.all([
+        supabase
+          .from("hr_time_clock_effective_punches")
+          .select("*")
+          .eq("company_id", company.id)
+          .eq("employee_id", adjustEmployeeId)
+          .eq("work_date", adjustDate)
+          .order("effective_punched_at", { ascending: true }),
+        supabase
+          .from("hr_time_clock_adjustments")
+          .select("*")
+          .eq("company_id", company.id)
+          .eq("employee_id", adjustEmployeeId)
+          .eq("work_date", adjustDate)
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("schedule_entries")
+          .select("*")
+          .eq("employee_id", adjustEmployeeId)
+          .eq("entry_date", adjustDate)
+          .eq("entry_type", "T"),
+      ]);
+      if (cancelled) return;
+      const fields = emptyAdjustFields(adjustDate);
+      for (const punch of (punchesRes.data ?? []) as EffectivePunch[]) {
+        if (punch.is_voided) continue;
+        const at = new Date(punch.effective_punched_at);
+        fields[punch.punch_type] = {
+          time: at.toLocaleTimeString("pt-BR", {
+            hour: "2-digit", minute: "2-digit", hour12: false,
+            timeZone: "America/Sao_Paulo",
+          }),
+          date: at.toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" }),
+          originalAt: punch.effective_punched_at,
+          voided: false,
+          source: punch.source,
+        };
+      }
+      setAdjustFields(fields);
+      setAdjustHistory((historyRes.data ?? []) as Adjustment[]);
+      // Sugestões pelo programado da escala aprovada (só exibição).
+      const rows = (entryRes.data ?? []) as Array<Record<string, unknown>>;
       let entry = rows[0] ?? null;
       if (rows.length > 1) {
         const { data: schedules } = await supabase
@@ -711,75 +765,91 @@ export default function HrTimeClock() {
         const approved = new Set((schedules ?? []).map((r: { id: string }) => r.id));
         entry = rows.find((r) => approved.has(String(r.schedule_id))) ?? entry;
       }
-      if (cancelled || !entry) {
-        if (!cancelled) setAdjustSuggestion(null);
-        return;
+      if (cancelled) return;
+      if (!entry) {
+        setAdjustSuggestions({});
+      } else {
+        const parts = Array.isArray(entry.break_parts)
+          ? (entry.break_parts as Array<{ start?: string; end?: string }>)
+          : [];
+        const hhmm = (v: unknown) => {
+          const m = /^(\d{1,2}):(\d{2})/.exec(String(v ?? ""));
+          return m ? `${m[1].padStart(2, "0")}:${m[2]}` : null;
+        };
+        const start = hhmm(entry.start_time);
+        const byType: Record<PunchType, string | null> = {
+          clock_in: start,
+          break_start: hhmm(parts[0]?.start) ?? hhmm(entry.break_start),
+          break_end: hhmm(parts[parts.length - 1]?.end) ?? hhmm(entry.break_end),
+          clock_out: hhmm(entry.end_time),
+        };
+        const suggestions: Partial<Record<PunchType, { time: string; date: string }>> = {};
+        (Object.keys(byType) as PunchType[]).forEach((type) => {
+          const time = byType[type];
+          if (!time) return;
+          const nextDay = start !== null && type !== "clock_in" && time < start;
+          suggestions[type] = {
+            time,
+            date: nextDay ? addDaysISO(adjustDate, 1) : adjustDate,
+          };
+        });
+        setAdjustSuggestions(suggestions);
       }
-      const parts = Array.isArray(entry.break_parts)
-        ? (entry.break_parts as Array<{ start?: string; end?: string }>)
-        : [];
-      const hhmm = (v: unknown) => {
-        const m = /^(\d{1,2}):(\d{2})/.exec(String(v ?? ""));
-        return m ? `${m[1].padStart(2, "0")}:${m[2]}` : null;
-      };
-      const start = hhmm(entry.start_time);
-      const byType: Record<PunchType, string | null> = {
-        clock_in: start,
-        break_start: hhmm(parts[0]?.start) ?? hhmm(entry.break_start),
-        break_end: hhmm(parts[parts.length - 1]?.end) ?? hhmm(entry.break_end),
-        clock_out: hhmm(entry.end_time),
-      };
-      const time = byType[adjustPunchType];
-      if (!time) {
-        setAdjustSuggestion(null);
-        return;
-      }
-      // Plantão que vira a meia-noite: horário programado menor que a
-      // entrada cai no dia seguinte.
-      const nextDay = start !== null && adjustPunchType !== "clock_in" && time < start;
-      setAdjustSuggestion({ time, date: nextDay ? addDaysISO(adjustDate, 1) : adjustDate });
+      setAdjustDayLoading(false);
     })();
     return () => { cancelled = true; };
-  }, [adjustOpen, adjustEmployeeId, adjustDate, adjustPunchType, adjustType]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adjustOpen, company, adjustEmployeeId, adjustDate]);
 
-  // Abre o ajuste já no registro que falta do dia pendente (cenário
-  // A: retorno; B: saída final). Horário e motivo continuam do gestor.
   const openAdjustmentFor = (summary: Summary) => {
-    const missing = missingPunchType(summary);
     setAdjustEmployeeId(summary.employee_id);
     setAdjustDate(summary.work_date);
-    setAdjustPunchDate(summary.work_date);
-    setAdjustPunchType(missing ?? "clock_out");
-    setAdjustType(missing ? "add_punch" : "correct_time");
-    setAdjustBreakStartAt(summary.break_start_at);
     setAdjustReason("");
     setAdjustOpen(true);
   };
 
+  const adjustChanges = (Object.keys(adjustFields) as PunchType[]).flatMap((type) => {
+    const field = adjustFields[type];
+    if (field.originalAt && field.voided) {
+      return [{ type, adjustment: "void_punch" as const, corrected: null }];
+    }
+    if (!field.time) return [];
+    const corrected = new Date(
+      `${field.date || adjustDate}T${field.time}:00-03:00`,
+    ).toISOString();
+    if (!field.originalAt) {
+      return [{ type, adjustment: "add_punch" as const, corrected }];
+    }
+    // Compara no minuto: o campo não carrega segundos do original.
+    if (corrected.slice(0, 16) !== new Date(field.originalAt).toISOString().slice(0, 16)) {
+      return [{ type, adjustment: "correct_time" as const, corrected }];
+    }
+    return [];
+  });
+
   const submitAdjustment = async () => {
-    if (!company || !adjustEmployeeId || adjustSubmitting) return;
+    if (!company || !adjustEmployeeId || adjustSubmitting || adjustChanges.length === 0) return;
     setAdjustSubmitting(true);
     try {
-      const corrected =
-        adjustType === "void_punch"
-          ? null
-          : new Date(`${adjustPunchDate || adjustDate}T${adjustTime}:00-03:00`).toISOString();
-      const { error } = await supabase.rpc("hr_time_clock_adjust_punch", {
-        p_company_id: company.id,
-        p_employee_id: adjustEmployeeId,
-        p_work_date: adjustDate,
-        p_adjustment_type: adjustType,
-        p_punch_type: adjustPunchType,
-        p_corrected_punched_at: corrected,
-        p_reason: adjustReason,
-      });
-      if (error) {
-        toast({
-          title: "Não foi possível ajustar",
-          description: error.message,
-          variant: "destructive",
+      for (const change of adjustChanges) {
+        const { error } = await supabase.rpc("hr_time_clock_adjust_punch", {
+          p_company_id: company.id,
+          p_employee_id: adjustEmployeeId,
+          p_work_date: adjustDate,
+          p_adjustment_type: change.adjustment,
+          p_punch_type: change.type,
+          p_corrected_punched_at: change.corrected,
+          p_reason: adjustReason,
         });
-        return;
+        if (error) {
+          toast({
+            title: `Não foi possível ajustar ${ADJUST_FIELD_LABEL[change.type]}`,
+            description: error.message,
+            variant: "destructive",
+          });
+          void loadTimeClock();
+          return;
+        }
       }
       toast({ title: "Ajuste registrado com auditoria" });
       setAdjustOpen(false);
@@ -1637,18 +1707,20 @@ export default function HrTimeClock() {
       </div>
 
       <Dialog open={adjustOpen} onOpenChange={setAdjustOpen}>
-        <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-lg">
+        <DialogContent className="max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-[calc(100vw-2rem)] overflow-x-hidden overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Ajustar ponto</DialogTitle>
             <DialogDescription>
-              O registro original nunca é apagado: o ajuste fica no histórico com motivo.
+              Registros reais já vêm preenchidos; o que faltar, complete no
+              campo. O original nunca é apagado: o ajuste fica no histórico
+              com motivo.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-4">
-            <div className="max-w-full space-y-1">
+          <div className="min-w-0 space-y-4">
+            <div className="min-w-0 space-y-1">
               <Label>Colaborador</Label>
               <Select value={adjustEmployeeId} onValueChange={setAdjustEmployeeId}>
-                <SelectTrigger>
+                <SelectTrigger className="w-full min-w-0">
                   <SelectValue placeholder="Selecione" />
                 </SelectTrigger>
                 <SelectContent>
@@ -1660,147 +1732,173 @@ export default function HrTimeClock() {
                 </SelectContent>
               </Select>
             </div>
-            <div className="grid grid-cols-1 gap-3 [&>*]:min-w-0 min-[420px]:grid-cols-2">
-              <div className="max-w-full space-y-1">
-                <Label>Data</Label>
-                <Input
-                  type="date"
-                  value={adjustDate}
-                  onChange={(e) => {
-                    setAdjustDate(e.target.value);
-                    setAdjustPunchDate(e.target.value);
-                  }}
-                />
-              </div>
-              <div className="max-w-full space-y-1">
-                <Label>Tipo de registro</Label>
-                <Select
-                  value={adjustPunchType}
-                  onValueChange={(value) => setAdjustPunchType(value as PunchType)}
-                >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {(Object.keys(PUNCH_LABEL) as PunchType[]).map((type) => (
-                      <SelectItem key={type} value={type}>
-                        {PUNCH_LABEL[type]}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="max-w-full space-y-1">
-                <Label>Ajuste</Label>
-                <Select
-                  value={adjustType}
-                  onValueChange={(value) => setAdjustType(value as Adjustment["adjustment_type"])}
-                >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="add_punch">Adicionar registro esquecido</SelectItem>
-                    <SelectItem value="correct_time">Corrigir horário</SelectItem>
-                    <SelectItem value="void_punch">Anular registro</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              {adjustType !== "void_punch" && (
-                <>
-                  <div className="max-w-full space-y-1">
-                    <Label>Horário</Label>
-                    <Input
-                      type="time"
-                      value={adjustTime}
-                      onChange={(e) => setAdjustTime(e.target.value)}
-                    />
-                  </div>
-                  <div className="max-w-full space-y-1">
-                    <Label>Data do horário</Label>
-                    <Input
-                      type="date"
-                      value={adjustPunchDate}
-                      onChange={(e) => setAdjustPunchDate(e.target.value)}
-                    />
-                    <p className="text-xs text-muted-foreground">
-                      Plantão noturno: retorno/saída depois da meia-noite ficam no dia seguinte.
-                    </p>
-                  </div>
-                </>
-              )}
+            <div className="min-w-0 space-y-1">
+              <Label>Data</Label>
+              <Input
+                type="date"
+                className="w-full min-w-0"
+                value={adjustDate}
+                onChange={(e) => setAdjustDate(e.target.value)}
+              />
             </div>
-            {adjustType !== "void_punch" && adjustSuggestion && (
-              <p className="rounded-lg border border-amber-500/50 p-3 text-sm text-amber-600">
-                Sugestão pelo programado da escala: {PUNCH_LABEL[adjustPunchType]} às{" "}
-                {adjustSuggestion.time}
-                {adjustSuggestion.date !== adjustDate
-                  ? ` de ${formatDateBR(adjustSuggestion.date)}`
-                  : ""}
-                . É só sugestão — confira o horário real antes de registrar.
-                <Button
-                  variant="link"
-                  className="h-auto p-0 pl-2 text-sm"
-                  onClick={() => {
-                    setAdjustTime(adjustSuggestion.time);
-                    setAdjustPunchDate(adjustSuggestion.date);
-                  }}
-                >
-                  Usar sugestão
-                </Button>
+            {!adjustEmployeeId ? (
+              <p className="text-sm text-muted-foreground">
+                Selecione o colaborador para ver os registros do dia.
               </p>
-            )}
-            {adjustType === "add_punch" && adjustPunchType === "break_end" && (
-              <div className="rounded-lg border border-amber-500/50 p-3 text-sm text-amber-600">
-                Esqueceu a volta do intervalo, mas trabalhou? Registre o
-                retorno no fim do intervalo programado dele (escala
-                individual; sem escala, o da empresa). A folha desconta
-                só o intervalo — o resto do período conta como
-                trabalhado, nunca a jornada inteira como intervalo.
-                {adjustBreakStartAt && !adjustSuggestion && (
-                  <Button
-                    variant="link"
-                    className="h-auto p-0 pl-2 text-sm"
-                    onClick={() => {
-                      const fix = forgotBreakReturnCorrection(
-                        adjustBreakStartAt,
-                        breakDurationMinutes,
-                      );
-                      const end = new Date(fix.breakEndAt);
-                      setAdjustTime(
-                        end.toLocaleTimeString("pt-BR", {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                          hour12: false,
-                          timeZone: "America/Sao_Paulo",
-                        }),
-                      );
-                      setAdjustPunchDate(
-                        end.toLocaleDateString("en-CA", {
-                          timeZone: "America/Sao_Paulo",
-                        }),
-                      );
-                    }}
-                  >
-                    Usar fim do intervalo programado
-                  </Button>
-                )}
+            ) : adjustDayLoading ? (
+              <p className="text-sm text-muted-foreground">Carregando registros do dia…</p>
+            ) : (
+              <div className="min-w-0 space-y-3">
+                {(Object.keys(ADJUST_FIELD_LABEL) as PunchType[]).map((type) => {
+                  const field = adjustFields[type];
+                  const suggestion = adjustSuggestions[type];
+                  const setField = (patch: Partial<typeof field>) =>
+                    setAdjustFields((prev) => ({
+                      ...prev,
+                      [type]: { ...prev[type], ...patch },
+                    }));
+                  return (
+                    <div
+                      key={type}
+                      className="min-w-0 space-y-2 rounded-lg border p-3"
+                    >
+                      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                        <Label>{ADJUST_FIELD_LABEL[type]}</Label>
+                        <span className="text-xs text-muted-foreground">
+                          {field.voided
+                            ? "Será anulado ao salvar"
+                            : field.originalAt
+                              ? field.source === "manual"
+                                ? "Registro manual"
+                                : "Registro real"
+                              : "Sem registro — preencha se houve"}
+                        </span>
+                      </div>
+                      <div className="grid min-w-0 grid-cols-1 gap-2 min-[420px]:grid-cols-2 [&>*]:min-w-0">
+                        <Input
+                          type="time"
+                          aria-label={`Horário: ${ADJUST_FIELD_LABEL[type]}`}
+                          className="w-full min-w-0"
+                          value={field.time}
+                          disabled={field.voided}
+                          onChange={(e) => setField({ time: e.target.value })}
+                        />
+                        <Input
+                          type="date"
+                          aria-label={`Data do horário: ${ADJUST_FIELD_LABEL[type]}`}
+                          className="w-full min-w-0"
+                          value={field.date}
+                          disabled={field.voided}
+                          onChange={(e) => setField({ date: e.target.value })}
+                        />
+                      </div>
+                      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+                        {field.originalAt && (
+                          <Button
+                            type="button"
+                            variant="link"
+                            className="h-auto p-0 text-xs text-destructive"
+                            onClick={() => setField({ voided: !field.voided })}
+                          >
+                            {field.voided ? "Desfazer anulação" : "Anular este registro"}
+                          </Button>
+                        )}
+                        {!field.originalAt && suggestion && !field.time && (
+                          <Button
+                            type="button"
+                            variant="link"
+                            className="h-auto p-0 text-xs"
+                            onClick={() =>
+                              setField({ time: suggestion.time, date: suggestion.date })
+                            }
+                          >
+                            Usar sugestão da escala: {suggestion.time}
+                            {suggestion.date !== adjustDate
+                              ? ` de ${formatDateBR(suggestion.date)}`
+                              : ""}
+                          </Button>
+                        )}
+                        {type === "break_end" &&
+                          !field.originalAt &&
+                          !field.time &&
+                          adjustFields.break_start.originalAt &&
+                          !suggestion && (
+                            <Button
+                              type="button"
+                              variant="link"
+                              className="h-auto p-0 text-xs"
+                              onClick={() => {
+                                const fix = forgotBreakReturnCorrection(
+                                  adjustFields.break_start.originalAt as string,
+                                  breakDurationMinutes,
+                                );
+                                const end = new Date(fix.breakEndAt);
+                                setField({
+                                  time: end.toLocaleTimeString("pt-BR", {
+                                    hour: "2-digit",
+                                    minute: "2-digit",
+                                    hour12: false,
+                                    timeZone: "America/Sao_Paulo",
+                                  }),
+                                  date: end.toLocaleDateString("en-CA", {
+                                    timeZone: "America/Sao_Paulo",
+                                  }),
+                                });
+                              }}
+                            >
+                              Usar fim do intervalo programado
+                            </Button>
+                          )}
+                      </div>
+                    </div>
+                  );
+                })}
+                <p className="text-xs text-muted-foreground">
+                  Plantão noturno: volta/saída depois da meia-noite ficam com
+                  a data do dia seguinte no próprio campo. Esqueceu a volta,
+                  mas trabalhou? Preencha o fim do intervalo programado — a
+                  folha desconta só o intervalo.
+                </p>
               </div>
             )}
-            <div className="max-w-full space-y-1">
+            <div className="min-w-0 space-y-1">
               <Label>Motivo / observação do responsável (obrigatório)</Label>
               <Textarea
                 value={adjustReason}
                 onChange={(e) => setAdjustReason(e.target.value)}
-                placeholder="Ex.: esqueceu de registrar a volta do intervalo, mas trabalhou o período — confirmado com o responsável do setor"
+                placeholder="Ex.: esqueceu de registrar a saída — confirmado com o responsável do setor"
               />
               <p className="text-xs text-muted-foreground">
                 Mínimo de 10 caracteres. Fica na auditoria com o seu nome,
                 data e horário — resolver sem observação não grava.
               </p>
             </div>
+            {adjustHistory.length > 0 && (
+              <div className="min-w-0 space-y-2">
+                <Label>Histórico de ajustes deste dia</Label>
+                <ul className="min-w-0 space-y-2 text-sm">
+                  {adjustHistory.map((item) => (
+                    <li key={item.id} className="min-w-0 rounded-lg border p-3">
+                      <p className="font-medium">
+                        {ADJUSTMENT_LABEL[item.adjustment_type]} —{" "}
+                        {ADJUST_FIELD_LABEL[item.punch_type]}
+                        {item.corrected_punched_at
+                          ? ` às ${formatTime(item.corrected_punched_at)}`
+                          : ""}
+                      </p>
+                      <p className="break-words text-muted-foreground">{item.reason}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {new Date(item.created_at).toLocaleString("pt-BR", {
+                          timeZone: "America/Sao_Paulo",
+                        })}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
-          <DialogFooter>
+          <DialogFooter className="flex-wrap gap-2">
             <Button
               variant="ghost"
               onClick={() => setAdjustOpen(false)}
@@ -1810,9 +1908,19 @@ export default function HrTimeClock() {
             </Button>
             <Button
               onClick={() => void submitAdjustment()}
-              disabled={adjustSubmitting || !adjustEmployeeId || adjustReason.trim().length < 10}
+              disabled={
+                adjustSubmitting ||
+                adjustDayLoading ||
+                !adjustEmployeeId ||
+                adjustChanges.length === 0 ||
+                adjustReason.trim().length < 10
+              }
             >
-              {adjustSubmitting ? "Registrando..." : "Registrar ajuste"}
+              {adjustSubmitting
+                ? "Salvando..."
+                : adjustChanges.length > 0
+                  ? `Salvar ${adjustChanges.length} ajuste(s)`
+                  : "Salvar ajustes"}
             </Button>
           </DialogFooter>
         </DialogContent>
