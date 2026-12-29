@@ -1,5 +1,5 @@
 // Folha de ponto de cada funcionário (pedido de Luis, 21/12/2026):
-// dias do período com entrada/intervalo/saída, esperado x realizado,
+// dias do período com entrada/intervalo/saída, carga esperada x realizado,
 // atraso, saída antecipada, hora extra, falta e folga, saldo do
 // período, saldo acumulado do banco, horas devendo e a compensar —
 // com impressão em documento próprio, no padrão do holerite.
@@ -442,7 +442,7 @@ export function TimesheetPanel({
 
   const summaryLine = (
     <>
-      Trabalhado {formatMinutes(totals.worked)} de {formatMinutes(totals.expected)} esperado ·
+      Trabalhado {formatMinutes(totals.worked)} de {formatMinutes(totals.expected)} de carga esperada ·
       atraso {formatMinutes(totals.late)} · saída antecipada {formatMinutes(totals.early)} ·
       {totals.breakExcess > 0
         ? ` intervalo excedente ${totals.breakExcess} min` +
@@ -550,6 +550,12 @@ export function TimesheetPanel({
           </Badge>
         )}
         <p className="text-sm text-muted-foreground">{summaryLine}</p>
+        <p className="text-xs text-muted-foreground">
+          <strong>Carga esperada</strong> é a carga do dia pela escala: do horário de
+          entrada até o de saída, menos o intervalo programado (ex.: 06:00–15:24 com
+          1h de intervalo = 8h24). Não é o primeiro registro do dia — o que foi
+          realmente batido aparece em Entrada, Intervalo, Saída e Realizado.
+        </p>
         {alertLine && (
           <p className="flex items-start gap-1.5 break-words text-sm text-destructive">
             <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" /> {alertLine}
@@ -572,7 +578,7 @@ export function TimesheetPanel({
                   <TableHead>Entrada</TableHead>
                   <TableHead>Intervalo</TableHead>
                   <TableHead>Saída</TableHead>
-                  <TableHead>Esperado</TableHead>
+                  <TableHead title="Carga esperada: horário da escala do dia (entrada até a saída) menos o intervalo programado">Carga esperada</TableHead>
                   <TableHead>Realizado</TableHead>
                   <TableHead>Atraso</TableHead>
                   <TableHead>Saída ant.</TableHead>
@@ -689,7 +695,7 @@ export function TimesheetPanel({
             <thead>
               <tr>
                 <th>Dia</th><th>Entrada</th><th>Intervalo</th><th>Saída</th>
-                <th>Esperado</th><th>Realizado</th><th>Atraso</th>
+                <th>Carga esperada</th><th>Realizado</th><th>Atraso</th>
                 <th>Saída ant.</th><th>Hora extra</th><th>Situação</th>
               </tr>
             </thead>
