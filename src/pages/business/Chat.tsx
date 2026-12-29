@@ -24,7 +24,7 @@ import { BusinessLayout } from "@/components/business/BusinessLayout";
 const BUCKET = "chat-attachments";
 
 const ROLE_LABEL: Record<string, string> = {
-  owner: "Owner",
+  owner: "Proprietário",
   admin: "Administrador",
   manager: "Gerência",
   supervisor: "Supervisor",
@@ -44,6 +44,7 @@ interface Member {
   avatar_url: string | null;
   job_title: string | null;
   is_self: boolean;
+  is_owner?: boolean;
 }
 
 interface ChatMessage {
@@ -121,45 +122,30 @@ export default function Chat() {
       setCompanyId(company.id);
       setCompanyName((company as any).name || "");
 
-      const { data: emps } = await supabase
-        .from("employees")
-        .select("id, user_id, name, role, avatar_url, internal_job_title")
-        .eq("company_id", company.id);
-
-      const employeeIds = (emps || []).map((e: any) => e.id).filter(Boolean);
-      const { data: permissionRows } = employeeIds.length
-        ? await supabase
-            .from("employee_permissions")
-            .select("employee_id, permissions!inner(code, is_active)")
-            .in("employee_id", employeeIds)
-        : { data: [] as any[] };
-
-      const permissionMap = new Map<string, Set<string>>();
-      (permissionRows || []).forEach((row: any) => {
-        const permission = Array.isArray(row.permissions) ? row.permissions[0] : row.permissions;
-        if (!permission?.code || permission.is_active === false) return;
-        if (!permissionMap.has(row.employee_id)) permissionMap.set(row.employee_id, new Set());
-        permissionMap.get(row.employee_id)!.add(permission.code);
-      });
-
-      const chatEmps = (emps || []).filter((e: any) => {
-        const codes = permissionMap.get(e.id) || new Set<string>();
-        return ["owner", "admin"].includes(e.role) || codes.has("chat.view");
-      });
-
-      const me = (chatEmps || []).find((e: any) => e.user_id === user.id);
-      if (me) setMyRole((me as any).role);
-
-      const list: Member[] = (chatEmps || [])
-        .filter((e: any) => e.user_id)
-        .map((e: any) => ({
-          user_id: e.user_id,
-          name: e.name || "Sem nome",
-          role: e.role,
-          avatar_url: e.avatar_url,
-          job_title: e.internal_job_title,
-          is_self: e.user_id === user.id,
-        }));
+      // Membros vêm do servidor: colaboradores com chat.view + proprietário
+      // (mesmo sem linha em employees), para a conversa particular
+      // proprietário <-> funcionário funcionar dos dois lados.
+      const { data: memberRows, error: membersError } = await supabase
+        .rpc("chat_company_members", { _company_id: company.id });
+      if (membersError) {
+        toast({ title: "Não foi possível carregar os contatos", description: "Atualize a página e tente de novo.", variant: "destructive" });
+      }
+      const list: Member[] = ((memberRows || []) as any[]).map((m: any) => ({
+        user_id: m.user_id,
+        name: m.name || "Sem nome",
+        role: m.is_owner ? "owner" : m.role,
+        avatar_url: m.avatar_url,
+        job_title: m.job_title,
+        is_self: !!m.is_self,
+        is_owner: !!m.is_owner,
+      }));
+      const me = list.find((m) => m.is_self);
+      const iAmOwner =
+        !!me?.is_owner ||
+        (!!user.email && !!company.owner_email &&
+          user.email.trim().toLowerCase() === String(company.owner_email).trim().toLowerCase());
+      if (iAmOwner) setMyRole("owner");
+      else if (me) setMyRole(me.role);
       if (mounted) setMembers(list);
 
       const [{ data: msgs }, { data: dms }, { data: readRows }] = await Promise.all([
@@ -168,6 +154,7 @@ export default function Chat() {
           .order("created_at", { ascending: true }).limit(200),
         supabase.from("chat_messages").select("*")
           .eq("company_id", company.id).eq("channel_type", "direct")
+          .or(`sender_user_id.eq.${user.id},recipient_user_id.eq.${user.id}`)
           .order("created_at", { ascending: true }).limit(500),
         supabase.from("chat_reads").select("thread_key, last_read_at")
           .eq("company_id", company.id).eq("user_id", user.id),
@@ -340,7 +327,14 @@ export default function Chat() {
       if (pendingFile?.previewUrl) URL.revokeObjectURL(pendingFile.previewUrl);
       setPendingFile(null);
     } catch (e: any) {
-      toast({ title: "Não foi possível enviar", description: e?.message || "Tente novamente.", variant: "destructive" });
+      const denied = e?.code === "42501" || /row-level security|permission/i.test(e?.message || "");
+      toast({
+        title: "Não foi possível enviar",
+        description: denied
+          ? "Sem permissão para esta conversa. Confira se você tem permissão de enviar no bate-papo e se o destinatário tem permissão de visualizar o bate-papo."
+          : "Tente novamente.",
+        variant: "destructive",
+      });
     } finally {
       setSending(false);
     }
