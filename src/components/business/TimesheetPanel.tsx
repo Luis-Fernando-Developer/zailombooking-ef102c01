@@ -469,7 +469,7 @@ export function TimesheetPanel({
         : "");
 
   return (
-    <Card>
+    <Card className="min-w-0 max-w-full overflow-hidden">
       <CardHeader className="px-4 sm:px-6">
         <CardTitle className="flex items-center gap-2 break-words [&>svg]:shrink-0">
           <FileClock className="h-5 w-5" /> Folha de ponto
@@ -480,13 +480,13 @@ export function TimesheetPanel({
             : "Folha de ponto de cada funcionário no período, com saldo de horas e impressão."}
         </CardDescription>
       </CardHeader>
-      <CardContent className="px-4 sm:px-6 space-y-4">
-        <div className="flex flex-wrap items-end gap-3">
+      <CardContent className="min-w-0 max-w-full px-4 sm:px-6 space-y-4">
+        <div className="grid min-w-0 max-w-full grid-cols-1 items-end gap-3 sm:flex sm:flex-wrap">
           {!fixedEmployeeId && (
-            <div className="min-w-0 flex-1 basis-56">
+            <div className="min-w-0 max-w-full sm:flex-1 sm:basis-56">
               <Label>Funcionário</Label>
               <Select value={employeeId} onValueChange={setEmployeeId}>
-                <SelectTrigger><SelectValue placeholder="Selecione" /></SelectTrigger>
+                <SelectTrigger className="w-full min-w-0 max-w-full [&>span]:truncate"><SelectValue placeholder="Selecione" /></SelectTrigger>
                 <SelectContent>
                   {employees.map((e) => (
                     <SelectItem key={e.id} value={e.id}>
@@ -497,15 +497,17 @@ export function TimesheetPanel({
               </Select>
             </div>
           )}
-          <div className="min-w-0 flex-1 basis-32 sm:flex-none">
-            <Label>De</Label>
-            <Input type="date" value={start} onChange={(e) => setStart(e.target.value)} />
+          <div className="grid min-w-0 max-w-full grid-cols-2 gap-3 sm:contents">
+            <div className="min-w-0 max-w-full sm:w-40 sm:flex-none">
+              <Label>De</Label>
+              <Input type="date" className="w-full min-w-0 max-w-full" value={start} onChange={(e) => setStart(e.target.value)} />
+            </div>
+            <div className="min-w-0 max-w-full sm:w-40 sm:flex-none">
+              <Label>Até</Label>
+              <Input type="date" className="w-full min-w-0 max-w-full" value={end} onChange={(e) => setEnd(e.target.value)} />
+            </div>
           </div>
-          <div className="min-w-0 flex-1 basis-32 sm:flex-none">
-            <Label>Até</Label>
-            <Input type="date" value={end} onChange={(e) => setEnd(e.target.value)} />
-          </div>
-          <Button onClick={print} disabled={loading || printJob !== null || !employeeId}>
+          <Button className="w-full min-w-0 max-w-full whitespace-normal sm:w-auto" onClick={print} disabled={loading || printJob !== null || !employeeId}>
             <Printer className="mr-2 h-4 w-4" />
             {printJob ? "Preparando..." : "Imprimir folha de ponto"}
           </Button>
