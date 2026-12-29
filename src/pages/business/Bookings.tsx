@@ -46,6 +46,7 @@ import {
 } from "@/lib/completionConfirmation";
 import { EmployeeServicePointPicker } from "@/components/business/EmployeeServicePointPicker";
 import { IntervalConflictAlerts } from "@/components/business/IntervalConflictAlerts";
+import { AbsenceRiskAlerts } from "@/components/business/AbsenceRiskAlerts";
 import { bookingStatusErrorMessage } from "@/lib/bookingStatusError";
 import { LOCAL_PAYMENT_METHODS, canConfirmLocalPayment, localPaymentBadge, localPaymentDestinationLabel, localPaymentMethodLabel } from "@/lib/localPayment";
 import { cancelBookingWithRefund, retryBookingRefund, confirmManualRefundReturned, refundLabel } from "@/lib/refundStatus";
@@ -983,6 +984,8 @@ description: "É sempre a mesma senha deste agendamento: vale na chegada e na sa
 
         <div className="w-full">
           <IntervalConflictAlerts companyId={company.id} slug={company.slug} />
+          <AbsenceRiskAlerts companyId={company.id} bookings={bookings}
+            onAction={(booking, mode) => { setReallocateBooking(booking); setReallocateMode(mode); }} />
         </div>
 
         {/* Chegada e saída: busca por senha, CPF ou nome */}

@@ -185,6 +185,17 @@ export default function HrTimeClock() {
   // Intervalo programado da empresa (min): corte do "resolver" das
   // 2 batidas = saída pro intervalo + intervalo + 1h (Luis, 24/12).
   const [breakDurationMinutes, setBreakDurationMinutes] = useState<number | null>(null);
+  const [absenceEnabled, setAbsenceEnabled] = useState(true);
+  const [absenceOffsets, setAbsenceOffsets] = useState<number[]>([0, 15, 30]);
+  const [absenceClientNotice, setAbsenceClientNotice] = useState(true);
+  const saveAbsence = async (enabled: boolean, offsets: number[], clientNotice: boolean) => {
+    setAbsenceEnabled(enabled); setAbsenceOffsets(offsets); setAbsenceClientNotice(clientNotice);
+    if (!company) return;
+    const { error } = await supabase.rpc("hr_absence_alert_settings_save", {
+      p_company: company.id, p_enabled: enabled, p_offsets: offsets, p_client_notice: clientNotice,
+    });
+    if (error) toast({ title: "Erro ao salvar alerta de ausência", description: error.message, variant: "destructive" });
+  };
   const dayCtx = { breakDurationMinutes };
 
   const [employees, setEmployees] = useState<Employee[]>([]);
@@ -372,7 +383,7 @@ export default function HrTimeClock() {
         supabase.rpc("hr_time_clock_pin_status", { p_company_id: company.id }),
         supabase
           .from("company_work_journey_settings")
-          .select("break_duration_minutes,default_break_start,default_break_end")
+          .select("break_duration_minutes,default_break_start,default_break_end,absence_alert_enabled,absence_alert_offsets,absence_client_notice")
           .eq("company_id", company.id)
           .maybeSingle(),
         supabase
@@ -390,6 +401,9 @@ export default function HrTimeClock() {
     setMigrationMissing(false);
     const journey = (journeyRes.data || null) as {
       break_duration_minutes?: number | null;
+      absence_alert_enabled?: boolean | null;
+      absence_alert_offsets?: number[] | null;
+      absence_client_notice?: boolean | null;
       default_break_start?: string | null;
       default_break_end?: string | null;
     } | null;
@@ -402,6 +416,12 @@ export default function HrTimeClock() {
       };
       const span = toMin(journey.default_break_end) - toMin(journey.default_break_start);
       setBreakDurationMinutes(span > 0 ? span : span + 1440);
+    }
+    if (journey) {
+      setAbsenceEnabled(journey.absence_alert_enabled !== false);
+      if (Array.isArray(journey.absence_alert_offsets) && journey.absence_alert_offsets.length)
+        setAbsenceOffsets(journey.absence_alert_offsets);
+      setAbsenceClientNotice(journey.absence_client_notice !== false);
     }
     setSummaries((summariesRes.data ?? []) as Summary[]);
     const identityById = new Map(
@@ -1057,6 +1077,40 @@ export default function HrTimeClock() {
             </Select>
           </div>
         </div>
+
+        {canManage && (
+          <Card className="mb-4">
+            <CardHeader className="px-4 sm:px-6">
+              <CardTitle>Alerta de ausência</CardTitle>
+              <CardDescription>
+                Profissional escalado que não bateu o ponto de entrada: o gestor é
+                avisado no sino e os agendamentos de hoje aparecem em risco para
+                realocar, remarcar ou cancelar. Nada é cancelado automaticamente.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-wrap gap-x-6 gap-y-3 px-4 sm:px-6">
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={absenceEnabled}
+                  onChange={(e) => saveAbsence(e.target.checked, absenceOffsets, absenceClientNotice)} />
+                Ativar alerta
+              </label>
+              {[0, 15, 30].map((off) => (
+                <label key={off} className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" disabled={!absenceEnabled} checked={absenceOffsets.includes(off)}
+                    onChange={(e) => saveAbsence(absenceEnabled,
+                      e.target.checked ? [...absenceOffsets, off].sort((a, b) => a - b)
+                        : absenceOffsets.filter((x) => x !== off), absenceClientNotice)} />
+                  Avisar {off === 0 ? "na hora da entrada" : `${off} min depois`}
+                </label>
+              ))}
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" disabled={!absenceEnabled} checked={absenceClientNotice}
+                  onChange={(e) => saveAbsence(absenceEnabled, absenceOffsets, e.target.checked)} />
+                Avisar cliente próximo no último marco
+              </label>
+            </CardContent>
+          </Card>
+        )}
 
         <Tabs defaultValue="today" className="min-w-0 max-w-full">
           <TabsList className="flex h-auto max-w-full flex-wrap justify-start">

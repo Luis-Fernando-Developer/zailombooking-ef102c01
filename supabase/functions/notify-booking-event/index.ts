@@ -364,6 +364,7 @@ const ALLOWED_EVENTS = new Set([
   "payment_confirmed",
   "payment_pending",
   "booking_client_arrived",
+  "booking_professional_risk",
   "booking_completion_confirmation",
 ]);
 
@@ -386,6 +387,8 @@ function defaultMessage(eventKey: string, vars: Record<string, string>): string 
       return `🔄 Olá ${vars.client_name}! Seu agendamento em *${vars.company_name}* foi *reagendado*.\n\n${line}`;
     case "booking_reallocated":
       return `🔀 Olá ${vars.client_name}! Houve uma realocação no seu agendamento em *${vars.company_name}*.\n\n${line}`;
+    case "booking_professional_risk":
+      return `⚠️ Olá ${vars.client_name}! Tivemos um imprevisto com o profissional do seu agendamento em *${vars.company_name}* e ele pode atrasar.\n\n${line}\n\nSeu horário *não foi cancelado*. Se preferir, responda aqui para remarcar, trocar de profissional ou cancelar — nossa equipe confirma com você.`;
     case "booking_reminder":
       return `⏰ Olá ${vars.client_name}! Lembrete do seu agendamento em *${vars.company_name}*.\n\n${line}`;
     case "booking_expired":

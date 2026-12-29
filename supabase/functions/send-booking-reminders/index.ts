@@ -78,6 +78,23 @@ Deno.serve(async (req) => {
       }
     }
 
+    // Alerta de ausência: gestor no sino (0/15/30 configurável) e cliente
+    // do agendamento próximo só no último marco. Nada cancela sozinho.
+    const { data: riskRows, error: riskError } = await supabase.rpc("hr_absence_alert_tick");
+    if (riskError) console.warn("[absence] tick failed", riskError.message);
+    for (const row of (riskRows ?? []) as Array<{ booking_id: string; company_id: string }>) {
+      try {
+        const res = await fetch(`${SUPABASE_URL}/functions/v1/notify-booking-event`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Authorization": `Bearer ${SERVICE_KEY}`, "apikey": SERVICE_KEY },
+          body: JSON.stringify({ booking_id: row.booking_id, event_key: "booking_professional_risk" }),
+        });
+        results.push({ booking_id: row.booking_id, kind: "professional_risk", notified: res.ok, status: res.status });
+      } catch (e) {
+        results.push({ booking_id: row.booking_id, kind: "professional_risk", notified: false, error: (e as Error).message });
+      }
+    }
+
     for (const row of (pending ?? []) as Array<{
       booking_id: string;
       company_id: string;
