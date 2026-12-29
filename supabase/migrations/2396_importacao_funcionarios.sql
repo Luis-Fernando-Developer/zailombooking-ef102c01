@@ -118,6 +118,23 @@ begin
       row_errs := array_append(row_errs, 'Data de admissão obrigatória para fixo (veio do outro sistema).');
     end if;
 
+    if lower(btrim(coalesce(r->>'contrato',''))) not in
+       ('','indeterminado','determinado','temporario','temporário','aprendiz','estagio','estágio','intermitente') then
+      row_errs := array_append(row_errs, 'Contrato inválido (indeterminado, determinado, temporário, aprendiz, estágio ou intermitente).');
+    end if;
+    if lower(btrim(coalesce(r->>'contrato',''))) in ('determinado','temporario','temporário','aprendiz','estagio','estágio')
+       and btrim(coalesce(r->>'contrato_fim','')) = '' then
+      row_errs := array_append(row_errs, 'Contrato com prazo precisa da data de fim (contrato_fim).');
+    end if;
+    if btrim(coalesce(r->>'ferias_gozadas_ate','')) <> '' and v_adm is not null then
+      begin
+        if (r->>'ferias_gozadas_ate')::date < v_adm then
+          row_errs := array_append(row_errs, 'Férias gozadas até antes da admissão — confira.');
+        end if;
+      exception when others then
+        row_errs := array_append(row_errs, 'ferias_gozadas_ate inválida (use AAAA-MM-DD).');
+      end;
+    end if;
     if btrim(coalesce(r->>'escala','')) not in ('','5x2','12x36') then
       row_errs := array_append(row_errs, 'Escala deve ser 5x2 ou 12x36.');
     end if;
@@ -148,7 +165,8 @@ begin
     where company_id = p_company and lower(name) = lower(btrim(coalesce(r->>'categoria',''))) limit 1;
     insert into public.employees(company_id, name, first_name, last_name, email, phone,
       role, employee_type, is_active, performs_client_service, org_group_id,
-      base_salary_override, admission_date, admission_status, contract_type)
+      base_salary_override, admission_date, admission_status, contract_type,
+      contract_end_date, dependents_count, fgts_balance_reported)
     values (p_company, v_name, v_parts[1],
       case when array_length(v_parts,1) > 1 then v_parts[array_length(v_parts,1)] end,
       lower(btrim(r->>'email')), nullif(btrim(coalesce(r->>'telefone','')),''),
@@ -158,15 +176,50 @@ begin
       case when v_tipo = 'fixo' then (r->>'admissao')::date end,
       -- já era funcionário no outro sistema: entra admitido, sem refazer admissão
       'admitted',
-      case when v_tipo = 'fixo' then 'indeterminate' end)
+      case when v_tipo = 'fixo' then case lower(btrim(coalesce(r->>'contrato','')))
+        when 'determinado' then 'fixed_term' when 'temporario' then 'temporary'
+        when 'temporário' then 'temporary' when 'aprendiz' then 'apprentice'
+        when 'estagio' then 'internship' when 'estágio' then 'internship'
+        when 'intermitente' then 'intermittent' else 'indeterminate' end end,
+      nullif(btrim(coalesce(r->>'contrato_fim','')),'')::date,
+      coalesce(nullif(btrim(coalesce(r->>'dependentes','')),'')::int, 0),
+      nullif(btrim(coalesce(r->>'fgts','')),'')::numeric)
     returning id into v_emp;
 
     update public.employee_esocial_data
-    set cpf = regexp_replace(r->>'cpf','\D','','g'), company_id = p_company
+    set cpf = regexp_replace(r->>'cpf','\D','','g'), company_id = p_company,
+        pis_nit = nullif(regexp_replace(coalesce(r->>'pis',''),'\D','','g'),''),
+        birth_date = nullif(btrim(coalesce(r->>'nascimento','')),'')::date
     where employee_id = v_emp;
     if not found then
-      insert into public.employee_esocial_data(company_id, employee_id, cpf)
-      values (p_company, v_emp, regexp_replace(r->>'cpf','\D','','g'));
+      insert into public.employee_esocial_data(company_id, employee_id, cpf, pis_nit, birth_date)
+      values (p_company, v_emp, regexp_replace(r->>'cpf','\D','','g'),
+        nullif(regexp_replace(coalesce(r->>'pis',''),'\D','','g'),''),
+        nullif(btrim(coalesce(r->>'nascimento','')),'')::date);
+    end if;
+
+    -- Férias já gozadas no sistema anterior: um registro 'taken' por período
+    -- aquisitivo quitado, para o saldo não renascer nem cobrar de novo.
+    if v_tipo = 'fixo' and btrim(coalesce(r->>'ferias_gozadas_ate','')) <> '' then
+      insert into public.employee_vacations(company_id, employee_id,
+        acquisition_start, acquisition_end, start_date, end_date, days, status, notes)
+      select p_company, v_emp,
+        ((r->>'admissao')::date + (n || ' years')::interval)::date,
+        ((r->>'admissao')::date + ((n+1) || ' years')::interval - interval '1 day')::date,
+        (r->>'ferias_gozadas_ate')::date, (r->>'ferias_gozadas_ate')::date, 30, 'taken',
+        'Histórico importado: período quitado no sistema anterior.'
+      from generate_series(0, 60) n
+      where ((r->>'admissao')::date + ((n+1) || ' years')::interval - interval '1 day')::date
+            <= (r->>'ferias_gozadas_ate')::date;
+    end if;
+
+    -- Admissão já transmitida ao eSocial pelo sistema anterior: registra o
+    -- S-2200 como transmitido para nunca gerar/enviar de novo como novo.
+    if lower(btrim(coalesce(r->>'esocial_admissao_enviada',''))) in ('sim','s','true','1') then
+      insert into public.esocial_events(company_id, employee_id, event_type,
+        reference_key, status, transmitted_at)
+      values (p_company, v_emp, 'S-2200', 'S-2200:' || v_emp, 'transmitted', now())
+      on conflict (company_id, reference_key) do nothing;
     end if;
 
     if btrim(coalesce(r->>'escala','')) = '5x2' then
@@ -213,6 +266,11 @@ begin
   delete from public.employee_schedules where employee_id in
     (select employee_id from public.employee_import_items where batch_id = p_batch);
   delete from public.employee_esocial_data where employee_id in
+    (select employee_id from public.employee_import_items where batch_id = p_batch);
+  delete from public.employee_vacations where employee_id in
+    (select employee_id from public.employee_import_items where batch_id = p_batch)
+    and notes like 'Histórico importado%';
+  delete from public.esocial_events where employee_id in
     (select employee_id from public.employee_import_items where batch_id = p_batch);
   delete from public.employee_services where employee_id in
     (select employee_id from public.employee_import_items where batch_id = p_batch);
