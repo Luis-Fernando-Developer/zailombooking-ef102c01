@@ -12,6 +12,7 @@ import { Edit, Trash2, Mail, Phone, UserCheck, UserX, Send } from "lucide-react"
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 import { AddEmployeeDialog } from "@/components/business/AddEmployeeDialog";
+import { ImportEmployeesDialog } from "@/components/business/ImportEmployeesDialog";
 import { EditEmployeeDialog } from "@/components/business/EditEmployeeDialog";
 import { SelfEditEmployeeDialog } from "@/components/business/SelfEditEmployeeDialog";
 import { useHrStructure } from "@/hooks/useHrStructure";
@@ -208,7 +209,7 @@ export default function BusinessEmployees() {
       <div className="p-4 sm:p-6 sm:px-10 w-full">
         <div className="flex flex-col space-y-2 mb-6 sm:flex sm:items-start sm:space-y-2 md:flex-row md:items-center md:space-y-0 justify-between">
           <div><h1 className="text-3xl font-bold text-gradient">{(ownership?.status === 'temporary' || ownership?.status === 'awaiting_real_owner') ? "Cadastrar proprietário" : "Colaboradores"}</h1><p className="text-muted-foreground">{(ownership?.status === 'temporary' || ownership?.status === 'awaiting_real_owner') ? "Cadastre o proprietário real para liberar os menus da empresa" : "Gerencie a equipe da sua empresa"}</p></div>
-          {canAddEmployees && ownership?.status !== 'temporary' && ownership?.status !== 'awaiting_real_owner' && <AddEmployeeDialog companyId={company.id} onEmployeeAdded={fetchData} />}
+          {canAddEmployees && ownership?.status !== 'temporary' && ownership?.status !== 'awaiting_real_owner' && (<div className="flex flex-wrap gap-2"><ImportEmployeesDialog companyId={company.id} onImported={fetchData} /><AddEmployeeDialog companyId={company.id} onEmployeeAdded={fetchData} /></div>)}
         </div>
         {(ownership?.status === 'temporary' || ownership?.status === 'awaiting_real_owner') && (
           <Card className="mb-6 border-amber-500/60">
