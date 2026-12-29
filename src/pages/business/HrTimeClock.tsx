@@ -261,6 +261,7 @@ export default function HrTimeClock() {
   >({});
   const [adjustReason, setAdjustReason] = useState("");
   const [adjustSubmitting, setAdjustSubmitting] = useState(false);
+  const [timesheetRefresh, setTimesheetRefresh] = useState(0);
   // Trava os demais botões de ação do painel enquanto um envio está em
   // andamento, para clique repetido não duplicar aparelho, token, código
   // de PIN nem fechamento (mesmo problema corrigido no ajuste).
@@ -801,9 +802,12 @@ export default function HrTimeClock() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adjustOpen, company, adjustEmployeeId, adjustDate]);
 
-  const openAdjustmentFor = (summary: Summary) => {
-    setAdjustEmployeeId(summary.employee_id);
-    setAdjustDate(summary.work_date);
+  // Ajuste vale para qualquer dia: completo, pendente, folga ou sem
+  // registro (ex.: bateu ponto na folga). Motivo obrigatório e
+  // histórico auditado no modal/RPC, mesmo com os 4 registros.
+  const openAdjustmentFor = (day: Pick<Summary, "employee_id" | "work_date">) => {
+    setAdjustEmployeeId(day.employee_id);
+    setAdjustDate(day.work_date);
     setAdjustReason("");
     setAdjustOpen(true);
   };
@@ -852,6 +856,7 @@ export default function HrTimeClock() {
         }
       }
       toast({ title: "Ajuste registrado com auditoria" });
+      setTimesheetRefresh((v) => v + 1);
       setAdjustOpen(false);
       setAdjustReason("");
       void loadTimeClock();
@@ -1084,6 +1089,7 @@ export default function HrTimeClock() {
                       <TableHead>Trabalhado</TableHead>
                       <TableHead>Atraso</TableHead>
                       <TableHead>Hora extra</TableHead>
+                      {canManage && <TableHead>Ação</TableHead>}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -1166,12 +1172,27 @@ export default function HrTimeClock() {
                                 ? `${formatMinutes(summary.overtime_minutes)} (${summary.overtime_pay_mode === "bank" ? "banco" : "dinheiro"})`
                                 : "—"}
                             </TableCell>
+                            {canManage && (
+                              <TableCell>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() =>
+                                    openAdjustmentFor(
+                                      summary ?? { employee_id: employee.id, work_date: rangeStart },
+                                    )
+                                  }
+                                >
+                                  Ajustar
+                                </Button>
+                              </TableCell>
+                            )}
                           </TableRow>
                         );
                       })}
                     {!isSingleDay && filteredSummaries.length === 0 && (
                       <TableRow>
-                        <TableCell colSpan={9} className="text-center text-muted-foreground">
+                        <TableCell colSpan={canManage ? 10 : 9} className="text-center text-muted-foreground">
                           Nenhum registro de ponto neste período.
                         </TableCell>
                       </TableRow>
@@ -1220,8 +1241,9 @@ export default function HrTimeClock() {
                       <TableHead>Intervalo</TableHead>
                       <TableHead>Saída</TableHead>
                       <TableHead>Trabalhado</TableHead>
-                      <TableHead>Esperado</TableHead>
+                      <TableHead>Carga esperada</TableHead>
                       <TableHead>Extra</TableHead>
+                      {canManage && <TableHead>Ação</TableHead>}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -1263,11 +1285,18 @@ export default function HrTimeClock() {
                             ? `${formatMinutes(summary.overtime_minutes)} (${summary.overtime_pay_mode === "bank" ? "banco" : "dinheiro"})`
                             : "—"}
                         </TableCell>
+                        {canManage && (
+                          <TableCell>
+                            <Button size="sm" variant="outline" onClick={() => openAdjustmentFor(summary)}>
+                              Ajustar
+                            </Button>
+                          </TableCell>
+                        )}
                       </TableRow>
                     ))}
                     {filteredSummaries.length === 0 && (
                       <TableRow>
-                        <TableCell colSpan={9} className="text-center text-muted-foreground">
+                        <TableCell colSpan={canManage ? 10 : 9} className="text-center text-muted-foreground">
                           Sem resumo no período. Use "Recalcular resumo".
                         </TableCell>
                       </TableRow>
@@ -1343,15 +1372,29 @@ export default function HrTimeClock() {
                           )}
                         </TableCell>
                         <TableCell>
-                          {punch.is_voided ? (
-                            <Badge variant="destructive">Anulado</Badge>
-                          ) : punch.last_adjustment_reason ? (
-                            <span className="text-xs text-muted-foreground">
-                              {punch.last_adjustment_reason}
-                            </span>
-                          ) : (
-                            "—"
-                          )}
+                          <div className="flex flex-col items-start gap-1">
+                            {punch.is_voided ? (
+                              <Badge variant="destructive">Anulado</Badge>
+                            ) : punch.last_adjustment_reason ? (
+                              <span className="text-xs text-muted-foreground">
+                                {punch.last_adjustment_reason}
+                              </span>
+                            ) : null}
+                            {canManage && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() =>
+                                  openAdjustmentFor({
+                                    employee_id: punch.employee_id,
+                                    work_date: punch.work_date,
+                                  })
+                                }
+                              >
+                                Ajustar dia
+                              </Button>
+                            )}
+                          </div>
                         </TableCell>
                       </TableRow>
                     ))}
@@ -1697,7 +1740,18 @@ export default function HrTimeClock() {
           </TabsContent>
 
           <TabsContent value="timesheet" className="space-y-6">
-            <TimesheetPanel companyId={company.id} companyName={company.name} employees={employees} />
+            <TimesheetPanel
+              companyId={company.id}
+              companyName={company.name}
+              employees={employees}
+              refreshKey={timesheetRefresh}
+              onAdjustDay={
+                canManage
+                  ? (employeeId, workDate) =>
+                      openAdjustmentFor({ employee_id: employeeId, work_date: workDate })
+                  : undefined
+              }
+            />
           </TabsContent>
 
           <TabsContent value="time-bank" className="space-y-6">

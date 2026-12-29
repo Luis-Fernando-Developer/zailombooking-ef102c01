@@ -113,12 +113,18 @@ export function TimesheetPanel({
   companyName,
   employees,
   fixedEmployeeId,
+  onAdjustDay,
+  refreshKey = 0,
 }: {
   companyId: string;
   companyName: string;
   employees: TimesheetEmployee[];
   /** Funcionário logado vendo a própria folha: sem seletor. */
   fixedEmployeeId?: string;
+  /** Gestor: ajustar qualquer dia da folha, inclusive completo. */
+  onAdjustDay?: (employeeId: string, workDate: string) => void;
+  /** Incrementa após ajuste para recarregar sem perder filtro. */
+  refreshKey?: number;
 }) {
   const { toast } = useToast();
   const today = todaySaoPaulo();
@@ -290,7 +296,7 @@ export function TimesheetPanel({
     setLoading(false);
   }, [companyId, employeeId, start, end, toast]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); }, [load, refreshKey]);
 
   const employee = employees.find((e) => e.id === employeeId);
   const totals = useMemo(() => {
@@ -586,6 +592,7 @@ export function TimesheetPanel({
                   <TableHead>Noturno</TableHead>
                   <TableHead>Situação</TableHead>
                   <TableHead>Alertas</TableHead>
+                  {onAdjustDay && <TableHead>Ação</TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -662,6 +669,17 @@ export function TimesheetPanel({
                         );
                       })()}
                     </TableCell>
+                    {onAdjustDay && (
+                      <TableCell>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => onAdjustDay(employeeId, d.work_date)}
+                        >
+                          Ajustar
+                        </Button>
+                      </TableCell>
+                    )}
                   </TableRow>
                 ))}
               </TableBody>
