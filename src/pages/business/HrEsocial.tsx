@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { BusinessLayout } from "@/components/business/BusinessLayout";
 import { HrTabs } from "@/components/business/HrTabs";
+import { ImportEsocialHistoryDialog } from "@/components/business/ImportEsocialHistoryDialog";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -1274,7 +1275,7 @@ export default function HrEsocial() {
           ? [lastTransmission.protocol]
           : []),
         ...events
-          .filter((e) => e.batch_protocol && !e.receipt_number)
+          .filter((e) => e.batch_protocol && !e.receipt_number && e.origin !== "imported")
           .map((e) => String(e.batch_protocol)),
       ],
     ),
@@ -2146,6 +2147,7 @@ export default function HrEsocial() {
               </CardHeader>
               <CardContent className="px-4 sm:px-6 space-y-3">
                 <div className="flex flex-wrap items-center gap-3">
+                  <ImportEsocialHistoryDialog companyId={company.id} onImported={() => void loadCompanyData(company.id)} />
                   <Button
                     className="h-auto min-h-10 max-w-full whitespace-normal text-left"
                     disabled={
@@ -2294,6 +2296,9 @@ export default function HrEsocial() {
                         {event.transmitted_at ? ` · transmitido em ${formatDate(event.transmitted_at)}` : ""}
                         {event.receipt_number ? ` · recibo ${event.receipt_number}` : ""}
                         {event.batch_protocol ? ` · protocolo do lote ${event.batch_protocol}` : ""}
+                        {event.origin === "imported" ? " · importado do sistema anterior (não reenvia)" : ""}
+                        {event.external_event_id ? ` · id do evento ${event.external_event_id}` : ""}
+                        {event.import_notes ? ` · ${event.import_notes}` : ""}
                       </p>
                       {event.transmission_error && (
                         <p className="text-sm text-destructive">

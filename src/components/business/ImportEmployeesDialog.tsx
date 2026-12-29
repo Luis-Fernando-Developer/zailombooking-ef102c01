@@ -6,8 +6,8 @@ import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 import { Download, FileSpreadsheet, Upload, Undo2 } from "lucide-react";
 
-const COLUMNS = ["nome","cpf","email","telefone","papel","categoria","salario","admissao","escala","entrada","saida","intervalo_inicio","intervalo_fim","contrato","contrato_fim","dependentes","fgts","pis","nascimento","ferias_gozadas_ate","esocial_admissao_enviada"] as const;
-const EXAMPLE = ["Maria Silva","123.456.789-09","maria@empresa.com","11999990000","fixo","Barbeiro","2500,00","2024-03-01","5x2","08:00","17:00","12:00","13:00","indeterminado","","0","15000,00","12345678901","1990-05-10","2025-03-31","sim"];
+const COLUMNS = ["nome","cpf","email","telefone","papel","categoria","salario","admissao","escala","entrada","saida","intervalo_inicio","intervalo_fim","contrato","contrato_fim","dependentes","fgts","pis","nascimento","ferias_gozadas_ate","esocial_admissao_enviada","esocial_recibo","esocial_protocolo","esocial_data_transmissao"] as const;
+const EXAMPLE = ["Maria Silva","123.456.789-09","maria@empresa.com","11999990000","fixo","Barbeiro","2500,00","2024-03-01","5x2","08:00","17:00","12:00","13:00","indeterminado","","0","15000,00","12345678901","1990-05-10","2025-03-31","sim","1.2.202403.0000000000000000001","1.2.202403.000000","2024-03-01"];
 
 type RowError = { linha: number; nome: string; erros: string[] };
 type Result = { ok: boolean; total: number; validos: number; erros: RowError[]; importados: number; batch_id: string | null };
@@ -21,7 +21,7 @@ function normalizeRow(raw: Record<string, unknown>) {
   for (const col of COLUMNS) row[col] = byKey[col] ?? "";
   // salário brasileiro 2.500,00 -> 2500.00 ; data dd/mm/aaaa -> ISO
   for (const m of ["salario","fgts"] as const) if (row[m]) row[m] = row[m].replace(/[R$\s.]/g, "").replace(",", ".");
-  for (const f of ["admissao","contrato_fim","nascimento","ferias_gozadas_ate"] as const) {
+  for (const f of ["admissao","contrato_fim","nascimento","ferias_gozadas_ate","esocial_data_transmissao"] as const) {
     const d = row[f].match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
     if (d) row[f] = `${d[3]}-${d[2]}-${d[1]}`;
   }
@@ -141,7 +141,7 @@ export function ImportEmployeesDialog({ companyId, onImported }: { companyId: st
         <p className="text-xs text-muted-foreground">
           Colunas: nome, cpf, email, telefone, papel (fixo ou autônomo), categoria
           (precisa já existir), salario, admissao, escala (5x2 ou 12x36), entrada,
-          saida, intervalo_inicio, intervalo_fim, contrato, contrato_fim, dependentes, fgts (saldo), pis, nascimento, ferias_gozadas_ate (último período já quitado) e esocial_admissao_enviada (sim se o S-2200 já foi transmitido). Sócio/dono continua em Sócios.
+          saida, intervalo_inicio, intervalo_fim, contrato, contrato_fim, dependentes, fgts (saldo), pis, nascimento, ferias_gozadas_ate (último período já quitado) e esocial_admissao_enviada (sim se o S-2200 já foi transmitido), esocial_recibo, esocial_protocolo e esocial_data_transmissao do S-2200. Sócio/dono continua em Sócios.
         </p>
 
         {result && (
