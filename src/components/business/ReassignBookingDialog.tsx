@@ -3,6 +3,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { supabase } from "@/lib/supabaseClient";
+import { reallocateBooking } from "@/lib/reallocateBooking";
 import { useToast } from "@/hooks/use-toast";
 import { Loader2, UserCheck, AlertCircle } from "lucide-react";
 
@@ -135,7 +136,6 @@ export function ReassignBookingDialog({
     if (!selectedId) return;
     setSaving(true);
     try {
-      const selectedEmployee = candidates.find((candidate) => candidate.id === selectedId);
       const { data: ok, error: gateErr } = await supabase.rpc("is_slot_available", {
         p_company: companyId,
         p_employee: selectedId,
@@ -154,29 +154,9 @@ export function ReassignBookingDialog({
         return;
       }
 
-      const previous = { ...booking };
-      const { error } = await supabase
-        .from("bookings")
-        .update({ employee_id: selectedId })
-        .eq("id", booking.id);
-      if (error) throw error;
-
-      const current = {
-        ...booking,
-        employee_id: selectedId,
-        employee: selectedEmployee ? { name: selectedEmployee.name } : booking.employee,
-      };
-
-      await supabase.from("booking_history").insert({
-        booking_id: booking.id,
-        change_type: "reallocation",
-        old_data: previous,
-        new_data: current,
-      });
-
-      supabase.functions.invoke("notify-booking-change", {
-        body: { booking_id: booking.id, change_type: "reallocation", previous, current },
-      }).catch((err) => console.error("notify failed", err));
+      // Caminho único no servidor: divisão do Pay/comissão/repasse
+      // acompanham quem atende; falha no Pay não realoca.
+      await reallocateBooking({ booking_id: booking.id, new_employee_id: selectedId });
 
       toast({
         title: "Realocado",

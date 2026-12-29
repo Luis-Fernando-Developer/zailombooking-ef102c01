@@ -10,6 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { supabase } from "@/lib/supabaseClient";
 import { cancelBookingWithRefund } from "@/lib/refundStatus";
+import { reallocateBooking } from "@/lib/reallocateBooking";
 import { useToast } from "@/hooks/use-toast";
 import { getAvailability, filterBookableProfessionals } from "@/lib/api/availability";
 
@@ -244,27 +245,16 @@ export function ReallocateDialog({
     end_time: string;
     employee_id: string;
   }) {
-    const old = { ...booking };
-    const { data: updated, error: updErr } = await supabase
-      .from("bookings")
-      .update(payload)
-      .eq("id", booking.id)
-      .select()
-      .single();
-    if (updErr) throw updErr;
-
-    await supabase.from("booking_history").insert({
+    // Caminho único no servidor (troca e reagendamento): divisão do
+    // Pay/comissão/repasse acompanham quem atende; falha no Pay não
+    // realoca nem reagenda. Histórico e aviso saem do servidor.
+    await reallocateBooking({
       booking_id: booking.id,
-      changed_by: currentUser?.id,
-      change_type: "reallocation",
-      old_data: old,
-      new_data: updated,
+      new_employee_id: payload.employee_id,
+      booking_date: payload.booking_date,
+      start_time: payload.start_time,
+      end_time: payload.end_time,
     });
-
-    supabase.functions.invoke("notify-booking-change", {
-      body: { booking_id: booking.id, change_type: "reallocation", previous: old, current: updated },
-    }).catch((err) => console.error("notify failed", err));
-
   }
 
   async function checkSlotViaAvailability(params: {

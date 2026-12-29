@@ -304,6 +304,10 @@ async function requestJson(
       unsupported_currency: "A moeda desta cobrança não é aceita no pagamento online. Nenhum pagamento foi confirmado.",
       unsupported_method: "Este método de pagamento não é aceito para esta cobrança. Escolha outro método.",
       invalid_split: "A divisão de valores desta cobrança é inválida. Nenhum pagamento foi confirmado.",
+      split_reallocation_not_allowed: "O Zailom Pay não permite trocar a divisão desta cobrança no estado atual dela.",
+      reallocate_split_not_allowed: "O Zailom Pay não permite trocar a divisão desta cobrança no estado atual dela.",
+      insufficient_balance_for_reallocation: "O saldo de quem recebeu ainda não cobre a transferência da divisão para o novo profissional (pode já ter sido sacado).",
+      insufficient_balance_for_split_reallocation: "O saldo de quem recebeu ainda não cobre a transferência da divisão para o novo profissional (pode já ter sido sacado).",
       split_mismatch: "A divisão de valores não fecha com o total desta cobrança. Nenhum pagamento foi confirmado.",
       split_amount_too_small: "O valor é pequeno demais para dividir entre os recebedores. Nenhum pagamento foi confirmado.",
       invalid_return_url: "O endereço de retorno desta cobrança é inválido. Nenhum pagamento foi confirmado.",
@@ -527,6 +531,67 @@ export async function refundZailomPayCharge(
       : null,
     raw: refund,
   };
+}
+
+export interface ZailomPaySplitSide {
+  participant_id: string | null;
+  recipient_id: string | null;
+  /** Valor em reais (não centavos). */
+  amount: number;
+}
+
+/**
+ * Realocação de quem atende: troca a divisão de uma cobrança já criada
+ * (pendente ou paga) sem tocar na taxa da Zailom.
+ * Contrato com o Pay:
+ *   POST /v1/charges/{charge_id}/reallocate-split
+ *   Authorization: Bearer <chave do produto>
+ *   Body: { idempotency_key, company: {participant_id, recipient_id, amount},
+ *           autonomous: {participant_id, recipient_id, amount} | null }
+ *   amount em reais; company.amount + (autonomous?.amount ?? 0) + taxa
+ *   original = total da cobrança (a taxa fica intacta no Pay).
+ * Repetir com a mesma idempotency_key devolve o mesmo resultado, sem
+ * mover saldo duas vezes. Qualquer 2xx é sucesso; erro vira
+ * ZailomPayError em português e quem chamou NÃO realoca.
+ */
+export async function reallocateZailomPaySplit(
+  config: ZailomPayConfig,
+  input: {
+    chargeId: string;
+    idempotencyKey: string;
+    company: ZailomPaySplitSide;
+    autonomous: ZailomPaySplitSide | null;
+  },
+  fetchImpl: FetchLike = fetch,
+  timeoutMs = 15000,
+): Promise<Record<string, any>> {
+  if (!input.chargeId.trim()) {
+    throw new ZailomPayError("Este pagamento online não tem cobrança vinculada no Zailom Pay, então a divisão não pôde ser transferida para o novo profissional.", 422, "charge_not_found");
+  }
+  const side = (s: ZailomPaySplitSide) => ({
+    participant_id: s.participant_id ?? null,
+    recipient_id: s.recipient_id ?? null,
+    amount: round2(s.amount),
+  });
+  return await requestJson(
+    fetchImpl,
+    `${config.apiUrl}/v1/charges/${encodeURIComponent(input.chargeId)}/reallocate-split`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${config.apiKey}`,
+        "Content-Type": "application/json",
+        "Idempotency-Key": input.idempotencyKey,
+      },
+      body: JSON.stringify({
+        idempotency_key: input.idempotencyKey,
+        company: side(input.company),
+        autonomous: input.autonomous ? side(input.autonomous) : null,
+      }),
+    },
+    timeoutMs,
+    { surfacePayMessage: true },
+  );
 }
 
 /**

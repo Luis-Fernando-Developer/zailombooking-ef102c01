@@ -87,3 +87,8 @@ verify_jwt = false
 # atualizar agora exige login/permissao e cron exige x-cron-secret.
 [functions.instagram-feed]
 verify_jwt = false
+
+# booking-reallocate: realocação quem atende recebe (split Pay antes de
+# trocar employee_id); JWT do usuário obrigatório.
+[functions.booking-reallocate]
+verify_jwt = true

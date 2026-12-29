@@ -14,6 +14,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { supabase } from "@/lib/supabaseClient";
+import { reallocateBooking } from "@/lib/reallocateBooking";
 import { useToast } from "@/hooks/use-toast";
 import {
   DEFAULT_INTERVAL_CONFLICT_MESSAGE,
@@ -634,24 +635,13 @@ export function IntervalConflictAlerts({ companyId, slug }: IntervalConflictAler
           return;
         }
       }
-      const previous = { ...item.affected };
-      const { error } = await supabase
-        .from("bookings")
-        .update({ booking_date: input.date, booking_time: start })
-        .eq("id", item.affected.id);
-      if (error) throw error;
-      const current = { ...item.affected, booking_date: input.date, booking_time: start };
-      await supabase.from("booking_history").insert({
+      // Mesmo caminho único do servidor (histórico/aviso lá dentro).
+      await reallocateBooking({
         booking_id: item.affected.id,
-        change_type: "reschedule",
-        old_data: previous,
-        new_data: current,
+        new_employee_id: item.employeeId,
+        booking_date: input.date,
+        start_time: `${input.date}T${start}`,
       });
-      supabase.functions
-        .invoke("notify-booking-change", {
-          body: { booking_id: item.affected.id, change_type: "reschedule", previous, current },
-        })
-        .catch((err) => console.error("notify failed", err));
       await recordDecision(item, "rescheduled", {
         new_booking_date: input.date,
         new_start_time: start,
@@ -764,29 +754,9 @@ export function IntervalConflictAlerts({ companyId, slug }: IntervalConflictAler
           return;
         }
       }
-      const selected = candidates[item.affected.id]?.list.find((c) => c.id === selectedId);
-      const previous = { ...item.affected };
-      const { error } = await supabase
-        .from("bookings")
-        .update({ employee_id: selectedId })
-        .eq("id", item.affected.id);
-      if (error) throw error;
-      const current = {
-        ...item.affected,
-        employee_id: selectedId,
-        employee: selected ? { name: selected.name } : item.affected.employee,
-      };
-      await supabase.from("booking_history").insert({
-        booking_id: item.affected.id,
-        change_type: "reallocation",
-        old_data: previous,
-        new_data: current,
-      });
-      supabase.functions
-        .invoke("notify-booking-change", {
-          body: { booking_id: item.affected.id, change_type: "reallocation", previous, current },
-        })
-        .catch((err) => console.error("notify failed", err));
+      // Caminho único no servidor: divisão do Pay/comissão/repasse
+      // acompanham quem atende; falha no Pay não realoca.
+      await reallocateBooking({ booking_id: item.affected.id, new_employee_id: selectedId });
       await recordDecision(item, "reassigned", { new_employee_id: selectedId });
       toast({ title: "Realocado", description: "Agendamento passado para o outro profissional." });
       await load();
