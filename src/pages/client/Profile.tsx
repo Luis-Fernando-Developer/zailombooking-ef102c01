@@ -64,7 +64,7 @@ export default function ClientProfile() {
     city: "",
     state: "",
     zip_code: "",
-    accepts_marketing: true
+    accepts_marketing: false
   });
 
   useEffect(() => {
@@ -122,7 +122,7 @@ export default function ClientProfile() {
         city: "",
         state: "",
         zip_code: "",
-        accepts_marketing: true
+        accepts_marketing: Boolean((clientData as any).marketing_whatsapp_opt_in)
       });
     } catch (error) {
       console.error("Error fetching data:", error);
@@ -170,7 +170,9 @@ export default function ClientProfile() {
           email: formData.email.trim(),
           phone: formData.phone.trim() || null,
           cpf: cleanedCpf,
-          birth_date: (() => { const m=formData.birth_date.match(/^(\d{2})\/(\d{2})\/(\d{4})$/); return m ? `${m[3]}-${m[2]}-${m[1]}` : null; })()
+          birth_date: (() => { const m=formData.birth_date.match(/^(\d{2})\/(\d{2})\/(\d{4})$/); return m ? `${m[3]}-${m[2]}-${m[1]}` : null; })(),
+          marketing_whatsapp_opt_in: formData.accepts_marketing,
+          marketing_whatsapp_opt_in_at: formData.accepts_marketing ? ((client as any).marketing_whatsapp_opt_in && (client as any).marketing_whatsapp_opt_in_at ? (client as any).marketing_whatsapp_opt_in_at : new Date().toISOString()) : null
         })
         .eq('id', client.id);
 
@@ -483,7 +485,7 @@ export default function ClientProfile() {
                     <div className="flex items-center justify-between">
                       <div className="space-y-1">
                         <h4 className="font-bold">Comunicações de Marketing</h4>
-                        <p className="text-sm text-muted-foreground">Receba ofertas exclusivas e lembretes por email.</p>
+                        <p className="text-sm text-muted-foreground">Receba ofertas e campanhas da empresa no WhatsApp. Desligado, você só recebe avisos do seu agendamento.</p>
                       </div>
                       <Switch
                         checked={formData.accepts_marketing}

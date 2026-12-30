@@ -166,14 +166,16 @@ function BirthdayCard({ companyId }: { companyId: string }) {
       <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
         <DialogHeader><DialogTitle>Aniversariantes de {monthName} ({clients.length})</DialogTitle></DialogHeader>
         <div className="space-y-4">
-          {clients.length === 0 ? <p className="text-sm text-muted-foreground">Nenhum cliente com aniversário neste mês. Cadastre a data em Clientes, no formato DD/MM/AAAA.</p> :
+          {clients.length === 0 ? <p className="text-sm text-muted-foreground">Nenhum cliente com aniversário neste mês. Cadastre a data em Clientes, no formato DD/MM/AAAA.</p> : <>
+          <p className="text-sm text-muted-foreground">{clients.filter((c: any) => c.marketing_whatsapp_opt_in && c.phone).length} de {clients.length} aniversariante(s) autorizado(s) para campanhas no WhatsApp. Quem não autorizou fica travado aqui — a autorização é marcada em Clientes, ao editar o cliente.</p>
           <div className="space-y-2">{clients.map((c: any) => {
             const eligible = Boolean(c.marketing_whatsapp_opt_in && c.phone);
-            return <label key={c.id} className="flex items-center gap-3 rounded-lg border p-3">
-              <input type="checkbox" disabled={!eligible} checked={selected.includes(c.id)} onChange={(e) => setSelected(e.target.checked ? [...selected, c.id] : selected.filter((id) => id !== c.id))} />
-              <span className="min-w-0 flex-1"><span className="block font-medium truncate">{c.name}</span><span className="block text-xs text-muted-foreground">Aniversário {String(c.birth_date).split("-").reverse().join("/")}{eligible ? "" : " • sem opt-in/telefone para WhatsApp"}</span></span>
+            const reason = eligible ? "Autorizado para campanhas no WhatsApp" : !c.phone ? "Sem telefone/WhatsApp cadastrado — cadastre em Clientes > Editar para liberar" : "Sem autorização para campanhas no WhatsApp — marque a autorização em Clientes > Editar para liberar";
+            return <label key={c.id} className={`flex items-center gap-3 rounded-lg border p-3 ${eligible ? "cursor-pointer" : "cursor-not-allowed opacity-70"}`}>
+              <input type="checkbox" className="h-5 w-5 shrink-0 accent-emerald-600" disabled={!eligible} checked={selected.includes(c.id)} onChange={(e) => setSelected(e.target.checked ? [...selected, c.id] : selected.filter((id) => id !== c.id))} />
+              <span className="min-w-0 flex-1"><span className="block font-medium truncate">{c.name}</span><span className="block text-xs text-muted-foreground">Aniversário {String(c.birth_date).split("-").reverse().join("/")}</span><span className={`block text-xs mt-0.5 ${eligible ? "text-emerald-600" : "text-amber-600"}`}>{reason}</span></span>
             </label>;
-          })}</div>}
+          })}</div></>}
           <div>
             <p className="text-sm font-medium mb-2">Campanha para disparo</p>
             {campaigns.length === 0 ? <p className="text-sm text-muted-foreground">Nenhuma campanha de marketing configurada e aprovada para WhatsApp. Configure e aprove uma campanha em Marketing para liberar o disparo.</p> :
@@ -181,7 +183,7 @@ function BirthdayCard({ companyId }: { companyId: string }) {
             <p className="text-xs text-muted-foreground mt-2">Só aparecem campanhas já configuradas e aprovadas. O envio respeita opt-in e não repete quem já recebeu esta campanha.</p>
           </div>
         </div>
-        <DialogFooter><Button variant="outline" onClick={() => setOpen(false)}>Fechar</Button><Button disabled={!campaignId || !selected.length || sending} onClick={send}><Send className="w-4 h-4 mr-2" />{sending ? "Enviando..." : `Enviar para ${selected.length}`}</Button></DialogFooter>
+        <DialogFooter><Button variant="outline" onClick={() => setOpen(false)}>Fechar</Button><Button disabled={!campaignId || !selected.length || sending} onClick={send}><Send className="w-4 h-4 mr-2" />{sending ? "Enviando..." : selected.length ? `Enviar para ${selected.length}` : "Nenhum aniversariante autorizado"}</Button></DialogFooter>
       </DialogContent>
     </Dialog>
   </>;

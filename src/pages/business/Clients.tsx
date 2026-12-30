@@ -26,7 +26,7 @@ export default function BusinessClients() {
   const [accessLoadingId, setAccessLoadingId] = useState<string | null>(null);
   const [deletingClientId, setDeletingClientId] = useState<string | null>(null);
   const [deletionRequests,setDeletionRequests]=useState<any[]>([]);
-  const [form, setForm] = useState({ name: "", email: "", phone: "", cpf: "", birth_date: "" });
+  const [form, setForm] = useState({ name: "", email: "", phone: "", cpf: "", birth_date: "", marketing_whatsapp_opt_in: false });
 
   useEffect(() => { load(); }, [slug]);
 
@@ -44,7 +44,7 @@ export default function BusinessClients() {
 
       const { data, error } = await supabase
         .from("clients")
-        .select("id,name,email,phone,cpf,birth_date,marketing_whatsapp_opt_in,user_id,created_at")
+        .select("id,name,email,phone,cpf,birth_date,marketing_whatsapp_opt_in,marketing_whatsapp_opt_in_at,user_id,created_at")
         .eq("company_id", c.id)
         .order("name", { ascending: true });
       if (error) throw error;
@@ -73,13 +73,13 @@ export default function BusinessClients() {
 
   function openNew() {
     setEditing(null);
-    setForm({ name: "", email: "", phone: "", cpf: "", birth_date: "" });
+    setForm({ name: "", email: "", phone: "", cpf: "", birth_date: "", marketing_whatsapp_opt_in: false });
     setDialogOpen(true);
   }
 
   function openEdit(client: any) {
     setEditing(client);
-    setForm({ name: client.name || "", email: client.email || "", phone: client.phone || "", cpf: client.cpf ? formatCPF(client.cpf) : "", birth_date: client.birth_date ? client.birth_date.split("-").reverse().join("/") : "" });
+    setForm({ name: client.name || "", email: client.email || "", phone: client.phone || "", cpf: client.cpf ? formatCPF(client.cpf) : "", birth_date: client.birth_date ? client.birth_date.split("-").reverse().join("/") : "", marketing_whatsapp_opt_in: Boolean(client.marketing_whatsapp_opt_in) });
     setDialogOpen(true);
   }
 
@@ -94,6 +94,7 @@ export default function BusinessClients() {
       if (!m || !d || d.getDate() !== Number(m[1]) || d.getMonth() !== Number(m[2]) - 1 || d > new Date()) { toast({ title: "Data de aniversário inválida", description: "Use o formato DD/MM/AAAA.", variant: "destructive" }); return; }
       birthDate = `${m[3]}-${m[2]}-${m[1]}`;
     }
+    if (form.marketing_whatsapp_opt_in && !form.phone.trim()) { toast({ title: "Telefone necessário", description: "Para autorizar campanhas no WhatsApp, cadastre o telefone/WhatsApp do cliente.", variant: "destructive" }); return; }
     setSaving(true);
     try {
       const payload = {
@@ -102,6 +103,8 @@ export default function BusinessClients() {
         phone: form.phone.trim() || null,
         cpf,
         birth_date: birthDate,
+        marketing_whatsapp_opt_in: form.marketing_whatsapp_opt_in,
+        marketing_whatsapp_opt_in_at: form.marketing_whatsapp_opt_in ? (editing?.marketing_whatsapp_opt_in && editing?.marketing_whatsapp_opt_in_at ? editing.marketing_whatsapp_opt_in_at : new Date().toISOString()) : null,
       };
       if (editing) {
         const { error } = await supabase.from("clients").update(payload).eq("id", editing.id).eq("company_id", company.id);
@@ -221,7 +224,7 @@ export default function BusinessClients() {
 
               return (
                 <div key={client.id} className="rounded-lg border p-4 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-                  <div className="flex items-start gap-3 min-w-0"><div className="rounded-full bg-primary/10 p-2"><UserRound className="w-5 h-5 text-primary" /></div><div className="min-w-0"><p className="font-semibold">{client.name || "Sem nome"}</p><div className="mt-2 flex flex-col gap-1 text-sm text-muted-foreground sm:flex-row sm:gap-4"><span className="inline-flex items-center gap-1"><Mail className="w-3.5 h-3.5" />{client.email || "Sem e-mail"}</span><span className="inline-flex items-center gap-1"><Phone className="w-3.5 h-3.5" />{client.phone || "Sem telefone"}</span><span className="inline-flex items-center gap-1"><CalendarDays className="w-3.5 h-3.5" />{client.birth_date ? `Aniversário ${client.birth_date.split("-").reverse().join("/")}` : "Sem aniversário"}</span></div><div className="mt-2 text-xs"><span className={hasIdentity ? "text-amber-500" : "text-muted-foreground"}>{hasIdentity ? "Identidade criada · acesso contextual" : "Sem acesso ao sistema"}</span></div></div></div>
+                  <div className="flex items-start gap-3 min-w-0"><div className="rounded-full bg-primary/10 p-2"><UserRound className="w-5 h-5 text-primary" /></div><div className="min-w-0"><p className="font-semibold">{client.name || "Sem nome"}</p><div className="mt-2 flex flex-col gap-1 text-sm text-muted-foreground sm:flex-row sm:gap-4"><span className="inline-flex items-center gap-1"><Mail className="w-3.5 h-3.5" />{client.email || "Sem e-mail"}</span><span className="inline-flex items-center gap-1"><Phone className="w-3.5 h-3.5" />{client.phone || "Sem telefone"}</span><span className="inline-flex items-center gap-1"><CalendarDays className="w-3.5 h-3.5" />{client.birth_date ? `Aniversário ${client.birth_date.split("-").reverse().join("/")}` : "Sem aniversário"}</span></div><div className="mt-2 text-xs flex flex-wrap gap-x-3 gap-y-1"><span className={hasIdentity ? "text-amber-500" : "text-muted-foreground"}>{hasIdentity ? "Identidade criada · acesso contextual" : "Sem acesso ao sistema"}</span><span className={client.marketing_whatsapp_opt_in && client.phone ? "text-emerald-600" : "text-muted-foreground"}>{client.marketing_whatsapp_opt_in && client.phone ? "Campanhas no WhatsApp: autorizado" : "Campanhas no WhatsApp: não autorizado"}</span></div></div></div>
                   <div className="flex flex-wrap gap-2">
                     {canEdit && <Button variant="outline" onClick={() => openEdit(client)}><Pencil className="w-4 h-4 mr-2" />Editar</Button>}
                     {canEdit && <Button variant="neon" disabled={accessBusy} onClick={() => requestClientAccess(client)}><KeyRound className="w-4 h-4 mr-2" />{accessBusy ? "Enviando..." : hasIdentity ? "Enviar acesso" : "Criar acesso"}</Button>}
@@ -241,6 +244,7 @@ export default function BusinessClients() {
             <div><Label>Nome</Label><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
             <div><Label>E-mail</Label><Input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3"><div><Label>Telefone</Label><Input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></div><div><Label>CPF *</Label><Input inputMode="numeric" placeholder="000.000.000-00" value={form.cpf} onChange={(e) => setForm({ ...form, cpf: formatCPF(e.target.value) })} /></div></div><div><Label>Data de aniversário</Label><Input inputMode="numeric" placeholder="DD/MM/AAAA" maxLength={10} value={form.birth_date} onChange={(e) => { const v=e.target.value.replace(/\D/g,"").slice(0,8); setForm({ ...form, birth_date: v.replace(/(\d{2})(\d)/,"$1/$2").replace(/(\d{2})\/(\d{2})(\d)/,"$1/$2/$3") }); }} /><p className="text-xs text-muted-foreground mt-1">Formato DD/MM/AAAA. Usada para aniversariantes do mês no Dashboard.</p></div>
+            <label className="flex items-start gap-3 rounded-lg border p-3 cursor-pointer"><input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-emerald-600" checked={form.marketing_whatsapp_opt_in} onChange={(e) => setForm({ ...form, marketing_whatsapp_opt_in: e.target.checked })} /><span><span className="block text-sm font-medium">Cliente autorizou receber campanhas no WhatsApp</span><span className="block text-xs text-muted-foreground mt-0.5">Marque somente com a autorização do cliente. Sem isso, ele não pode ser selecionado nos disparos de campanha (inclusive aniversariantes do Dashboard). Avisos do agendamento continuam normalmente.</span></span></label>
           </div>
           <DialogFooter><Button variant="outline" onClick={() => setDialogOpen(false)}>Cancelar</Button><Button variant="neon" disabled={saving} onClick={save}>{saving ? "Salvando..." : "Salvar"}</Button></DialogFooter>
         </DialogContent>
