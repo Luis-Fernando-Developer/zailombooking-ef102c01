@@ -238,6 +238,12 @@ serve(async (req) => {
       }
     }
 
+    // Suspensão/limite: pagamento online bloqueado no servidor, sem vazar motivo.
+    const { data: bookingGate, error: bookingGateError } = await supabaseClient.rpc('public_booking_gate', { _company_id: companyId })
+    if (bookingGateError || bookingGate?.allowed !== true) {
+      throw new UserError(bookingGate?.message || 'Não temos datas disponíveis no momento.', 409)
+    }
+
     // O checkout web envia payer explicitamente. O Agent/API pode enviar apenas
     // booking_id; nesse caso, resolve os dados do pagador pelo cliente do agendamento.
     let resolvedPayer = payer && typeof payer === 'object' ? { ...payer } : {}

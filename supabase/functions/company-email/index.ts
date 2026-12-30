@@ -105,7 +105,7 @@ Deno.serve(async (req) => {
     const { data: quota, error: qErr } = await db.rpc("reserve_email_send", { p_company: companyId, p_kind: kind, p_own_provider: !!own });
     if (qErr) throw new Error("Nao foi possivel conferir a cota de e-mail.");
     if (!quota?.allowed) {
-      await db.from("email_send_log").insert({ company_id: companyId, kind, recipient: to, recipient_email: to, subject, status: "blocked_quota", dedupe_key: dedupe ?? null, error: "Cota mensal atingida e excedente nao autorizado." });
+      await db.from("email_send_log").insert({ company_id: companyId, kind, recipient: to, recipient_email: to, subject, status: "blocked_quota", dedupe_key: dedupe ?? null, error: quota?.reason === "subscription_suspended" ? "Envios pausados: assinatura suspensa." : "Cota mensal atingida e excedente nao autorizado." });
       return { blocked: true, quota };
     }
     let footer = "";
