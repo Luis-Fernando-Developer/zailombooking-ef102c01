@@ -112,6 +112,17 @@ function InconsistencyAlert({ companyId, companySlug }: { companyId: string; com
 }
 
 
+
+async function campaignErrorMessage(e: any): Promise<string> {
+  try {
+    const body = await e?.context?.clone?.().json?.();
+    if (body?.message) return String(body.message);
+    if (body?.error && !/non-2xx/i.test(String(body.error))) return String(body.error);
+  } catch { /* corpo não-JSON */ }
+  const msg = String(e?.message ?? "");
+  return msg && !/non-2xx/i.test(msg) ? msg : "O servidor recusou o envio sem detalhar o motivo. Confira a assinatura e o WhatsApp conectado e tente de novo.";
+}
+
 function BirthdayCard({ companyId }: { companyId: string }) {
   const { toast } = useToast();
   const [clients, setClients] = useState<any[]>([]);
@@ -146,9 +157,10 @@ function BirthdayCard({ companyId }: { companyId: string }) {
       const { data, error } = await supabase.functions.invoke("whatsapp-integration", { body: { company_id: companyId, action: "broadcast", campaign_id: campaignId, audience: "birthday_month", client_ids: selected } });
       if (error) throw error;
       if (data?.error) throw new Error(data.message || data.error);
+      if (!(data?.sent > 0)) throw new Error(data?.message || "Nenhuma mensagem foi enviada. Confira a assinatura, o WhatsApp conectado e a autorização dos clientes.");
       toast({ title: "Campanha de aniversário enviada", description: `Enviados: ${data?.sent ?? 0} • Falhas: ${data?.failed ?? 0} • Sem opt-in/já enviados: ${data?.skipped ?? 0}` });
       setOpen(false);
-    } catch (e: any) { toast({ title: "Não foi possível enviar", description: e.message, variant: "destructive" }); }
+    } catch (e: any) { toast({ title: "Não foi possível enviar", description: await campaignErrorMessage(e), variant: "destructive" }); }
     finally { setSending(false); }
   }
   return <>

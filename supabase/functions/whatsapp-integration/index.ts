@@ -512,11 +512,11 @@ serve(async (req) => {
     );
 
     const authHeader = req.headers.get("Authorization");
-    if (!authHeader) return json({ error: "Missing Authorization header" }, 401);
+    if (!authHeader) return json({ error: "unauthorized", message: "Sessão expirada. Entre novamente para enviar." }, 401);
     const { data: { user }, error: authError } = await supabase.auth.getUser(
       authHeader.replace("Bearer ", ""),
     );
-    if (authError || !user) return json({ error: "Unauthorized" }, 401);
+    if (authError || !user) return json({ error: "unauthorized", message: "Sessão expirada ou inválida. Entre novamente para enviar." }, 401);
 
     const body = await req.json().catch(() => ({}));
     const { action, company_id } = body ?? {};
@@ -526,7 +526,7 @@ serve(async (req) => {
     const { data: perm } = await supabase.rpc("user_belongs_to_company", {
       _user_id: user.id, _company_id: company_id,
     });
-    if (perm === false) return json({ error: "Forbidden" }, 403);
+    if (perm === false) return json({ error: "forbidden", message: "Você não tem acesso a esta empresa para enviar campanhas." }, 403);
 
     // ---------- LIST PROVIDERS -------------------------------------------
     if (action === "list-providers") {
@@ -1165,6 +1165,7 @@ serve(async (req) => {
       let recipients: string[] = Array.isArray(body.recipients) ? body.recipients : [];
       let campaignId: string | null = null;
       let skippedCampaign = 0;
+      let sentPhones = new Set<string>();
       if (body.campaign_id) {
         campaignId = String(body.campaign_id);
         const { data: camp } = await supabase.from("marketing_campaigns")
@@ -1182,7 +1183,7 @@ serve(async (req) => {
           supabase.from("company_leads").select("name,phone").eq("company_id", company_id).eq("consent", true).not("phone", "is", null),
           supabase.from("marketing_campaign_whatsapp_sends").select("phone").eq("campaign_id", campaignId).eq("status", "sent"),
         ]);
-        const sentPhones = new Set((already ?? []).map((r: any) => String(r.phone).replace(/\D/g, "")));
+        sentPhones = new Set((already ?? []).map((r: any) => String(r.phone).replace(/\D/g, "")));
         let eligibleClients = optClients ?? [];
         let eligibleLeads = optLeads ?? [];
         if (body.audience === "birthday_month") {
@@ -1202,8 +1203,12 @@ serve(async (req) => {
         (body as any).__campaign_names = Object.fromEntries(byPhone);
         if (!recipients.length) return json({ success: true, sent: 0, failed: 0, skipped: skippedCampaign, message: "Nenhum cliente/lead com opt-in pendente para esta campanha." });
       }
-      if (!message) return json({ error: "message_required" }, 400);
-      if (recipients.length === 0) return json({ error: "no_recipients" }, 400);
+      if (!message) return json({ error: "message_required", message: "A campanha está sem mensagem de WhatsApp. Escreva a mensagem em Marketing e tente de novo." }, 400);
+      if (recipients.length === 0) return json({ error: "no_recipients", message: "Nenhum destinatário autorizado para esta campanha." }, 400);
+      const { data: billingStatus } = await supabase.rpc("company_billing_status", { _company_id: company_id });
+      if (["suspended", "blocked", "paused", "cancelled", "canceled"].includes(String(billingStatus))) {
+        return json({ error: "subscription_suspended", message: "Envios pausados: a assinatura da empresa está suspensa. Regularize o pagamento em Gerenciar Plano para voltar a enviar campanhas." }, 403);
+      }
 
       // Sincroniza o estado remoto antes de resolver a rota. Isso evita que
       // uma conexão já autenticada no WhatsApp permaneça localmente como
@@ -1252,7 +1257,7 @@ serve(async (req) => {
 
       // Resolve via RPC somente depois da sincronização.
       const { data: channel } = await supabase.rpc("resolve_whatsapp_channel", { p_company: company_id });
-      if (!channel || channel === "none") return json({ error: "channel_disabled" }, 400);
+      if (!channel || channel === "none") return json({ error: "channel_disabled", message: "Nenhum WhatsApp conectado para enviar. Conecte um número em Integrações > WhatsApp e tente de novo." }, 409);
 
       const results: Array<{ to: string; ok: boolean; error?: string }> = [];
       for (const raw of recipients) {
@@ -1323,7 +1328,7 @@ serve(async (req) => {
         }
       }
       const okCount = results.filter((r) => r.ok).length;
-      if (campaignId && results.length||sentPhones.size) {
+      if (campaignId && (results.length || sentPhones.size)) {
         await supabase.from("marketing_campaign_whatsapp_sends").upsert(
           results.map((r) => ({ campaign_id: campaignId, company_id, phone: r.to.replace(/\D/g, ""), status: r.ok ? "sent" : "failed", error: r.error ?? null })),
           { onConflict: "campaign_id,phone" },
@@ -1331,7 +1336,16 @@ serve(async (req) => {
         if(campaignId&&sentPhones.size){const  companyId=company_id;const{error:skippedError}=await  supabase.from("marketing_campaign_whatsapp_sends").upsert([...sentPhones].map((phone)=>({campaign_id:campaignId,company_id:companyId,phone,status:"skipped",error:"already_sent"})),{onConflict:"campaign_id,phone",ignoreDuplicates:true});if(skippedError)console.error("[broadcast]skipped-upsert",skippedError.message);
       }
       }
-      return json({ success: true, sent: okCount, failed: results.length - okCount, skipped: skippedCampaign, via: channel, results });
+      const failReason = results.find((r) => !r.ok)?.error;
+      const failMessages: Record<string, string> = {
+        message_limit_reached: "Limite de mensagens do plano atingido ou assinatura suspensa. Confira o plano em Gerenciar Plano.",
+        no_connected_instance: "Nenhum WhatsApp conectado para enviar. Conecte um número em Integrações > WhatsApp e tente de novo.",
+        instance_channel_disabled: "O WhatsApp conectado está com o canal de envio desativado. Ative em Integrações > WhatsApp.",
+        flow_not_configured: "O canal Flow não está configurado para esta empresa. Configure em Integrações ou conecte o WhatsApp direto.",
+        invalid_number: "Número de WhatsApp inválido no cadastro do cliente.",
+      };
+      return json({ success: okCount > 0, sent: okCount, failed: results.length - okCount, skipped: skippedCampaign, via: channel, results,
+        ...(okCount === 0 && failReason ? { message: failMessages[failReason] ?? `O WhatsApp recusou o envio: ${failReason}` } : {}) });
     }
 
 
