@@ -149,10 +149,14 @@ function BirthdayCard({ companyId }: { companyId: string }) {
     setSentCounts(counts);
   }, [companyId]);
   const load = useCallback(async () => {
-    const [{ data: rows }, { data: camps }] = await Promise.all([
+    // campaign_status não tem "completed": filtrar por ele invalida a
+    // consulta inteira (22P02) e a lista vinha vazia mesmo com campanha
+    // aprovada. Só valores reais do enum aqui.
+    const [{ data: rows }, { data: camps, error: campsError }] = await Promise.all([
       supabase.from("clients").select("id,name,phone,birth_date,marketing_whatsapp_opt_in").eq("company_id", companyId).not("birth_date", "is", null),
-      supabase.from("marketing_campaigns").select("id,name,status,placements,placement_config,start_at,end_at").eq("company_id", companyId).in("status", ["approved", "active", "scheduled", "ended", "completed"]),
+      supabase.from("marketing_campaigns").select("id,name,status,placements,placement_config,start_at,end_at").eq("company_id", companyId).in("status", ["approved", "active", "scheduled", "ended"]),
     ]);
+    if (campsError) console.error("[aniversariantes] campanhas:", campsError.message);
     const list = (rows || []).filter((c: any) => Number(String(c.birth_date).slice(5, 7)) === month)
       .sort((a: any, b: any) => String(a.birth_date).slice(8).localeCompare(String(b.birth_date).slice(8)));
     setClients(list);
