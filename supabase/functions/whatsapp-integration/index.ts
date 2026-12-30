@@ -1182,7 +1182,22 @@ serve(async (req) => {
       // uma conexão já autenticada no WhatsApp permaneça localmente como
       // "connecting" e seja descartada pelo disparo.
       const cred = await ensure();
-      if ("errorResp" in cred) return cred.errorResp;
+      if ("errorResp" in cred) {
+        // Mesmo sem credencial do wa-service, o motivo mostrado é o real:
+        // sem instância conectada ou assinatura suspensa vêm antes de
+        // qualquer conferência de campanha.
+        const { data: localConnected } = await supabase.from("whatsapp_instances")
+          .select("id").eq("company_id", company_id).eq("status", "connected").limit(1);
+        if (!localConnected?.length) {
+          return json({ error: "no_connected_instance", message: "Nenhum WhatsApp da empresa está conectado, então a campanha não foi enviada. Conecte um número em Integrações > WhatsApp e tente de novo." }, 409);
+        }
+        const { data: companyRow } = await supabase.from("companies")
+          .select("status").eq("id", company_id).maybeSingle();
+        if (["suspended", "blocked", "paused", "cancelled", "canceled"].includes(String(companyRow?.status))) {
+          return json({ error: "subscription_suspended", message: "Envios pausados: a assinatura da empresa está suspensa. Regularize o pagamento em Gerenciar Plano para voltar a enviar campanhas." }, 403);
+        }
+        return cred.errorResp;
+      }
       const { data: statusRows } = await supabase.from("whatsapp_instances")
         .select("id, wa_instance_id")
         .eq("company_id", company_id);
@@ -1230,22 +1245,46 @@ serve(async (req) => {
       if (!connectedRows?.length) {
         return json({ error: "no_connected_instance", message: "Nenhum WhatsApp da empresa está conectado, então a campanha não foi enviada. Conecte um número em Integrações > WhatsApp e tente de novo." }, 409);
       }
-      const { data: billingStatus } = await supabase.rpc("company_billing_status", { _company_id: company_id });
-      if (["suspended", "blocked", "paused", "cancelled", "canceled"].includes(String(billingStatus))) {
+      const { data: billingStatus, error: billingErr } = await supabase.rpc("company_billing_status", { _company_id: company_id });
+      let suspended = ["suspended", "blocked", "paused", "cancelled", "canceled"].includes(String(billingStatus));
+      if (billingErr) {
+        // RPC falhando não pode liberar envio de empresa suspensa nem
+        // esconder o motivo atrás da consulta da campanha: cai para o
+        // status gravado da empresa.
+        console.error("[broadcast] company_billing_status falhou", billingErr.code, billingErr.message);
+        const { data: companyRow } = await supabase.from("companies")
+          .select("status").eq("id", company_id).maybeSingle();
+        suspended = ["suspended", "blocked", "paused", "cancelled", "canceled"].includes(String(companyRow?.status));
+      }
+      if (suspended) {
         return json({ error: "subscription_suspended", message: "Envios pausados: a assinatura da empresa está suspensa. Regularize o pagamento em Gerenciar Plano para voltar a enviar campanhas." }, 403);
       }
       if (body.campaign_id) {
-        campaignId = String(body.campaign_id);
-        const { data: camp, error: campErr } = await supabase.from("marketing_campaigns")
-          .select("id,company_id,status,placements,placement_config,start_at,end_at,name,description")
+        campaignId = String(body.campaign_id).trim();
+        if (!UUID_RX.test(campaignId)) {
+          return json({ error: "campaign_not_found", message: "Campanha não encontrada nesta empresa. Atualize a página e escolha a campanha de novo." }, 404);
+        }
+        // select("*") + maybeSingle: lista de colunas divergente no banco
+        // vivo (ou .single() sem linha) virava campaign_lookup_failed mesmo
+        // com a campanha existindo, aprovada e com WhatsApp selecionado.
+        let { data: camp, error: campErr } = await supabase.from("marketing_campaigns")
+          .select("*")
           .eq("id", campaignId).eq("company_id", company_id).maybeSingle();
         if (campErr) {
-          console.error("[broadcast] consulta da campanha falhou", campErr.message);
-          return json({ error: "campaign_lookup_failed", message: "Não foi possível conferir a campanha agora. Tente enviar de novo em instantes." }, 502);
+          console.error("[broadcast] consulta da campanha falhou", campErr.code, campErr.message, campErr.details, campErr.hint);
+          const retry = await supabase.from("marketing_campaigns")
+            .select("id,company_id,status,name,description")
+            .eq("id", campaignId).eq("company_id", company_id).maybeSingle();
+          camp = retry.data;
+          campErr = retry.error;
+          if (campErr) {
+            console.error("[broadcast] reconsulta da campanha falhou", campErr.code, campErr.message, campErr.details, campErr.hint);
+            return json({ error: "campaign_lookup_failed", message: `Não foi possível conferir a campanha agora (${campErr.message}). Tente enviar de novo em instantes.` }, 502);
+          }
         }
         if (!camp) return json({ error: "campaign_not_found", message: "Campanha não encontrada nesta empresa. Atualize a página e escolha a campanha de novo." }, 404);
         if (!["approved", "active"].includes(camp.status)) return json({ error: "campaign_not_approved", message: "A campanha precisa estar aprovada para enviar WhatsApp." }, 409);
-        if (!(camp.placements ?? []).includes("whatsapp")) return json({ error: "whatsapp_not_selected", message: "Selecione WhatsApp na publicação da campanha." }, 409);
+        if (Array.isArray(camp.placements) && !camp.placements.includes("whatsapp")) return json({ error: "whatsapp_not_selected", message: "Selecione WhatsApp na publicação da campanha." }, 409);
         const nowMs = Date.now();
         if ((camp.start_at && new Date(camp.start_at).getTime() > nowMs) || (camp.end_at && new Date(camp.end_at).getTime() < nowMs))
           return json({ error: "campaign_out_of_window", message: "Campanha fora do período de envio." }, 409);
