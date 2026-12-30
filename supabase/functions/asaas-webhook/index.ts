@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { pauseRecurrenceAndDeleteFuture, reactivateRecurrence } from '../_shared/asaas-recurrence.ts'
 
 async function getGatewayConfig(
   adminClient: any,
@@ -148,6 +149,13 @@ serve(async (req) => {
     }
     if (event === 'SUBSCRIPTION_DELETED' || event === 'SUBSCRIPTION_INACTIVATED') {
       const subId = body.subscription?.id ?? asaasSubscriptionId;
+      // INACTIVE por fatura vencida e PAUSA nossa, nao cancelamento.
+      if (event === 'SUBSCRIPTION_INACTIVATED' && subId) {
+        const { data: paused } = await supabaseClient.from('company_subscriptions')
+          .select('id').eq('asaas_subscription_id', subId)
+          .not('asaas_recurrence_paused_at','is',null).maybeSingle();
+        if (paused?.id) return jsonResponse({ success: true, kind: 'subscription_paused_overdue' }, 200);
+      }
       if (subId) await supabaseClient.from('company_subscriptions')
         .update({ cancel_at_period_end: true, cancelled_at: new Date().toISOString() })
         .eq('asaas_subscription_id', subId);
@@ -222,6 +230,30 @@ serve(async (req) => {
           } catch (e) { console.error('[ASAAS_WEBHOOK] sync recorrencia:', (e as Error).message); }
         }
 
+        // Pagou a vencida: reativa recorrencia pausada, proximo ciclo so
+        // vence no fim do ciclo pago (sem acumular meses nao usados).
+        try {
+          const { data: paidInv } = await supabaseClient.from('company_invoices')
+            .select('company_id').eq('id', subscriptionInvoiceId).maybeSingle();
+          if (paidInv?.company_id) {
+            const { data: subRow } = await supabaseClient.from('company_subscriptions')
+              .select('id,asaas_subscription_id,paid_until,next_billing_date,asaas_recurrence_paused_at')
+              .eq('company_id', paidInv.company_id).maybeSingle();
+            const { count: stillOverdue } = await supabaseClient.from('company_invoices')
+              .select('id',{count:'exact',head:true}).eq('company_id',paidInv.company_id)
+              .eq('status','overdue');
+            const key = (await getGatewayConfig(supabaseClient,'asaas','ASAAS_API_KEY') ?? '').trim();
+            if (key && subRow?.asaas_subscription_id && subRow.asaas_recurrence_paused_at && !stillOverdue) {
+              const next = String(subRow.paid_until || subRow.next_billing_date || '').slice(0,10);
+              if (next) {
+                await reactivateRecurrence(key, subRow.asaas_subscription_id, next);
+                await supabaseClient.from('company_subscriptions').update({
+                  asaas_recurrence_paused_at:null, asaas_recurrence_pause_reason:null,
+                }).eq('id', subRow.id);
+              }
+            }
+          }
+        } catch(e){ console.error('[ASAAS_WEBHOOK] reativar recorrencia:',(e as Error).message); }
         // E-mail 3: confirmação de pagamento, sem link de ativação.
         // E-mail 4: agendado no Resend para 60 segundos depois do e-mail 3.
         try {
@@ -304,6 +336,33 @@ serve(async (req) => {
           _asaas_payment_id: asaasPaymentId,
           _status: failedEvents[event],
         });
+        if (event === 'PAYMENT_OVERDUE' && asaasSubscriptionId) {
+          try {
+            const key = (await getGatewayConfig(supabaseClient,'asaas','ASAAS_API_KEY') ?? '').trim();
+            if (key) {
+              const r = await pauseRecurrenceAndDeleteFuture(key, asaasSubscriptionId);
+              if (r.paused) await supabaseClient.from('company_subscriptions').update({
+                asaas_recurrence_paused_at:new Date().toISOString(),
+                asaas_recurrence_pause_reason:'overdue_invoice',
+              }).eq('asaas_subscription_id', asaasSubscriptionId);
+              console.info('[ASAAS_WEBHOOK] recorrencia pausada, futuras excluidas:', r.deleted.length);
+            }
+          } catch(e){ console.error('[ASAAS_WEBHOOK] pausar recorrencia:',(e as Error).message); }
+        }
+      }
+      // Cobranca nova gerada com anterior vencida: pausa e exclui a futura
+      // no Asaas (nao fica pendencia no nome do cliente).
+      if (event === 'PAYMENT_CREATED' && asaasSubscriptionId) {
+        try {
+          const key = (await getGatewayConfig(supabaseClient,'asaas','ASAAS_API_KEY') ?? '').trim();
+          if (key) {
+            const r = await pauseRecurrenceAndDeleteFuture(key, asaasSubscriptionId);
+            if (r.paused) await supabaseClient.from('company_subscriptions').update({
+              asaas_recurrence_paused_at:new Date().toISOString(),
+              asaas_recurrence_pause_reason:'overdue_invoice',
+            }).eq('asaas_subscription_id', asaasSubscriptionId);
+          }
+        } catch(e){ console.error('[ASAAS_WEBHOOK] pausar em PAYMENT_CREATED:',(e as Error).message); }
       }
 
       return jsonResponse({ success: true, kind: 'subscription' }, 200);

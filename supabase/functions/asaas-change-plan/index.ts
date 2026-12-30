@@ -9,6 +9,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { checkEmployeePermission, permissionDeniedResponse } from "../_shared/employee-permissions.ts";
+import { pauseRecurrenceAndDeleteFuture, reactivateRecurrence } from "../_shared/asaas-recurrence.ts";
 
 async function getGatewayConfig(
   adminClient: any,
@@ -179,7 +180,32 @@ serve(async (req) => {
       // sem fatura pagavel. Importa cobrancas da recorrencia e, se ainda
       // faltar a do ciclo vencido, cria fatura+PIX idempotentes.
       let imported = 0;
+      let deletedFuture = 0;
       const syncErrors: string[] = [];
+      // Reparo/conciliacao na origem: com fatura vencida, pausa a
+      // recorrencia e EXCLUI no Asaas as cobrancas de ciclos futuros
+      // (jan/fev nao ficam pendentes no nome do cliente). Sem vencida e
+      // pausada, reativa para o fim do ciclo pago.
+      if (ASAAS_API_KEY && sub.asaas_subscription_id) {
+        try {
+          const r = await pauseRecurrenceAndDeleteFuture(ASAAS_API_KEY, sub.asaas_subscription_id);
+          deletedFuture = r.deleted.length;
+          if (r.paused) {
+            await admin.from("company_subscriptions").update({
+              asaas_recurrence_paused_at: new Date().toISOString(),
+              asaas_recurrence_pause_reason: "overdue_invoice",
+            }).eq("id", sub.id);
+          } else if (sub.asaas_recurrence_paused_at) {
+            const next = String(sub.paid_until || sub.next_billing_date || "").slice(0,10);
+            if (next) {
+              await reactivateRecurrence(ASAAS_API_KEY, sub.asaas_subscription_id, next);
+              await admin.from("company_subscriptions").update({
+                asaas_recurrence_paused_at: null, asaas_recurrence_pause_reason: null,
+              }).eq("id", sub.id);
+            }
+          }
+        } catch (e) { syncErrors.push(`pausar recorrencia: ${(e as Error).message}`); }
+      }
       if (ASAAS_API_KEY && sub.asaas_subscription_id) {
         try {
           const list = await asaasCall(ASAAS_API_KEY,
@@ -271,7 +297,7 @@ serve(async (req) => {
           }
         }
       }
-      return json({ ok: true, imported, invoice_id: invoice?.id ?? null,
+      return json({ ok: true, imported, deleted_future_charges: deletedFuture, invoice_id: invoice?.id ?? null,
         invoice_status: invoice?.status ?? null,
         reason: ensured?.reason ?? null, sync_errors: syncErrors });
     }
