@@ -288,8 +288,9 @@ export function InstancesList({ companyId }: { companyId: string }) {
     setBusy(true);
     const r = await call({ action: "delete-instance", instance_id: id });
     setBusy(false);
-    if (!r.ok) return toast.error(String(r.body.error ?? r.body.message ?? "Falha ao excluir"));
-    toast.success("Conexão excluída");
+    if (!r.ok) return toast.error(String(r.body.message ?? r.body.error ?? "Falha ao excluir"));
+    if (r.body.warning) toast.warning(String(r.body.warning));
+    else toast.success("Conexão excluída");
     load();
   };
 

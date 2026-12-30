@@ -70,7 +70,9 @@ async function waAdminFetch(path: string, init: RequestInit = {}): Promise<WaRes
     ...init,
     headers: {
       "X-Admin-Token": WA_ADMIN_TOKEN,
-      "Content-Type": "application/json",
+      // Sem corpo, sem Content-Type: application/json com corpo vazio faz o
+      // Fastify do wa-service recusar a requisição (ex.: DELETE da instância).
+      ...(init.body ? { "Content-Type": "application/json" } : {}),
       ...(init.headers ?? {}),
     },
   });
@@ -91,7 +93,7 @@ async function waFetch(apiKey: string, path: string, init: RequestInit = {}): Pr
     body: finalBody,
     headers: {
       "Authorization": `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
+      ...(finalBody !== undefined ? { "Content-Type": "application/json" } : {}),
       ...(init.headers ?? {}),
     },
   });
@@ -638,7 +640,7 @@ serve(async (req) => {
         return { error: json({ error: "Missing instance_id" }, 400) } as const;
       }
       const { data: inst } = await supabase.from("whatsapp_instances")
-        .select("id, wa_instance_id, instance_name, connected_number")
+        .select("id, wa_instance_id, instance_name, connected_number, status")
         .eq("id", instance_id).eq("company_id", company_id).maybeSingle();
       if (!inst || !inst.wa_instance_id) {
         return { error: json({ error: "instance_not_paired" }, 404) } as const;
@@ -757,64 +759,70 @@ serve(async (req) => {
     // ---------- DELETE instance ------------------------------------------
     if (action === "delete-instance") {
       const r = await loadInstance(body.instance_id);
-      const remote: { attempts: Array<{ path: string; status: number; ok: boolean; body?: unknown }> } = { attempts: [] };
+      const remote: { attempts: Array<{ path: string; method: string; status: number; ok: boolean; body?: unknown }>; warning?: string } = { attempts: [] };
       if (!("error" in r) && r.inst.wa_instance_id) {
-        const statusRes = await waFetch(
-          r.apiKey,
-          `/v1/instances/${r.inst.wa_instance_id}/refresh-status`,
-          { method: "POST" },
-        );
-
-        // Um 404 significa que a instância já foi removida no serviço compartilhado.
-        // Outros erros não podem ser tratados como offline, pois isso permitiria
-        // excluir uma instância sem conhecer seu estado real.
-        if (statusRes.status !== 404 && !statusRes.ok) {
-          return json({ error: "instance_status_unavailable", provider_response: statusRes.body }, 502);
-        }
-
-        if (statusRes.status !== 404) {
+        const waId = encodeURIComponent(r.inst.wa_instance_id);
+        const localStatus = String((r.inst as any).status ?? "").trim().toLowerCase();
+        const localOffline = ["disconnected", "qrcode", "connecting", "pairing", "close", "closed", "offline"].includes(localStatus);
+        const statusRes = await waFetch(r.apiKey, `/v1/instances/${waId}/refresh-status`, { method: "POST" });
+        // 404 = já removida no serviço compartilhado. Outro erro de status não
+        // trava a exclusão de quem já está desconectada aqui: tenta excluir
+        // mesmo assim e, se o serviço não confirmar, remove local com aviso.
+        let confirmedOffline = localOffline;
+        if (statusRes.status !== 404 && statusRes.ok) {
           const stateBody = statusRes.body as Record<string, unknown> | null;
           const stateInstance = stateBody?.instance as Record<string, unknown> | undefined;
           const rawState = String(
-            stateInstance?.state ??
-            stateInstance?.connectionStatus ??
-            stateInstance?.status ??
-            stateBody?.state ??
-            stateBody?.connectionStatus ??
-            stateBody?.status ??
-            "",
+            stateInstance?.state ?? stateInstance?.connectionStatus ?? stateInstance?.status ??
+            stateBody?.state ?? stateBody?.connectionStatus ?? stateBody?.status ?? "",
           ).trim().toLowerCase();
           const online = ["open", "connected", "online", "authenticated", "ready"].includes(rawState);
           const offline = ["close", "closed", "disconnected", "offline", "qrcode", "qr", "connecting", "pairing"].includes(rawState);
-          if (online) return json({ error: "instance_online_disconnect_before_delete" }, 409);
-          if (!offline) {
-            return json({ error: "instance_state_unknown_delete_blocked", state: rawState || null }, 409);
+          if (online) {
+            return json({ error: "instance_online_disconnect_before_delete",
+              message: "Esta conexão está conectada ao WhatsApp. Desconecte antes de excluir." }, 409);
           }
+          if (offline) confirmedOffline = true;
+          else if (!localOffline) {
+            return json({ error: "instance_state_unknown_delete_blocked", state: rawState || null,
+              message: "Não foi possível confirmar se esta conexão está desconectada. Sincronize e tente excluir de novo." }, 409);
+          }
+        } else if (statusRes.status !== 404 && !statusRes.ok && !localOffline) {
+          return json({ error: "instance_status_unavailable", provider_response: statusRes.body,
+            message: "Não foi possível confirmar o estado desta conexão no serviço do WhatsApp. Sincronize e tente excluir de novo." }, 502);
+        }
 
-          // Try the canonical REST DELETE first, then fall back to legacy /delete suffix.
-          const paths = [
-            `/v1/instances/${r.inst.wa_instance_id}`,
-            `/v1/instances/${r.inst.wa_instance_id}/delete`,
+        if (statusRes.status !== 404) {
+          // DELETE canônico, legado /delete e POST /delete (rotas do wa-service).
+          const attempts: Array<{ path: string; method: string }> = [
+            { path: `/v1/instances/${waId}`, method: "DELETE" },
+            { path: `/v1/instances/${waId}/delete`, method: "DELETE" },
+            { path: `/v1/instances/${waId}/delete`, method: "POST" },
           ];
           let deletedUpstream = false;
-          for (const p of paths) {
-            const res = await waFetch(r.apiKey, p, { method: "DELETE" });
-            remote.attempts.push({ path: p, status: res.status, ok: res.ok, body: res.ok ? undefined : res.body });
-            console.log(`[delete-instance] ${p} -> ${res.status}`, res.ok ? "ok" : JSON.stringify(res.body));
-            if (res.ok || res.status === 404) {
-              deletedUpstream = true;
-              break; // 404 = already gone upstream
-            }
+          for (const a of attempts) {
+            const res = await waFetch(r.apiKey, a.path, { method: a.method });
+            remote.attempts.push({ path: a.path, method: a.method, status: res.status, ok: res.ok, body: res.ok ? undefined : res.body });
+            console.log(`[delete-instance] ${a.method} ${a.path} -> ${res.status}`, res.ok ? "ok" : JSON.stringify(res.body));
+            if (res.ok || res.status === 404) { deletedUpstream = true; break; }
+          }
+          if (!deletedUpstream && !confirmedOffline) {
+            return json({ error: "wa_service_delete_failed", remote,
+              message: "O serviço do WhatsApp não confirmou a exclusão desta conexão. Sincronize e tente de novo." }, 502);
           }
           if (!deletedUpstream) {
-            return json({ error: "wa_service_delete_failed", remote }, 502);
+            // Desconectada confirmada: não fica refém do serviço. Remove do
+            // Booking e avisa que o serviço não confirmou a remoção dele.
+            remote.warning = "Conexão excluída do Booking. O serviço do WhatsApp não confirmou a remoção da instância desconectada; se ela voltar ao sincronizar, exclua de novo.";
+            console.warn("[delete-instance] upstream não confirmou; removendo local (desconectada)", JSON.stringify(remote.attempts));
           }
         }
       }
       const { error: delErr } = await supabase.from("whatsapp_instances")
         .delete().eq("id", body.instance_id).eq("company_id", company_id);
-      if (delErr) return json({ error: "db_delete_failed", details: delErr.message, remote }, 500);
-      return json({ success: true, remote });
+      if (delErr) return json({ error: "db_delete_failed", details: delErr.message, remote,
+        message: "Não foi possível excluir esta conexão agora. Tente de novo em instantes." }, 500);
+      return json({ success: true, remote, ...(remote.warning ? { warning: remote.warning } : {}) });
     }
 
     // ---------- GET QRCODE / CONNECT (QR ou código por número) ------------
@@ -1166,46 +1174,10 @@ serve(async (req) => {
       let campaignId: string | null = null;
       let skippedCampaign = 0;
       let sentPhones = new Set<string>();
-      if (body.campaign_id) {
-        campaignId = String(body.campaign_id);
-        const { data: camp } = await supabase.from("marketing_campaigns")
-          .select("id,company_id,status,placements,placement_config,start_at,end_at,name,description")
-          .eq("id", campaignId).eq("company_id", company_id).maybeSingle();
-        if (!camp) return json({ error: "campaign_not_found", message: "Campanha não encontrada nesta empresa." }, 404);
-        if (!["approved", "active"].includes(camp.status)) return json({ error: "campaign_not_approved", message: "A campanha precisa estar aprovada para enviar WhatsApp." }, 409);
-        if (!(camp.placements ?? []).includes("whatsapp")) return json({ error: "whatsapp_not_selected", message: "Selecione WhatsApp na publicação da campanha." }, 409);
-        const nowMs = Date.now();
-        if ((camp.start_at && new Date(camp.start_at).getTime() > nowMs) || (camp.end_at && new Date(camp.end_at).getTime() < nowMs))
-          return json({ error: "campaign_out_of_window", message: "Campanha fora do período de envio." }, 409);
-        message = String(camp.placement_config?.whatsapp?.message ?? camp.description ?? camp.name ?? "").trim();
-        const [{ data: optClients }, { data: optLeads }, { data: already }] = await Promise.all([
-          supabase.from("clients").select("id,name,phone,birth_date").eq("company_id", company_id).eq("marketing_whatsapp_opt_in", true).not("phone", "is", null),
-          supabase.from("company_leads").select("name,phone").eq("company_id", company_id).eq("consent", true).not("phone", "is", null),
-          supabase.from("marketing_campaign_whatsapp_sends").select("phone").eq("campaign_id", campaignId).eq("status", "sent"),
-        ]);
-        sentPhones = new Set((already ?? []).map((r: any) => String(r.phone).replace(/\D/g, "")));
-        let eligibleClients = optClients ?? [];
-        let eligibleLeads = optLeads ?? [];
-        if (body.audience === "birthday_month") {
-          const ids = new Set(Array.isArray(body.client_ids) ? body.client_ids.map(String) : []);
-          const month = Number(new Intl.DateTimeFormat("en-US", { month: "numeric", timeZone: "America/Sao_Paulo" }).format(new Date()));
-          eligibleClients = eligibleClients.filter((c: any) => ids.has(String(c.id)) && c.birth_date && Number(String(c.birth_date).slice(5, 7)) === month);
-          eligibleLeads = [];
-          skippedCampaign += Math.max(0, ids.size - eligibleClients.length);
-        }
-        const byPhone = new Map<string, string>();
-        for (const r of [...eligibleClients, ...eligibleLeads] as any[]) {
-          const phone = String(r.phone ?? "").replace(/\D/g, "");
-          if (phone.length >= 10 && !sentPhones.has(phone)) byPhone.set(phone, String(r.name ?? ""));
-          else skippedCampaign++;
-        }
-        recipients = [...byPhone.keys()];
-        (body as any).__campaign_names = Object.fromEntries(byPhone);
-        if (!recipients.length) return json({ success: true, sent: 0, failed: 0, skipped: skippedCampaign, message: "Nenhum cliente/lead com opt-in pendente para esta campanha." });
-      }
-      if (!message) return json({ error: "message_required", message: "A campanha está sem mensagem de WhatsApp. Escreva a mensagem em Marketing e tente de novo." }, 400);
-      if (recipients.length === 0) return json({ error: "no_recipients", message: "Nenhum destinatário autorizado para esta campanha." }, 400);
-
+      // Ordem das travas: primeiro instância da empresa conectada, depois
+      // assinatura suspensa, só então a campanha. Sem isso, empresa sem
+      // WhatsApp conectado/suspensa recebia "campanha não encontrada" e o
+      // motivo real do bloqueio ficava escondido.
       // Sincroniza o estado remoto antes de resolver a rota. Isso evita que
       // uma conexão já autenticada no WhatsApp permaneça localmente como
       // "connecting" e seja descartada pelo disparo.
@@ -1262,6 +1234,50 @@ serve(async (req) => {
       if (["suspended", "blocked", "paused", "cancelled", "canceled"].includes(String(billingStatus))) {
         return json({ error: "subscription_suspended", message: "Envios pausados: a assinatura da empresa está suspensa. Regularize o pagamento em Gerenciar Plano para voltar a enviar campanhas." }, 403);
       }
+      if (body.campaign_id) {
+        campaignId = String(body.campaign_id);
+        const { data: camp, error: campErr } = await supabase.from("marketing_campaigns")
+          .select("id,company_id,status,placements,placement_config,start_at,end_at,name,description")
+          .eq("id", campaignId).eq("company_id", company_id).maybeSingle();
+        if (campErr) {
+          console.error("[broadcast] consulta da campanha falhou", campErr.message);
+          return json({ error: "campaign_lookup_failed", message: "Não foi possível conferir a campanha agora. Tente enviar de novo em instantes." }, 502);
+        }
+        if (!camp) return json({ error: "campaign_not_found", message: "Campanha não encontrada nesta empresa. Atualize a página e escolha a campanha de novo." }, 404);
+        if (!["approved", "active"].includes(camp.status)) return json({ error: "campaign_not_approved", message: "A campanha precisa estar aprovada para enviar WhatsApp." }, 409);
+        if (!(camp.placements ?? []).includes("whatsapp")) return json({ error: "whatsapp_not_selected", message: "Selecione WhatsApp na publicação da campanha." }, 409);
+        const nowMs = Date.now();
+        if ((camp.start_at && new Date(camp.start_at).getTime() > nowMs) || (camp.end_at && new Date(camp.end_at).getTime() < nowMs))
+          return json({ error: "campaign_out_of_window", message: "Campanha fora do período de envio." }, 409);
+        message = String(camp.placement_config?.whatsapp?.message ?? camp.description ?? camp.name ?? "").trim();
+        const [{ data: optClients }, { data: optLeads }, { data: already }] = await Promise.all([
+          supabase.from("clients").select("id,name,phone,birth_date").eq("company_id", company_id).eq("marketing_whatsapp_opt_in", true).not("phone", "is", null),
+          supabase.from("company_leads").select("name,phone").eq("company_id", company_id).eq("consent", true).not("phone", "is", null),
+          supabase.from("marketing_campaign_whatsapp_sends").select("phone").eq("campaign_id", campaignId).eq("status", "sent"),
+        ]);
+        sentPhones = new Set((already ?? []).map((r: any) => String(r.phone).replace(/\D/g, "")));
+        let eligibleClients = optClients ?? [];
+        let eligibleLeads = optLeads ?? [];
+        if (body.audience === "birthday_month") {
+          const ids = new Set(Array.isArray(body.client_ids) ? body.client_ids.map(String) : []);
+          const month = Number(new Intl.DateTimeFormat("en-US", { month: "numeric", timeZone: "America/Sao_Paulo" }).format(new Date()));
+          eligibleClients = eligibleClients.filter((c: any) => ids.has(String(c.id)) && c.birth_date && Number(String(c.birth_date).slice(5, 7)) === month);
+          eligibleLeads = [];
+          skippedCampaign += Math.max(0, ids.size - eligibleClients.length);
+        }
+        const byPhone = new Map<string, string>();
+        for (const r of [...eligibleClients, ...eligibleLeads] as any[]) {
+          const phone = String(r.phone ?? "").replace(/\D/g, "");
+          if (phone.length >= 10 && !sentPhones.has(phone)) byPhone.set(phone, String(r.name ?? ""));
+          else skippedCampaign++;
+        }
+        recipients = [...byPhone.keys()];
+        (body as any).__campaign_names = Object.fromEntries(byPhone);
+        if (!recipients.length) return json({ success: true, sent: 0, failed: 0, skipped: skippedCampaign, message: "Nenhum cliente/lead com opt-in pendente para esta campanha." });
+      }
+      if (!message) return json({ error: "message_required", message: "A campanha está sem mensagem de WhatsApp. Escreva a mensagem em Marketing e tente de novo." }, 400);
+      if (recipients.length === 0) return json({ error: "no_recipients", message: "Nenhum destinatário autorizado para esta campanha." }, 400);
+
       // Resolve via RPC somente depois da sincronização.
       const { data: channel } = await supabase.rpc("resolve_whatsapp_channel", { p_company: company_id });
       if (!channel || channel === "none") return json({ error: "channel_disabled", message: "Nenhum WhatsApp conectado para enviar. Conecte um número em Integrações > WhatsApp e tente de novo." }, 409);

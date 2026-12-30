@@ -59,7 +59,12 @@ Deno.serve(async (req) => {
       .from('employees').select('role').eq('user_id', user.id).eq('company_id', reqRow.tenant_id).maybeSingle();
     const { data: comp } = await supabase
       .from('companies').select('owner_email').eq('id', reqRow.tenant_id).single();
-    const isOwner = (comp?.owner_email ?? '').toLowerCase() === (user.email ?? '').toLowerCase();
+    // Proprietário é total: vale o e-mail dono da empresa OU o papel owner
+    // no cadastro de colaboradores. Sem isso, proprietário cujo login difere
+    // do owner_email caía na permissão de colaborador e não aprovava escala.
+    const isOwner = emp?.role === 'owner' ||
+      (!!comp?.owner_email && !!user.email &&
+        comp.owner_email.trim().toLowerCase() === user.email.trim().toLowerCase());
     const actor_role = isOwner ? 'owner' : (emp?.role ?? 'employee');
 
     // Aprovação pelas permissões individuais do colaborador (Colaboradores >
