@@ -66,7 +66,26 @@ interface ReadState {
 }
 
 function initials(name: string) {
-  return (name || "?").trim().split(/\s+/).map((p) => p[0]).join("").slice(0, 2).toUpperCase();
+  const clean = (name || "").trim();
+  // Nunca derivar a inicial do e-mail de login: sem nome real, "?".
+  if (!clean || clean.includes("@")) return "?";
+  return clean.split(/\s+/).map((p) => p[0]).join("").slice(0, 2).toUpperCase();
+}
+
+// Avatar do remetente: a fonte é o membro da empresa (employees.avatar_url,
+// onde "Meu Perfil" salva a foto; proprietário sem linha em employees vem
+// do RPC com a foto do cadastro). Só cai para os metadados do login se o
+// membro não tiver foto, e a inicial vem do nome real, nunca do e-mail.
+function SenderAvatar({ sender, user, mine }: { sender?: Member; user: any; mine?: boolean }) {
+  const meta = mine ? user?.user_metadata : undefined;
+  const avatarUrl = sender?.avatar_url || meta?.avatar_url || meta?.picture || undefined;
+  const name = sender?.name || meta?.full_name || meta?.name || "?";
+  return (
+    <Avatar className="w-8 h-8 shrink-0">
+      <AvatarImage src={avatarUrl} alt={name} />
+      <AvatarFallback>{initials(name)}</AvatarFallback>
+    </Avatar>
+  );
 }
 
 function formatTime(iso: string) {
@@ -408,13 +427,13 @@ export default function Chat() {
                     const sender = memberMap.get(m.sender_user_id);
                     return (
                       <div key={m.id} className={cn("flex gap-3", m.sender_user_id === user?.id && "justify-end")}>
-                        {m.sender_user_id !== user?.id && <Avatar className="w-8 h-8"><AvatarImage src={sender?.avatar_url || undefined} /><AvatarFallback>{initials(sender?.name || "?")}</AvatarFallback></Avatar>}
+                        {m.sender_user_id !== user?.id && <SenderAvatar sender={sender} user={user} />}
                         <div className={cn("max-w-[75%] rounded-lg px-3 py-2", m.sender_user_id === user?.id ? "bg-primary text-primary-foreground" : "bg-muted")}>
                           {m.sender_user_id !== user?.id && <div className="text-xs font-medium mb-1">{sender?.name || "Colaborador"}</div>}
                           {m.content && <div className="text-sm whitespace-pre-wrap break-words">{m.content}</div>}
                           <div className="text-[10px] opacity-70 mt-1 text-right">{formatTime(m.created_at)}</div>
                         </div>
-                        {m.sender_user_id === user?.id && <Avatar className="w-8 h-8"><AvatarImage src={user.user_metadata?.avatar_url || undefined} /><AvatarFallback>{initials(user.user_metadata?.full_name || user.email || "?")}</AvatarFallback></Avatar>}
+                        {m.sender_user_id === user?.id && <SenderAvatar sender={sender} user={user} mine />}
                       </div>
                     );
                   })}
@@ -455,10 +474,15 @@ export default function Chat() {
                   <ScrollArea className="flex-1 p-4 h-[46vh]"><div className="space-y-4">
                     {activeDmMessages.map((m) => {
                       const mine = m.sender_user_id === user?.id;
-                      return <div key={m.id} className={cn("flex gap-3", mine && "justify-end")}><div className={cn("max-w-[75%] rounded-lg px-3 py-2", mine ? "bg-primary text-primary-foreground" : "bg-muted")}>
-                        {m.content && <div className="text-sm whitespace-pre-wrap break-words">{m.content}</div>}
-                        <div className="text-[10px] opacity-70 mt-1 text-right">{formatTime(m.created_at)}</div>
-                      </div></div>;
+                      const sender = memberMap.get(m.sender_user_id);
+                      return <div key={m.id} className={cn("flex gap-3", mine && "justify-end")}>
+                        {!mine && <SenderAvatar sender={sender} user={user} />}
+                        <div className={cn("max-w-[75%] rounded-lg px-3 py-2", mine ? "bg-primary text-primary-foreground" : "bg-muted")}>
+                          {m.content && <div className="text-sm whitespace-pre-wrap break-words">{m.content}</div>}
+                          <div className="text-[10px] opacity-70 mt-1 text-right">{formatTime(m.created_at)}</div>
+                        </div>
+                        {mine && <SenderAvatar sender={sender} user={user} mine />}
+                      </div>;
                     })}
                     <div ref={dmEndRef} />
                   </div></ScrollArea>
