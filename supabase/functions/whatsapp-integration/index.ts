@@ -1205,10 +1205,6 @@ serve(async (req) => {
       }
       if (!message) return json({ error: "message_required", message: "A campanha está sem mensagem de WhatsApp. Escreva a mensagem em Marketing e tente de novo." }, 400);
       if (recipients.length === 0) return json({ error: "no_recipients", message: "Nenhum destinatário autorizado para esta campanha." }, 400);
-      const { data: billingStatus } = await supabase.rpc("company_billing_status", { _company_id: company_id });
-      if (["suspended", "blocked", "paused", "cancelled", "canceled"].includes(String(billingStatus))) {
-        return json({ error: "subscription_suspended", message: "Envios pausados: a assinatura da empresa está suspensa. Regularize o pagamento em Gerenciar Plano para voltar a enviar campanhas." }, 403);
-      }
 
       // Sincroniza o estado remoto antes de resolver a rota. Isso evita que
       // uma conexão já autenticada no WhatsApp permaneça localmente como
@@ -1255,6 +1251,17 @@ serve(async (req) => {
         }
       }
 
+      // Campanha só sai pela instância da própria empresa, conectada.
+      // Sem instância conectada não envia (nem cai para outro canal).
+      const { data: connectedRows } = await supabase.from("whatsapp_instances")
+        .select("id").eq("company_id", company_id).eq("status", "connected").limit(1);
+      if (!connectedRows?.length) {
+        return json({ error: "no_connected_instance", message: "Nenhum WhatsApp da empresa está conectado, então a campanha não foi enviada. Conecte um número em Integrações > WhatsApp e tente de novo." }, 409);
+      }
+      const { data: billingStatus } = await supabase.rpc("company_billing_status", { _company_id: company_id });
+      if (["suspended", "blocked", "paused", "cancelled", "canceled"].includes(String(billingStatus))) {
+        return json({ error: "subscription_suspended", message: "Envios pausados: a assinatura da empresa está suspensa. Regularize o pagamento em Gerenciar Plano para voltar a enviar campanhas." }, 403);
+      }
       // Resolve via RPC somente depois da sincronização.
       const { data: channel } = await supabase.rpc("resolve_whatsapp_channel", { p_company: company_id });
       if (!channel || channel === "none") return json({ error: "channel_disabled", message: "Nenhum WhatsApp conectado para enviar. Conecte um número em Integrações > WhatsApp e tente de novo." }, 409);
