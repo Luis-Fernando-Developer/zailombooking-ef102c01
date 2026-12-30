@@ -131,12 +131,27 @@ function BirthdayCard({ companyId }: { companyId: string }) {
   const [campaignId, setCampaignId] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
+  const [sentCounts, setSentCounts] = useState<Record<string, number>>({});
   const month = Number(new Intl.DateTimeFormat("en-US", { month: "numeric", timeZone: "America/Sao_Paulo" }).format(new Date()));
   const monthName = new Intl.DateTimeFormat("pt-BR", { month: "long", timeZone: "America/Sao_Paulo" }).format(new Date());
+  const loadSentCounts = useCallback(async (list: any[]) => {
+    const now = new Date();
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
+    const { data: sends } = await supabase.from("marketing_campaign_whatsapp_sends")
+      .select("client_id,phone").eq("company_id", companyId).eq("status", "sent")
+      .eq("audience", "birthday_month").gte("created_at", monthStart);
+    const counts: Record<string, number> = {};
+    const byPhone = new Map(list.map((c: any) => [String(c.phone ?? "").replace(/\D/g, ""), c.id]));
+    for (const row of sends || []) {
+      const clientId = row.client_id || byPhone.get(String(row.phone ?? "").replace(/\D/g, ""));
+      if (clientId) counts[clientId] = (counts[clientId] || 0) + 1;
+    }
+    setSentCounts(counts);
+  }, [companyId]);
   useEffect(() => { (async () => {
     const [{ data: rows }, { data: camps }] = await Promise.all([
       supabase.from("clients").select("id,name,phone,birth_date,marketing_whatsapp_opt_in").eq("company_id", companyId).not("birth_date", "is", null),
-      supabase.from("marketing_campaigns").select("id,name,status,placements,placement_config,start_at,end_at").eq("company_id", companyId).in("status", ["approved", "active"]),
+      supabase.from("marketing_campaigns").select("id,name,status,placements,placement_config,start_at,end_at").eq("company_id", companyId).in("status", ["approved", "active", "completed"]),
     ]);
     const list = (rows || []).filter((c: any) => Number(String(c.birth_date).slice(5, 7)) === month)
       .sort((a: any, b: any) => String(a.birth_date).slice(8).localeCompare(String(b.birth_date).slice(8)));
@@ -147,19 +162,21 @@ function BirthdayCard({ companyId }: { companyId: string }) {
       && String(c.placement_config?.whatsapp?.message || "").trim()
       && (!c.start_at || new Date(c.start_at).getTime() <= now)
       && (!c.end_at || new Date(c.end_at).getTime() >= now));
-    setCampaigns(ready); setCampaignId(ready[0]?.id || "");
-  })(); }, [companyId, month]);
+    setCampaigns(ready); setCampaignId((current) => ready.some((c: any) => c.id === current) ? current : (ready[0]?.id || ""));
+    await loadSentCounts(list);
+  })(); }, [companyId, month, loadSentCounts]);
   async function send() {
     if (!campaignId || !selected.length || sending) return;
-    if (!window.confirm(`Enviar a campanha selecionada para ${selected.length} aniversariante(s) com opt-in?`)) return;
+    const chosen = campaigns.find((c: any) => c.id === campaignId);
+    if (!window.confirm(`Enviar a campanha "${chosen?.name ?? "selecionada"}" para ${selected.length} aniversariante(s) com opt-in?`)) return;
     setSending(true);
     try {
       const { data, error } = await supabase.functions.invoke("whatsapp-integration", { body: { company_id: companyId, action: "broadcast", campaign_id: campaignId, audience: "birthday_month", client_ids: selected } });
       if (error) throw error;
       if (data?.error) throw new Error(data.message || data.error);
       if (!(data?.sent > 0)) throw new Error(data?.message || "Nenhuma mensagem foi enviada. Confira a assinatura, o WhatsApp conectado e a autorização dos clientes.");
-      toast({ title: "Campanha de aniversário enviada", description: `Enviados: ${data?.sent ?? 0} • Falhas: ${data?.failed ?? 0} • Sem opt-in/já enviados: ${data?.skipped ?? 0}` });
-      setOpen(false);
+      toast({ title: "Campanha de aniversário enviada", description: `Enviados: ${data?.sent ?? 0} • Falhas: ${data?.failed ?? 0} • Sem autorização: ${data?.skipped ?? 0}` });
+      await loadSentCounts(clients);
     } catch (e: any) { toast({ title: "Não foi possível enviar", description: await campaignErrorMessage(e), variant: "destructive" }); }
     finally { setSending(false); }
   }
@@ -185,14 +202,15 @@ function BirthdayCard({ companyId }: { companyId: string }) {
             const reason = eligible ? "Autorizado para campanhas no WhatsApp" : !c.phone ? "Sem telefone/WhatsApp cadastrado — cadastre em Clientes > Editar para liberar" : "Sem autorização para campanhas no WhatsApp — marque a autorização em Clientes > Editar para liberar";
             return <label key={c.id} className={`flex items-center gap-3 rounded-lg border p-3 ${eligible ? "cursor-pointer" : "cursor-not-allowed opacity-70"}`}>
               <input type="checkbox" className="h-5 w-5 shrink-0 accent-emerald-600" disabled={!eligible} checked={selected.includes(c.id)} onChange={(e) => setSelected(e.target.checked ? [...selected, c.id] : selected.filter((id) => id !== c.id))} />
-              <span className="min-w-0 flex-1"><span className="block font-medium truncate">{c.name}</span><span className="block text-xs text-muted-foreground">Aniversário {String(c.birth_date).split("-").reverse().join("/")}</span><span className={`block text-xs mt-0.5 ${eligible ? "text-emerald-600" : "text-amber-600"}`}>{reason}</span></span>
+              <span className="min-w-0 flex-1"><span className="block font-medium truncate">{c.name}</span><span className="block text-xs text-muted-foreground">Aniversário {String(c.birth_date).split("-").reverse().join("/")}</span><span className={`block text-xs mt-0.5 ${eligible ? "text-emerald-600" : "text-amber-600"}`}>{reason}</span><span className="block text-xs mt-0.5 text-muted-foreground">Campanhas de aniversário enviadas neste mês: {sentCounts[c.id] || 0}</span></span>
             </label>;
           })}</div></>}
           <div>
             <p className="text-sm font-medium mb-2">Campanha para disparo</p>
             {campaigns.length === 0 ? <p className="text-sm text-muted-foreground">Nenhuma campanha de marketing configurada e aprovada para WhatsApp. Configure e aprove uma campanha em Marketing para liberar o disparo.</p> :
             <Select value={campaignId} onValueChange={setCampaignId}><SelectTrigger><SelectValue placeholder="Selecione a campanha aprovada" /></SelectTrigger><SelectContent>{campaigns.map((c: any) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}</SelectContent></Select>}
-            <p className="text-xs text-muted-foreground mt-2">Só aparecem campanhas já configuradas e aprovadas. O envio respeita opt-in e não repete quem já recebeu esta campanha.</p>
+            {campaignId && <div className="mt-2 rounded-lg border bg-muted/40 p-3"><p className="text-xs font-medium mb-1">Mensagem que será enviada</p><p className="text-sm whitespace-pre-wrap">{String(campaigns.find((c: any) => c.id === campaignId)?.placement_config?.whatsapp?.message || "")}</p></div>}
+            <p className="text-xs text-muted-foreground mt-2">Só aparecem campanhas já configuradas e aprovadas. Você pode enviar mais de uma campanha no mês para o mesmo aniversariante; o contador no card mostra quantas já foram enviadas.</p>
           </div>
         </div>
         <DialogFooter><Button variant="outline" onClick={() => setOpen(false)}>Fechar</Button><Button disabled={!campaignId || !selected.length || sending} onClick={send}><Send className="w-4 h-4 mr-2" />{sending ? "Enviando..." : selected.length ? `Enviar para ${selected.length}` : "Nenhum aniversariante autorizado"}</Button></DialogFooter>

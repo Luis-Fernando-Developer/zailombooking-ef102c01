@@ -1141,8 +1141,12 @@ serve(async (req) => {
       if ("error" in r) return r.error;
       const to = String(body.to ?? "").replace(/\D/g, "");
       if (!to) return json({ error: "Missing to" }, 400);
-      const { data: reservedTest } = await supabase.rpc("whatsapp_reserve_message", { p_company: company_id });
-      if (reservedTest !== true) return json({ error: "message_limit_reached", message: "Limite de mensagens do plano atingido ou assinatura suspensa." }, 403);
+      const { data: reservedTest, error: reserveTestErr } = await supabase.rpc("whatsapp_reserve_message", { p_company: company_id, p_kind: "chatbot" });
+      const testAllowed = reservedTest === true || reservedTest?.allowed === true;
+      if (!testAllowed) {
+        if (reserveTestErr) console.error("[send-test] reserve falhou", reserveTestErr.code, reserveTestErr.message);
+        return json({ error: reserveTestErr ? "reserve_failed" : "message_limit_reached", message: reserveTestErr ? "Não foi possível conferir o limite de mensagens agora. Tente de novo em instantes." : "Limite de mensagens do plano atingido ou assinatura suspensa." }, reserveTestErr ? 502 : 403);
+      }
       const res = await waFetch(r.apiKey,
         `/v1/instances/${r.inst.wa_instance_id}/message/sendText`, {
           method: "POST",
@@ -1283,12 +1287,17 @@ serve(async (req) => {
           }
         }
         if (!camp) return json({ error: "campaign_not_found", message: "Campanha não encontrada nesta empresa. Atualize a página e escolha a campanha de novo." }, 404);
-        if (!["approved", "active"].includes(camp.status)) return json({ error: "campaign_not_approved", message: "A campanha precisa estar aprovada para enviar WhatsApp." }, 409);
+        const reusableBirthday = body.audience === "birthday_month" && camp.status === "completed";
+        if (!["approved", "active"].includes(camp.status) && !reusableBirthday) return json({ error: "campaign_not_approved", message: "A campanha precisa estar aprovada para enviar WhatsApp." }, 409);
         if (Array.isArray(camp.placements) && !camp.placements.includes("whatsapp")) return json({ error: "whatsapp_not_selected", message: "Selecione WhatsApp na publicação da campanha." }, 409);
         const nowMs = Date.now();
         if ((camp.start_at && new Date(camp.start_at).getTime() > nowMs) || (camp.end_at && new Date(camp.end_at).getTime() < nowMs))
           return json({ error: "campaign_out_of_window", message: "Campanha fora do período de envio." }, 409);
-        message = String(camp.placement_config?.whatsapp?.message ?? camp.description ?? camp.name ?? "").trim();
+        // A mensagem enviada é SOMENTE a mensagem de WhatsApp da campanha
+        // selecionada. Descrição/nome são textos internos da campanha e
+        // nunca podem virar a mensagem do cliente.
+        message = String(camp.placement_config?.whatsapp?.message ?? "").trim();
+        if (!message) return json({ error: "campaign_message_missing", message: "A campanha selecionada está sem mensagem de WhatsApp. Escreva a mensagem dela em Marketing > Campanhas e tente de novo." }, 409);
         const [{ data: optClients }, { data: optLeads }, { data: already }] = await Promise.all([
           supabase.from("clients").select("id,name,phone,birth_date").eq("company_id", company_id).eq("marketing_whatsapp_opt_in", true).not("phone", "is", null),
           supabase.from("company_leads").select("name,phone").eq("company_id", company_id).eq("consent", true).not("phone", "is", null),
@@ -1304,15 +1313,20 @@ serve(async (req) => {
           eligibleLeads = [];
           skippedCampaign += Math.max(0, ids.size - eligibleClients.length);
         }
-        const byPhone = new Map<string, string>();
+        const byPhone = new Map<string, { name: string; clientId: string | null }>();
+        const isBirthday = body.audience === "birthday_month";
         for (const r of [...eligibleClients, ...eligibleLeads] as any[]) {
           const phone = String(r.phone ?? "").replace(/\D/g, "");
-          if (phone.length >= 10 && !sentPhones.has(phone)) byPhone.set(phone, String(r.name ?? ""));
-          else skippedCampaign++;
+          // Aniversário aceita vários envios no mês (estratégias diferentes
+          // ou a mesma campanha de novo, sempre por ação explícita da
+          // empresa); campanha comum continua sem repetir quem já recebeu.
+          if (phone.length >= 10 && (isBirthday || !sentPhones.has(phone))) {
+            byPhone.set(phone, { name: String(r.name ?? ""), clientId: r.id ? String(r.id) : null });
+          } else skippedCampaign++;
         }
         recipients = [...byPhone.keys()];
-        (body as any).__campaign_names = Object.fromEntries(byPhone);
-        if (!recipients.length) return json({ success: true, sent: 0, failed: 0, skipped: skippedCampaign, message: "Nenhum cliente/lead com opt-in pendente para esta campanha." });
+        (body as any).__campaign_recipients = Object.fromEntries(byPhone);
+        if (!recipients.length) return json({ success: true, sent: 0, failed: 0, skipped: skippedCampaign, message: "Nenhum cliente/lead autorizado para esta campanha." });
       }
       if (!message) return json({ error: "message_required", message: "A campanha está sem mensagem de WhatsApp. Escreva a mensagem em Marketing e tente de novo." }, 400);
       if (recipients.length === 0) return json({ error: "no_recipients", message: "Nenhum destinatário autorizado para esta campanha." }, 400);
@@ -1321,15 +1335,25 @@ serve(async (req) => {
       const { data: channel } = await supabase.rpc("resolve_whatsapp_channel", { p_company: company_id });
       if (!channel || channel === "none") return json({ error: "channel_disabled", message: "Nenhum WhatsApp conectado para enviar. Conecte um número em Integrações > WhatsApp e tente de novo." }, 409);
 
+      const { data: companyNameRow } = await supabase.from("companies").select("name").eq("id", company_id).maybeSingle();
+      const companyName = String(companyNameRow?.name ?? "");
       const results: Array<{ to: string; ok: boolean; error?: string }> = [];
       for (const raw of recipients) {
         const to = String(raw ?? "").replace(/\D/g, "");
         if (!to) { results.push({ to: String(raw), ok: false, error: "invalid_number" }); continue; }
-        const { data: reservedBroadcast } = await supabase.rpc("whatsapp_reserve_message", { p_company: company_id });
-        if (reservedBroadcast !== true) { results.push({ to, ok: false, error: "message_limit_reached" }); continue; }
+        const { data: reservedBroadcast, error: reserveErr } = await supabase.rpc("whatsapp_reserve_message", { p_company: company_id, p_kind: "chatbot" });
+        const allowed = reservedBroadcast === true || reservedBroadcast?.allowed === true;
+        if (!allowed) {
+          if (reserveErr) console.error("[broadcast] reserve falhou", reserveErr.code, reserveErr.message);
+          results.push({ to, ok: false, error: reserveErr ? "reserve_failed" : (reservedBroadcast?.reason || "message_limit_reached") });
+          continue;
+        }
         try {
-          const campName = (body as any).__campaign_names?.[to] ?? "";
-          const personalized = message.replace(/\{\{\s*phone\s*\}\}/g, to).replace(/\{\{\s*name\s*\}\}/g, campName);
+          const campName = (body as any).__campaign_recipients?.[to]?.name ?? "";
+          const personalized = message
+            .replace(/\{\{\s*phone\s*\}\}/g, to)
+            .replace(/\{\{\s*name\s*\}\}/g, campName)
+            .replace(/\{\{\s*company\s*\}\}/g, companyName);
           if (channel === "direct") {
             const { data: instRows } = await supabase.from("whatsapp_instances")
               .select("wa_instance_id, channel_preference, is_default, created_at, metadata, connected_number")
@@ -1390,13 +1414,31 @@ serve(async (req) => {
         }
       }
       const okCount = results.filter((r) => r.ok).length;
-      if (campaignId && (results.length || sentPhones.size)) {
-        await supabase.from("marketing_campaign_whatsapp_sends").upsert(
-          results.map((r) => ({ campaign_id: campaignId, company_id, phone: r.to.replace(/\D/g, ""), status: r.ok ? "sent" : "failed", error: r.error ?? null })),
-          { onConflict: "campaign_id,phone" },
+      console.log("[broadcast] fim", { campaign_id: campaignId, sent: okCount, failed: results.length - okCount, total: results.length, via: channel });
+      if (campaignId && results.length) {
+        // Histórico: uma linha por envio, sem sobrescrever a anterior.
+        // É isso que alimenta o contador de campanhas do aniversariante.
+        const { error: historyErr } = await supabase.from("marketing_campaign_whatsapp_sends").insert(
+          results.map((r) => ({
+            campaign_id: campaignId,
+            company_id,
+            client_id: (body as any).__campaign_recipients?.[r.to.replace(/\D/g, "")]?.clientId ?? null,
+            audience: body.audience === "birthday_month" ? "birthday_month" : null,
+            phone: r.to.replace(/\D/g, ""),
+            status: r.ok ? "sent" : "failed",
+            error: r.error ?? null,
+          })),
         );
-        if(campaignId&&sentPhones.size){const  companyId=company_id;const{error:skippedError}=await  supabase.from("marketing_campaign_whatsapp_sends").upsert([...sentPhones].map((phone)=>({campaign_id:campaignId,company_id:companyId,phone,status:"skipped",error:"already_sent"})),{onConflict:"campaign_id,phone",ignoreDuplicates:true});if(skippedError)console.error("[broadcast]skipped-upsert",skippedError.message);
-      }
+        if (historyErr) console.error("[broadcast] histórico de envio falhou", historyErr.code, historyErr.message);
+        const { data: campTotals } = await supabase.from("marketing_campaigns")
+          .select("sent_count,failed_count,total_recipients").eq("id", campaignId).maybeSingle();
+        await supabase.from("marketing_campaigns").update({
+          status: okCount > 0 ? "completed" : "approved",
+          sent_count: Number(campTotals?.sent_count ?? 0) + okCount,
+          failed_count: Number(campTotals?.failed_count ?? 0) + (results.length - okCount),
+          total_recipients: Number(campTotals?.total_recipients ?? 0) + results.length,
+          updated_at: new Date().toISOString(),
+        }).eq("id", campaignId).eq("company_id", company_id);
       }
       const failReason = results.find((r) => !r.ok)?.error;
       const failMessages: Record<string, string> = {
