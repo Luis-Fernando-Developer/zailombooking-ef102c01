@@ -1174,6 +1174,10 @@ export default function HrPayrollSettings() {
     const { data, error } = await supabase.rpc("hr_sync_salary_reserves", {
       p_company_id: company.id,
     });
+    // Ferias acumuladas entram na mesma sincronizacao (2405).
+    if (!error) {
+      await (supabase as any).rpc("hr_sync_vacation_reserves", { p_company_id: company.id });
+    }
     setSyncing(false);
     if (error) {
       console.error("hr_sync_salary_reserves:", error);

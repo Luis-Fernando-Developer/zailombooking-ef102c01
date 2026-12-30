@@ -432,6 +432,12 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
         } catch {
           setFeeRule(null);
         }
+        // Reserva de ferias acumuladas por funcionario (2405): sincroniza
+        // antes de ler, para o livre/saque ja descontar dias + 1/3 + FGTS.
+        // Sem a migration/permissao, segue com as reservas existentes.
+        if (mode === "company") {
+          try { await (supabase as any).rpc("hr_sync_vacation_reserves", { p_company_id: c.id }); } catch { /* mantem reservas atuais */ }
+        }
         try {
           const { data: reserves } = await (supabase as any)
             .from("wallet_reserves")
@@ -673,12 +679,13 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
       ({ key, label, amount, status: "calculated", note });
     const pending = (key: string, label: string): ObligationLine =>
       ({ key, label, amount: null, status: "pending", note: "a calcular — fechar o mês" });
-    const otherReserved = Math.max(0, effectiveReserved - (reservesByKind.salary || 0) - (reservesByKind.bill || 0) - (reservesByKind.partner || 0));
+    const otherReserved = Math.max(0, effectiveReserved - (reservesByKind.salary || 0) - (reservesByKind.vacation || 0) - (reservesByKind.bill || 0) - (reservesByKind.partner || 0));
     // Linha a linha: fixo/conhecido entra no líquido; o que depende
     // do fechamento do mês aparece como "a calcular" e torna o
     // líquido parcial, sem inventar valor nem esconder a obrigação.
     const obligationLines: ObligationLine[] = mode === "company" ? [
       known("salary", "Salários dos funcionários fixos (fixo reservado)", reservesByKind.salary || 0),
+      known("vacation", "Férias acumuladas dos funcionários (dias + 1/3 + FGTS)", reservesByKind.vacation || 0),
       ...(fixedEmployeeCount > 0 && !currentMonthClosed
         ? [pending("salary_pending", "Salários — variáveis da folha do mês aberto")] : []),
       known("bills", "Despesas/contas da empresa (reservadas e pendentes)",
