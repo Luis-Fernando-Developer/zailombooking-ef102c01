@@ -185,21 +185,31 @@ export async function createRequest(input: CreateInput) {
 
 type Decision = "approve" | "partial_approve" | "reject" | "request_revision" | "cancel";
 
+async function invokeRequestFunction(name: string, body: Record<string, unknown>) {
+  const { data, error } = await supabase.functions.invoke(name, { body });
+  if (!error) return data;
+  // supabase-js esconde o corpo JSON da função atrás de uma mensagem
+  // genérica; lê a causa real (message/detail/error) para a tela mostrar
+  // o motivo em português em vez de "non-2xx status code".
+  let detail = "";
+  try {
+    const payload = await (error as any)?.context?.clone?.().json();
+    detail = payload?.message || payload?.detail || payload?.error || "";
+  } catch { /* mantém a mensagem original */ }
+  throw new Error(detail || error.message);
+}
+
 export async function decideRequest(input: {
   request_id: string;
   decision: Decision;
   comment?: string;
   partial_decisions?: any;
 }) {
-  const { data, error } = await supabase.functions.invoke("request-decide", { body: input });
-  if (error) throw error;
-  return data;
+  return invokeRequestFunction("request-decide", { ...input });
 }
 
 export async function applyRequest(request_id: string) {
-  const { data, error } = await supabase.functions.invoke("request-apply", { body: { request_id } });
-  if (error) throw error;
-  return data;
+  return invokeRequestFunction("request-apply", { request_id });
 }
 
 export async function addComment(request_id: string, message: string) {

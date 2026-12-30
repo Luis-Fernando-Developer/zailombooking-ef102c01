@@ -1,4 +1,4 @@
-// Deploy: supabase functions deploy request-decide --no-verify-jwt
+// Deploy: supabase functions deploy request-decide (verify_jwt ligado)
 // Decide uma solicitação: approve | partial_approve | reject | request_revision | cancel
 // Body: { request_id, decision, comment?, partial_decisions? }
 
@@ -30,7 +30,7 @@ Deno.serve(async (req) => {
   try {
     const authHeader = req.headers.get('Authorization') ?? '';
     const jwt = authHeader.replace('Bearer ', '');
-    if (!jwt) return j({ error: 'missing_authorization' }, 401);
+    if (!jwt) return j({ error: 'Sessão expirada. Entre novamente para decidir a solicitação.' }, 401);
 
     step = 'create_client';
     const supabase = createClient(
@@ -40,7 +40,7 @@ Deno.serve(async (req) => {
 
     step = 'auth_getUser';
     const { data: { user }, error: userErr } = await supabase.auth.getUser(jwt);
-    if (userErr || !user) return j({ error: 'invalid_token', detail: userErr?.message }, 401);
+    if (userErr || !user) return j({ error: 'Sessão inválida. Entre novamente para decidir a solicitação.', detail: userErr?.message }, 401);
 
     step = 'parse_body';
     const body = await req.json().catch(() => ({}));
@@ -52,7 +52,7 @@ Deno.serve(async (req) => {
     step = 'fetch_request';
     const { data: reqRow, error: getErr } = await supabase
       .from('requests').select('*').eq('id', request_id).single();
-    if (getErr || !reqRow) return j({ error: 'request_not_found', detail: getErr?.message }, 404);
+    if (getErr || !reqRow) return j({ error: 'Solicitação não encontrada. Atualize a página e tente de novo.', detail: getErr?.message }, 404);
 
     step = 'fetch_role';
     const { data: emp } = await supabase
@@ -84,10 +84,30 @@ Deno.serve(async (req) => {
       return j({ error: 'forbidden_permission', message: 'Você não tem uma permissão de aprovação para este tipo de solicitação.', approverPermissions }, 403);
     }
 
+    // Repetir a mesma decisão já aplicada é sucesso, não erro: aprovar as
+    // linhas e depois o botão final (ou clicar duas vezes) não pode travar.
+    const alreadyStatus = DECISION_TO_STATUS[decision as Decision];
+    if (reqRow.status === alreadyStatus) return j({ request: reqRow, idempotent: true });
+
     step = 'build_patch';
-    const newStatus = DECISION_TO_STATUS[decision as Decision];
+    let newStatus = DECISION_TO_STATUS[decision as Decision];
+    const scheduleIdEarly = reqRow.request_type === 'schedule_change'
+      ? reqRow.request_payload?.schedule_id
+      : null;
+    if (scheduleIdEarly && decision === 'approve') {
+      const { data: lineRows } = await supabase
+        .from('schedule_entries').select('decision_status').eq('schedule_id', scheduleIdEarly);
+      const lines = lineRows ?? [];
+      const approvedLines = lines.filter((l: any) => l.decision_status === 'approved').length;
+      const rejectedLines = lines.filter((l: any) => l.decision_status === 'rejected').length;
+      const reviseLines = lines.filter((l: any) => l.decision_status === 'revise').length;
+      if (lines.length > 0 && approvedLines === 0 && rejectedLines === lines.length) {
+        return j({ error: 'Todas as linhas foram rejeitadas. Use Rejeitar para concluir a solicitação.' }, 409);
+      }
+      if (rejectedLines > 0 || reviseLines > 0) newStatus = 'partially_approved';
+    }
     const patch: Record<string, unknown> = { status: newStatus, updated_at: new Date().toISOString() };
-    if (decision === 'approve' || decision === 'partial_approve') patch.approved_by = user.id;
+    if (newStatus === 'approved' || newStatus === 'partially_approved') patch.approved_by = user.id;
     if (decision === 'reject') patch.rejected_by = user.id;
     if (decision === 'request_revision') patch.revision_requested_by = user.id;
     if (['approved', 'partially_approved', 'rejected', 'cancelled'].includes(newStatus)) {
@@ -100,7 +120,7 @@ Deno.serve(async (req) => {
     step = 'update_request';
     const { data: updated, error: updErr } = await supabase
       .from('requests').update(patch).eq('id', request_id).select('*').single();
-    if (updErr) return j({ error: 'update_request_failed', step, detail: updErr.message }, 500);
+    if (updErr) return j({ error: 'Não foi possível salvar a decisão da solicitação.', step, detail: updErr.message }, 500);
 
     const scheduleId = reqRow.request_type === 'schedule_change'
       ? reqRow.request_payload?.schedule_id
@@ -110,7 +130,7 @@ Deno.serve(async (req) => {
       step = 'update_schedule';
       const schedPatch: Record<string, unknown> = {};
       if (decision === 'approve') {
-        schedPatch.status = 'approved';
+        schedPatch.status = newStatus === 'partially_approved' ? 'partially_approved' : 'approved';
         schedPatch.approved_by = user.id;
         schedPatch.approved_at = new Date().toISOString();
       } else if (decision === 'reject') {

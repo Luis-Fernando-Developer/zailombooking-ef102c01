@@ -20,6 +20,13 @@ interface Props {
 
 interface Emp { id: string; name: string; }
 
+const DECISION_LABEL: Record<string, string> = {
+  pending: "Pendente",
+  approved: "Aprovada",
+  rejected: "Rejeitada",
+  revise: "Revisão",
+};
+
 export function ScheduleApprovalTable({ scheduleId, tenantId, canDecide, onChanged }: Props) {
   const { toast } = useToast();
   const [entries, setEntries] = useState<ScheduleEntry[]>([]);
@@ -108,19 +115,19 @@ export function ScheduleApprovalTable({ scheduleId, tenantId, canDecide, onChang
       )}
 
       <div className="overflow-auto border border-border rounded-md max-h-[50vh]">
-        <table className="text-xs min-w-full">
-          <thead className="bg-muted/40 sticky top-0">
+        <table className="text-xs w-full min-w-[560px] border-collapse">
+          <thead>
             <tr>
               {canDecide && (
-                <th className="p-2 w-8">
+                <th className="p-2 w-8 sticky top-0 z-10 bg-muted">
                   <Checkbox checked={selected.size === entries.length && entries.length > 0} onCheckedChange={toggleAll} />
                 </th>
               )}
-              <th className="p-2 text-left">Colaborador</th>
-              <th className="p-2 text-left">Data</th>
-              <th className="p-2 text-left">Tipo</th>
-              <th className="p-2 text-left">Horário</th>
-              <th className="p-2 text-left">Decisão</th>
+              <th className="p-2 text-left sticky top-0 z-10 bg-muted">Colaborador</th>
+              <th className="p-2 text-left sticky top-0 z-10 bg-muted whitespace-nowrap">Data</th>
+              <th className="p-2 text-left sticky top-0 z-10 bg-muted">Tipo</th>
+              <th className="p-2 text-left sticky top-0 z-10 bg-muted whitespace-nowrap">Horário</th>
+              <th className="p-2 text-left sticky top-0 z-10 bg-muted">Decisão</th>
             </tr>
           </thead>
           <tbody>
@@ -132,14 +139,14 @@ export function ScheduleApprovalTable({ scheduleId, tenantId, canDecide, onChang
                 {canDecide && (
                   <td className="p-2"><Checkbox checked={selected.has(e.id)} onCheckedChange={() => toggle(e.id)} /></td>
                 )}
-                <td className="p-2">{empName(e.employee_id)}</td>
-                <td className="p-2">{format(parseISO(e.entry_date), "dd/MM EEE", { locale: ptBR })}</td>
+                <td className="p-2 break-words">{empName(e.employee_id)}</td>
+                <td className="p-2 whitespace-nowrap">{format(parseISO(e.entry_date), "dd/MM EEE", { locale: ptBR })}</td>
                 <td className="p-2">
                   <span className={`px-1.5 py-0.5 rounded border text-[10px] ${ENTRY_TYPE_COLOR[e.entry_type]}`}>
-                    {e.entry_type} · {ENTRY_TYPE_LABEL[e.entry_type]}
+                    {ENTRY_TYPE_LABEL[e.entry_type]}
                   </span>
                 </td>
-                <td className="p-2">
+                <td className="p-2 whitespace-nowrap">
                   {e.entry_type === "T" ? `${e.start_time?.slice(0, 5) ?? "—"}–${e.end_time?.slice(0, 5) ?? "—"}` : "—"}
                 </td>
                 <td className="p-2">
@@ -149,7 +156,7 @@ export function ScheduleApprovalTable({ scheduleId, tenantId, canDecide, onChang
                     e.decision_status === "revise" ? "text-blue-600 dark:text-blue-400" :
                     "text-muted-foreground"
                   }>
-                    {e.decision_status}
+                    {DECISION_LABEL[e.decision_status] ?? e.decision_status}
                   </span>
                 </td>
               </tr>

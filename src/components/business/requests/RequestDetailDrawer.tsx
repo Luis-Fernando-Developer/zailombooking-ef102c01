@@ -67,12 +67,14 @@ export function RequestDetailDrawer({ request, open, onOpenChange, canDecide, cu
           toast({ title: "Aplicada com sucesso" });
         } catch (e: any) {
           toast({ title: "Aprovada, mas falhou ao aplicar", description: e.message, variant: "destructive" });
+          await refresh();
+          return; // mantém aberto: clicar Aprovar de novo reaplica (idempotente)
         }
       }
       await refresh();
       onOpenChange(false);
     } catch (e: any) {
-      toast({ title: "Erro", description: e.message, variant: "destructive" });
+      toast({ title: "Não foi possível decidir", description: e.message, variant: "destructive" });
     } finally {
       setBusy(false);
     }
