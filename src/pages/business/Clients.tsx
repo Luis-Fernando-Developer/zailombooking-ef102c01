@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
 import { usePermissions } from "@/hooks/use-permissions";
+import { formatCPF, cleanCPF, validateCPF } from "@/lib/cpfValidation";
 
 export default function BusinessClients() {
   const { slug } = useParams<{ slug: string }>();
@@ -25,7 +26,7 @@ export default function BusinessClients() {
   const [accessLoadingId, setAccessLoadingId] = useState<string | null>(null);
   const [deletingClientId, setDeletingClientId] = useState<string | null>(null);
   const [deletionRequests,setDeletionRequests]=useState<any[]>([]);
-  const [form, setForm] = useState({ name: "", email: "", phone: "", cpf: "" });
+  const [form, setForm] = useState({ name: "", email: "", phone: "", cpf: "", birth_date: "" });
 
   useEffect(() => { load(); }, [slug]);
 
@@ -43,7 +44,7 @@ export default function BusinessClients() {
 
       const { data, error } = await supabase
         .from("clients")
-        .select("id,name,email,phone,cpf,user_id,created_at")
+        .select("id,name,email,phone,cpf,birth_date,marketing_whatsapp_opt_in,user_id,created_at")
         .eq("company_id", c.id)
         .order("name", { ascending: true });
       if (error) throw error;
@@ -72,20 +73,26 @@ export default function BusinessClients() {
 
   function openNew() {
     setEditing(null);
-    setForm({ name: "", email: "", phone: "", cpf: "" });
+    setForm({ name: "", email: "", phone: "", cpf: "", birth_date: "" });
     setDialogOpen(true);
   }
 
   function openEdit(client: any) {
     setEditing(client);
-    setForm({ name: client.name || "", email: client.email || "", phone: client.phone || "", cpf: client.cpf || "" });
+    setForm({ name: client.name || "", email: client.email || "", phone: client.phone || "", cpf: client.cpf ? formatCPF(client.cpf) : "", birth_date: client.birth_date ? client.birth_date.split("-").reverse().join("/") : "" });
     setDialogOpen(true);
   }
 
   async function save() {
-    if (!company || !form.name.trim()) {
-      toast({ title: "Informe o nome do cliente", variant: "destructive" });
-      return;
+    if (!company || !form.name.trim()) { toast({ title: "Informe o nome do cliente", variant: "destructive" }); return; }
+    const cpf = cleanCPF(form.cpf);
+    if (!cpf || !validateCPF(cpf)) { toast({ title: "CPF obrigatório", description: "Informe um CPF válido para cadastrar o cliente.", variant: "destructive" }); return; }
+    let birthDate: string | null = null;
+    if (form.birth_date.trim()) {
+      const m = form.birth_date.trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+      const d = m ? new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1])) : null;
+      if (!m || !d || d.getDate() !== Number(m[1]) || d.getMonth() !== Number(m[2]) - 1 || d > new Date()) { toast({ title: "Data de aniversário inválida", description: "Use o formato DD/MM/AAAA.", variant: "destructive" }); return; }
+      birthDate = `${m[3]}-${m[2]}-${m[1]}`;
     }
     setSaving(true);
     try {
@@ -93,7 +100,8 @@ export default function BusinessClients() {
         name: form.name.trim(),
         email: form.email.trim() || null,
         phone: form.phone.trim() || null,
-        cpf: form.cpf.trim() || null,
+        cpf,
+        birth_date: birthDate,
       };
       if (editing) {
         const { error } = await supabase.from("clients").update(payload).eq("id", editing.id).eq("company_id", company.id);
@@ -213,7 +221,7 @@ export default function BusinessClients() {
 
               return (
                 <div key={client.id} className="rounded-lg border p-4 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-                  <div className="flex items-start gap-3 min-w-0"><div className="rounded-full bg-primary/10 p-2"><UserRound className="w-5 h-5 text-primary" /></div><div className="min-w-0"><p className="font-semibold">{client.name || "Sem nome"}</p><div className="mt-2 flex flex-col gap-1 text-sm text-muted-foreground sm:flex-row sm:gap-4"><span className="inline-flex items-center gap-1"><Mail className="w-3.5 h-3.5" />{client.email || "Sem e-mail"}</span><span className="inline-flex items-center gap-1"><Phone className="w-3.5 h-3.5" />{client.phone || "Sem telefone"}</span><span className="inline-flex items-center gap-1"><CalendarDays className="w-3.5 h-3.5" />{client.created_at ? new Date(client.created_at).toLocaleDateString("pt-BR") : "-"}</span></div><div className="mt-2 text-xs"><span className={hasIdentity ? "text-amber-500" : "text-muted-foreground"}>{hasIdentity ? "Identidade criada · acesso contextual" : "Sem acesso ao sistema"}</span></div></div></div>
+                  <div className="flex items-start gap-3 min-w-0"><div className="rounded-full bg-primary/10 p-2"><UserRound className="w-5 h-5 text-primary" /></div><div className="min-w-0"><p className="font-semibold">{client.name || "Sem nome"}</p><div className="mt-2 flex flex-col gap-1 text-sm text-muted-foreground sm:flex-row sm:gap-4"><span className="inline-flex items-center gap-1"><Mail className="w-3.5 h-3.5" />{client.email || "Sem e-mail"}</span><span className="inline-flex items-center gap-1"><Phone className="w-3.5 h-3.5" />{client.phone || "Sem telefone"}</span><span className="inline-flex items-center gap-1"><CalendarDays className="w-3.5 h-3.5" />{client.birth_date ? `Aniversário ${client.birth_date.split("-").reverse().join("/")}` : "Sem aniversário"}</span></div><div className="mt-2 text-xs"><span className={hasIdentity ? "text-amber-500" : "text-muted-foreground"}>{hasIdentity ? "Identidade criada · acesso contextual" : "Sem acesso ao sistema"}</span></div></div></div>
                   <div className="flex flex-wrap gap-2">
                     {canEdit && <Button variant="outline" onClick={() => openEdit(client)}><Pencil className="w-4 h-4 mr-2" />Editar</Button>}
                     {canEdit && <Button variant="neon" disabled={accessBusy} onClick={() => requestClientAccess(client)}><KeyRound className="w-4 h-4 mr-2" />{accessBusy ? "Enviando..." : hasIdentity ? "Enviar acesso" : "Criar acesso"}</Button>}
@@ -232,7 +240,7 @@ export default function BusinessClients() {
           <div className="space-y-4">
             <div><Label>Nome</Label><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
             <div><Label>E-mail</Label><Input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3"><div><Label>Telefone</Label><Input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></div><div><Label>CPF</Label><Input value={form.cpf} onChange={(e) => setForm({ ...form, cpf: e.target.value })} /></div></div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3"><div><Label>Telefone</Label><Input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></div><div><Label>CPF *</Label><Input inputMode="numeric" placeholder="000.000.000-00" value={form.cpf} onChange={(e) => setForm({ ...form, cpf: formatCPF(e.target.value) })} /></div></div><div><Label>Data de aniversário</Label><Input inputMode="numeric" placeholder="DD/MM/AAAA" maxLength={10} value={form.birth_date} onChange={(e) => { const v=e.target.value.replace(/\D/g,"").slice(0,8); setForm({ ...form, birth_date: v.replace(/(\d{2})(\d)/,"$1/$2").replace(/(\d{2})\/(\d{2})(\d)/,"$1/$2/$3") }); }} /><p className="text-xs text-muted-foreground mt-1">Formato DD/MM/AAAA. Usada para aniversariantes do mês no Dashboard.</p></div>
           </div>
           <DialogFooter><Button variant="outline" onClick={() => setDialogOpen(false)}>Cancelar</Button><Button variant="neon" disabled={saving} onClick={save}>{saving ? "Salvando..." : "Salvar"}</Button></DialogFooter>
         </DialogContent>

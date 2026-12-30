@@ -1178,13 +1178,22 @@ serve(async (req) => {
           return json({ error: "campaign_out_of_window", message: "Campanha fora do período de envio." }, 409);
         message = String(camp.placement_config?.whatsapp?.message ?? camp.description ?? camp.name ?? "").trim();
         const [{ data: optClients }, { data: optLeads }, { data: already }] = await Promise.all([
-          supabase.from("clients").select("name,phone").eq("company_id", company_id).eq("marketing_whatsapp_opt_in", true).not("phone", "is", null),
+          supabase.from("clients").select("id,name,phone,birth_date").eq("company_id", company_id).eq("marketing_whatsapp_opt_in", true).not("phone", "is", null),
           supabase.from("company_leads").select("name,phone").eq("company_id", company_id).eq("consent", true).not("phone", "is", null),
           supabase.from("marketing_campaign_whatsapp_sends").select("phone").eq("campaign_id", campaignId).eq("status", "sent"),
         ]);
         const sentPhones = new Set((already ?? []).map((r: any) => String(r.phone).replace(/\D/g, "")));
+        let eligibleClients = optClients ?? [];
+        let eligibleLeads = optLeads ?? [];
+        if (body.audience === "birthday_month") {
+          const ids = new Set(Array.isArray(body.client_ids) ? body.client_ids.map(String) : []);
+          const month = Number(new Intl.DateTimeFormat("en-US", { month: "numeric", timeZone: "America/Sao_Paulo" }).format(new Date()));
+          eligibleClients = eligibleClients.filter((c: any) => ids.has(String(c.id)) && c.birth_date && Number(String(c.birth_date).slice(5, 7)) === month);
+          eligibleLeads = [];
+          skippedCampaign += Math.max(0, ids.size - eligibleClients.length);
+        }
         const byPhone = new Map<string, string>();
-        for (const r of [...(optClients ?? []), ...(optLeads ?? [])] as any[]) {
+        for (const r of [...eligibleClients, ...eligibleLeads] as any[]) {
           const phone = String(r.phone ?? "").replace(/\D/g, "");
           if (phone.length >= 10 && !sentPhones.has(phone)) byPhone.set(phone, String(r.name ?? ""));
           else skippedCampaign++;

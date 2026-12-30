@@ -31,6 +31,7 @@ interface ClientData {
   email: string | null;
   phone: string | null;
   cpf: string | null;
+  birth_date?: string | null;
   company_id: string;
   user_id: string | null;
   is_active: boolean | null;
@@ -58,6 +59,7 @@ export default function ClientProfile() {
     email: "",
     phone: "",
     cpf: "",
+    birth_date: "",
     address: "",
     city: "",
     state: "",
@@ -115,6 +117,7 @@ export default function ClientProfile() {
         email: clientData.email || "",
         phone: clientData.phone || "",
         cpf: clientData.cpf ? formatCPF(clientData.cpf) : "",
+        birth_date: clientData.birth_date ? clientData.birth_date.split("-").reverse().join("/") : "",
         address: "",
         city: "",
         state: "",
@@ -136,7 +139,7 @@ export default function ClientProfile() {
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const { name, value } = e.target;
     
-    if (name === 'cpf') {
+    if (name === 'birth_date') { const v=value.replace(/\D/g,'').slice(0,8); setFormData(prev=>({...prev,birth_date:v.replace(/(\d{2})(\d)/,'$1/$2').replace(/(\d{2})\/(\d{2})(\d)/,'$1/$2/$3')})); } else if (name === 'cpf') {
       setFormData(prev => ({ ...prev, cpf: formatCPF(value) }));
     } else {
       setFormData(prev => ({ ...prev, [name]: value }));
@@ -150,10 +153,10 @@ export default function ClientProfile() {
     try {
       // Validate CPF if provided
       const cleanedCpf = cleanCPF(formData.cpf);
-      if (cleanedCpf && !validateCPF(cleanedCpf)) {
+      if (!cleanedCpf || !validateCPF(cleanedCpf)) {
         toast({
-          title: "CPF inválido",
-          description: "Por favor, insira um CPF válido.",
+          title: "CPF obrigatório",
+          description: "Informe um CPF válido.",
           variant: "destructive"
         });
         setIsSaving(false);
@@ -166,7 +169,8 @@ export default function ClientProfile() {
           name: formData.name.trim(),
           email: formData.email.trim(),
           phone: formData.phone.trim() || null,
-          cpf: cleanedCpf || null
+          cpf: cleanedCpf,
+          birth_date: (() => { const m=formData.birth_date.match(/^(\d{2})\/(\d{2})\/(\d{4})$/); return m ? `${m[3]}-${m[2]}-${m[1]}` : null; })()
         })
         .eq('id', client.id);
 
@@ -395,7 +399,7 @@ export default function ClientProfile() {
                         />
                       </div>
                       <div className="space-y-2">
-                        <Label htmlFor="cpf" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">CPF</Label>
+                        <Label htmlFor="cpf" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">CPF *</Label>
                         <Input
                           id="cpf"
                           name="cpf"
@@ -404,6 +408,10 @@ export default function ClientProfile() {
                           maxLength={14}
                           className="bg-background/30 border-primary/10 focus:border-primary/40 h-12"
                         />
+                      </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="birth_date" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Data de aniversário</Label>
+                        <Input id="birth_date" name="birth_date" inputMode="numeric" placeholder="DD/MM/AAAA" maxLength={10} value={formData.birth_date} onChange={handleInputChange} className="bg-background/30 border-primary/10 focus:border-primary/40 h-12" />
                       </div>
                     </div>
                   </CardContent>

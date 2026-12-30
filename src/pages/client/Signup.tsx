@@ -20,7 +20,7 @@ const signupSchema = z.object({
   lastName: z.string().trim().min(1, "Sobrenome é obrigatório").max(50, "Sobrenome deve ter no máximo 50 caracteres"),
   email: z.string().trim().email("Email inválido").max(255, "Email deve ter no máximo 255 caracteres"),
   phone: z.string().trim().min(10, "Telefone deve ter no mínimo 10 dígitos").max(15, "Telefone deve ter no máximo 15 dígitos"),
-  cpf: z.string().optional().refine((val) => !val || validateCPF(val), "CPF inválido"),
+  cpf: z.string().trim().min(11, "CPF é obrigatório").refine((val) => validateCPF(val), "CPF inválido"),
 });
 
 export default function ClientSignup() {
@@ -113,7 +113,7 @@ export default function ClientSignup() {
               name: fullName,
               email: validatedData.email,
               phone: validatedData.phone,
-              cpf: cleanedCpf || null,
+              cpf: cleanedCpf,
               redirectTo: `${window.location.origin}/confirmar-vincular?slug=${slug}&type=link`,
               returnTo: returnTo
             }
@@ -149,7 +149,7 @@ export default function ClientSignup() {
             name: fullName,
             email: validatedData.email,
             phone: validatedData.phone,
-            cpf: cleanedCpf || null,
+            cpf: cleanedCpf,
             redirectTo: `${window.location.origin}/confirmar-vincular?slug=${slug}&type=signup`,
             returnTo: returnTo,
           }
@@ -356,7 +356,7 @@ export default function ClientSignup() {
             <div className="space-y-2">
 
               <Label htmlFor="cpf">
-                CPF (opcional)
+                CPF *
               </Label>
 
               <div className="relative">

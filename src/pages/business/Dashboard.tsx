@@ -12,12 +12,14 @@ import {
 } from "@/components/ui/popover";
 import { Calendar } from "@/components/ui/calendar";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { useToast } from "@/hooks/use-toast";
 import { BusinessLayout } from "@/components/business/BusinessLayout";
 import {
   CalendarIcon, Users, DollarSign, TrendingUp, Clock, CheckCircle,
   XCircle, AlertCircle, Activity, UserMinus, Repeat2, Star, Scissors,
   Wallet, CreditCard, Banknote, UserX, BarChart3, Settings2, Handshake,
-  ListChecks, UsersRound, Trophy,
+  ListChecks, UsersRound, Trophy, Cake, Send,
 } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
 import { Link } from "react-router-dom";
@@ -107,6 +109,82 @@ function InconsistencyAlert({ companyId, companySlug }: { companyId: string; com
       </CardContent>
     </Card>
   );
+}
+
+
+function BirthdayCard({ companyId }: { companyId: string }) {
+  const { toast } = useToast();
+  const [clients, setClients] = useState<any[]>([]);
+  const [campaigns, setCampaigns] = useState<any[]>([]);
+  const [open, setOpen] = useState(false);
+  const [campaignId, setCampaignId] = useState("");
+  const [selected, setSelected] = useState<string[]>([]);
+  const [sending, setSending] = useState(false);
+  const month = Number(new Intl.DateTimeFormat("en-US", { month: "numeric", timeZone: "America/Sao_Paulo" }).format(new Date()));
+  const monthName = new Intl.DateTimeFormat("pt-BR", { month: "long", timeZone: "America/Sao_Paulo" }).format(new Date());
+  useEffect(() => { (async () => {
+    const [{ data: rows }, { data: camps }] = await Promise.all([
+      supabase.from("clients").select("id,name,phone,birth_date,marketing_whatsapp_opt_in").eq("company_id", companyId).not("birth_date", "is", null),
+      supabase.from("marketing_campaigns").select("id,name,status,placements,placement_config,start_at,end_at").eq("company_id", companyId).in("status", ["approved", "active"]),
+    ]);
+    const list = (rows || []).filter((c: any) => Number(String(c.birth_date).slice(5, 7)) === month)
+      .sort((a: any, b: any) => String(a.birth_date).slice(8).localeCompare(String(b.birth_date).slice(8)));
+    setClients(list);
+    setSelected(list.filter((c: any) => c.marketing_whatsapp_opt_in && c.phone).map((c: any) => c.id));
+    const now = Date.now();
+    const ready = (camps || []).filter((c: any) => (c.placements || []).includes("whatsapp")
+      && String(c.placement_config?.whatsapp?.message || "").trim()
+      && (!c.start_at || new Date(c.start_at).getTime() <= now)
+      && (!c.end_at || new Date(c.end_at).getTime() >= now));
+    setCampaigns(ready); setCampaignId(ready[0]?.id || "");
+  })(); }, [companyId, month]);
+  async function send() {
+    if (!campaignId || !selected.length || sending) return;
+    if (!window.confirm(`Enviar a campanha selecionada para ${selected.length} aniversariante(s) com opt-in?`)) return;
+    setSending(true);
+    try {
+      const { data, error } = await supabase.functions.invoke("whatsapp-integration", { body: { company_id: companyId, action: "broadcast", campaign_id: campaignId, audience: "birthday_month", client_ids: selected } });
+      if (error) throw error;
+      if (data?.error) throw new Error(data.message || data.error);
+      toast({ title: "Campanha de aniversário enviada", description: `Enviados: ${data?.sent ?? 0} • Falhas: ${data?.failed ?? 0} • Sem opt-in/já enviados: ${data?.skipped ?? 0}` });
+      setOpen(false);
+    } catch (e: any) { toast({ title: "Não foi possível enviar", description: e.message, variant: "destructive" }); }
+    finally { setSending(false); }
+  }
+  return <>
+    <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20">
+      <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+        <CardTitle className="text-sm font-medium">Aniversariantes do mês</CardTitle><Cake className="h-4 w-4 text-muted-foreground" />
+      </CardHeader>
+      <CardContent>
+        <div className="text-2xl font-bold text-gradient">{clients.length}</div>
+        <p className="text-xs text-muted-foreground mt-1">clientes fazem aniversário em {monthName}</p>
+        <Button className="mt-3 w-full" variant="outline" onClick={() => setOpen(true)}>Listar aniversariantes</Button>
+      </CardContent>
+    </Card>
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader><DialogTitle>Aniversariantes de {monthName} ({clients.length})</DialogTitle></DialogHeader>
+        <div className="space-y-4">
+          {clients.length === 0 ? <p className="text-sm text-muted-foreground">Nenhum cliente com aniversário neste mês. Cadastre a data em Clientes, no formato DD/MM/AAAA.</p> :
+          <div className="space-y-2">{clients.map((c: any) => {
+            const eligible = Boolean(c.marketing_whatsapp_opt_in && c.phone);
+            return <label key={c.id} className="flex items-center gap-3 rounded-lg border p-3">
+              <input type="checkbox" disabled={!eligible} checked={selected.includes(c.id)} onChange={(e) => setSelected(e.target.checked ? [...selected, c.id] : selected.filter((id) => id !== c.id))} />
+              <span className="min-w-0 flex-1"><span className="block font-medium truncate">{c.name}</span><span className="block text-xs text-muted-foreground">Aniversário {String(c.birth_date).split("-").reverse().join("/")}{eligible ? "" : " • sem opt-in/telefone para WhatsApp"}</span></span>
+            </label>;
+          })}</div>}
+          <div>
+            <p className="text-sm font-medium mb-2">Campanha para disparo</p>
+            {campaigns.length === 0 ? <p className="text-sm text-muted-foreground">Nenhuma campanha de marketing configurada e aprovada para WhatsApp. Configure e aprove uma campanha em Marketing para liberar o disparo.</p> :
+            <Select value={campaignId} onValueChange={setCampaignId}><SelectTrigger><SelectValue placeholder="Selecione a campanha aprovada" /></SelectTrigger><SelectContent>{campaigns.map((c: any) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}</SelectContent></Select>}
+            <p className="text-xs text-muted-foreground mt-2">Só aparecem campanhas já configuradas e aprovadas. O envio respeita opt-in e não repete quem já recebeu esta campanha.</p>
+          </div>
+        </div>
+        <DialogFooter><Button variant="outline" onClick={() => setOpen(false)}>Fechar</Button><Button disabled={!campaignId || !selected.length || sending} onClick={send}><Send className="w-4 h-4 mr-2" />{sending ? "Enviando..." : `Enviar para ${selected.length}`}</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
+  </>;
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -355,6 +433,7 @@ export default function BusinessDashboard() {
               <StatCard title="Receita Vendida" value={BRL(d.revenue)} description="vendido no período, procedimento pode ser depois" icon={DollarSign} />
               <StatCard title="Novos Clientes" value={d.newClients} description="cadastrados no período" icon={Users} />
               <StatCard title="Ticket Médio" value={BRL(d.avgTicket)} description="por agendamento vendido" icon={TrendingUp} />
+              <BirthdayCard companyId={company.id} />
             </div>
           )}
         </section>
