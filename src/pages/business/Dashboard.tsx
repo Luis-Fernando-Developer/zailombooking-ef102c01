@@ -148,23 +148,33 @@ function BirthdayCard({ companyId }: { companyId: string }) {
     }
     setSentCounts(counts);
   }, [companyId]);
-  useEffect(() => { (async () => {
+  const load = useCallback(async () => {
     const [{ data: rows }, { data: camps }] = await Promise.all([
       supabase.from("clients").select("id,name,phone,birth_date,marketing_whatsapp_opt_in").eq("company_id", companyId).not("birth_date", "is", null),
-      supabase.from("marketing_campaigns").select("id,name,status,placements,placement_config,start_at,end_at").eq("company_id", companyId).in("status", ["approved", "active", "completed"]),
+      supabase.from("marketing_campaigns").select("id,name,status,placements,placement_config,start_at,end_at").eq("company_id", companyId).in("status", ["approved", "active", "scheduled", "ended", "completed"]),
     ]);
     const list = (rows || []).filter((c: any) => Number(String(c.birth_date).slice(5, 7)) === month)
       .sort((a: any, b: any) => String(a.birth_date).slice(8).localeCompare(String(b.birth_date).slice(8)));
     setClients(list);
     setSelected(list.filter((c: any) => c.marketing_whatsapp_opt_in && c.phone).map((c: any) => c.id));
     const now = Date.now();
-    const ready = (camps || []).filter((c: any) => (c.placements || []).includes("whatsapp")
-      && String(c.placement_config?.whatsapp?.message || "").trim()
-      && (!c.start_at || new Date(c.start_at).getTime() <= now)
-      && (!c.end_at || new Date(c.end_at).getTime() >= now));
-    setCampaigns(ready); setCampaignId((current) => ready.some((c: any) => c.id === current) ? current : (ready[0]?.id || ""));
+    // Campanha aprovada aparece sempre que tiver mensagem de WhatsApp.
+    // Fora do período ela fica visível, mas travada com o motivo — sumir
+    // da lista fazia parecer que a aprovação não tinha funcionado.
+    const ready = (camps || [])
+      .filter((c: any) => (!(c.placements || []).length || (c.placements || []).includes("whatsapp"))
+        && String(c.placement_config?.whatsapp?.message || "").trim())
+      .map((c: any) => ({
+        ...c,
+        blockedReason: c.start_at && new Date(c.start_at).getTime() > now
+          ? `começa em ${new Date(c.start_at).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}`
+          : c.end_at && new Date(c.end_at).getTime() < now ? "período encerrado" : "",
+      }));
+    setCampaigns(ready);
+    setCampaignId((current) => ready.some((c: any) => c.id === current && !c.blockedReason) ? current : (ready.find((c: any) => !c.blockedReason)?.id || ""));
     await loadSentCounts(list);
-  })(); }, [companyId, month, loadSentCounts]);
+  }, [companyId, month, loadSentCounts]);
+  useEffect(() => { load(); }, [load]);
   async function send() {
     if (!campaignId || !selected.length || sending) return;
     const chosen = campaigns.find((c: any) => c.id === campaignId);
@@ -188,7 +198,7 @@ function BirthdayCard({ companyId }: { companyId: string }) {
       <CardContent>
         <div className="text-2xl font-bold text-gradient">{clients.length}</div>
         <p className="text-xs text-muted-foreground mt-1">clientes fazem aniversário em {monthName}</p>
-        <Button className="mt-3 w-full" variant="outline" onClick={() => setOpen(true)}>Listar aniversariantes</Button>
+        <Button className="mt-3 w-full" variant="outline" onClick={() => { setOpen(true); load(); }}>Listar aniversariantes</Button>
       </CardContent>
     </Card>
     <Dialog open={open} onOpenChange={setOpen}>
@@ -208,9 +218,9 @@ function BirthdayCard({ companyId }: { companyId: string }) {
           <div>
             <p className="text-sm font-medium mb-2">Campanha para disparo</p>
             {campaigns.length === 0 ? <p className="text-sm text-muted-foreground">Nenhuma campanha de marketing configurada e aprovada para WhatsApp. Configure e aprove uma campanha em Marketing para liberar o disparo.</p> :
-            <Select value={campaignId} onValueChange={setCampaignId}><SelectTrigger><SelectValue placeholder="Selecione a campanha aprovada" /></SelectTrigger><SelectContent>{campaigns.map((c: any) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}</SelectContent></Select>}
+            <Select value={campaignId} onValueChange={setCampaignId}><SelectTrigger><SelectValue placeholder="Selecione a campanha aprovada" /></SelectTrigger><SelectContent>{campaigns.map((c: any) => <SelectItem key={c.id} value={c.id} disabled={!!c.blockedReason}>{c.name}{c.blockedReason ? ` (${c.blockedReason})` : ""}</SelectItem>)}</SelectContent></Select>}
             {campaignId && <div className="mt-2 rounded-lg border bg-muted/40 p-3"><p className="text-xs font-medium mb-1">Mensagem que será enviada</p><p className="text-sm whitespace-pre-wrap">{String(campaigns.find((c: any) => c.id === campaignId)?.placement_config?.whatsapp?.message || "")}</p></div>}
-            <p className="text-xs text-muted-foreground mt-2">Só aparecem campanhas já configuradas e aprovadas. Você pode enviar mais de uma campanha no mês para o mesmo aniversariante; o contador no card mostra quantas já foram enviadas.</p>
+            <p className="text-xs text-muted-foreground mt-2">Só aparecem campanhas já configuradas e aprovadas, com mensagem de WhatsApp escrita. A lista atualiza ao abrir esta janela. Você pode enviar mais de uma campanha no mês para o mesmo aniversariante; o contador no card mostra quantas já foram enviadas.</p>
           </div>
         </div>
         <DialogFooter><Button variant="outline" onClick={() => setOpen(false)}>Fechar</Button><Button disabled={!campaignId || !selected.length || sending} onClick={send}><Send className="w-4 h-4 mr-2" />{sending ? "Enviando..." : selected.length ? `Enviar para ${selected.length}` : "Nenhum aniversariante autorizado"}</Button></DialogFooter>

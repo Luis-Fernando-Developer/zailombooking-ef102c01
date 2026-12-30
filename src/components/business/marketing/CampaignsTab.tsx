@@ -316,9 +316,9 @@ export function CampaignsTab({ companyId, canEdit }: { companyId: string; canEdi
             {form.placements.includes('whatsapp') && (
               <div>
                 <Label>Mensagem do WhatsApp</Label>
-                <Textarea value={(form.placement_config as any)?.whatsapp?.message ?? ""} placeholder="Olá {{name}}! Temos uma novidade para você."
+                <Textarea value={(form.placement_config as any)?.whatsapp?.message ?? ""} placeholder="Olá {{name}}! Aqui é da {{company}}. Temos uma novidade para você."
                   onChange={(e) => setForm({ ...form, placement_config: { ...form.placement_config, whatsapp: { ...((form.placement_config as any)?.whatsapp ?? {}), message: e.target.value } } as any })} />
-                <p className="text-xs text-muted-foreground mt-1">Envia só para clientes/leads com opt-in, respeitando o limite de mensagens do plano. Use {"{{name}}"} para personalizar.</p>
+                <p className="text-xs text-muted-foreground mt-1">Envia só para clientes/leads com opt-in, respeitando o limite de mensagens do plano. Variáveis disponíveis: {"{{name}}"} (nome do cliente), {"{{company}}"} (nome da empresa) e {"{{phone}}"} (telefone do cliente).</p>
               </div>
             )}
             {form.placements.length > 0 && (

@@ -83,7 +83,8 @@ export default function AutomacoesDisparos() {
       for (const r of recipients) {
         const personalized = message
           .replace(/\{\{\s*name\s*\}\}/g, r.name || "")
-          .replace(/\{\{\s*company\s*\}\}/g, companyName);
+          .replace(/\{\{\s*company\s*\}\}/g, companyName)
+          .replace(/\{\{\s*phone\s*\}\}/g, r.phone);
         const resp = await fetch(getEdgeFunctionUrl("whatsapp-integration"), {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${session?.access_token ?? ""}` },

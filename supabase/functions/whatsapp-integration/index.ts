@@ -1287,8 +1287,8 @@ serve(async (req) => {
           }
         }
         if (!camp) return json({ error: "campaign_not_found", message: "Campanha não encontrada nesta empresa. Atualize a página e escolha a campanha de novo." }, 404);
-        const reusableBirthday = body.audience === "birthday_month" && camp.status === "completed";
-        if (!["approved", "active"].includes(camp.status) && !reusableBirthday) return json({ error: "campaign_not_approved", message: "A campanha precisa estar aprovada para enviar WhatsApp." }, 409);
+        const reusableBirthday = body.audience === "birthday_month" && ["completed", "ended"].includes(camp.status);
+        if (!["approved", "active", "scheduled"].includes(camp.status) && !reusableBirthday) return json({ error: "campaign_not_approved", message: "A campanha precisa estar aprovada para enviar WhatsApp." }, 409);
         if (Array.isArray(camp.placements) && !camp.placements.includes("whatsapp")) return json({ error: "whatsapp_not_selected", message: "Selecione WhatsApp na publicação da campanha." }, 409);
         const nowMs = Date.now();
         if ((camp.start_at && new Date(camp.start_at).getTime() > nowMs) || (camp.end_at && new Date(camp.end_at).getTime() < nowMs))
@@ -1351,9 +1351,9 @@ serve(async (req) => {
         try {
           const campName = (body as any).__campaign_recipients?.[to]?.name ?? "";
           const personalized = message
-            .replace(/\{\{\s*phone\s*\}\}/g, to)
-            .replace(/\{\{\s*name\s*\}\}/g, campName)
-            .replace(/\{\{\s*company\s*\}\}/g, companyName);
+            .replace(/\{\{\s*(phone|telefone)\s*\}\}/g, to)
+            .replace(/\{\{\s*(name|nome)\s*\}\}/g, campName)
+            .replace(/\{\{\s*(company|empresa)\s*\}\}/g, companyName);
           if (channel === "direct") {
             const { data: instRows } = await supabase.from("whatsapp_instances")
               .select("wa_instance_id, channel_preference, is_default, created_at, metadata, connected_number")
@@ -1433,7 +1433,7 @@ serve(async (req) => {
         const { data: campTotals } = await supabase.from("marketing_campaigns")
           .select("sent_count,failed_count,total_recipients").eq("id", campaignId).maybeSingle();
         await supabase.from("marketing_campaigns").update({
-          status: okCount > 0 ? "completed" : "approved",
+          status: okCount > 0 ? "ended" : "approved",
           sent_count: Number(campTotals?.sent_count ?? 0) + okCount,
           failed_count: Number(campTotals?.failed_count ?? 0) + (results.length - okCount),
           total_recipients: Number(campTotals?.total_recipients ?? 0) + results.length,
