@@ -147,7 +147,8 @@ export default function CustomLandingPage() {
         .from('companies')
         .select('*')
         .eq('slug', slug)
-        .eq('status', 'active')
+        // Empresa suspensa/vencida continua abrindo a landing; só o
+        // agendamento online é barrado (checkPublicBookingGate).
         .single();
 
       if (companyError || !companyData) {
