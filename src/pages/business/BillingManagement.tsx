@@ -114,6 +114,7 @@ type Invoice = {
   description: string | null;
   pix_payload?: string | null;
   pix_qr_code?: string | null;
+  kind?: string | null;
 };
 
 type Limits = {
@@ -777,6 +778,29 @@ export default function BillingManagement() {
   const pending =
     subscription?.pending_plan_change as any;
 
+  // Fatura futura de ciclo seguinte nao e divida atual: o Asaas gera as
+  // proximas cobrancas com antecedencia e a sincronizacao importava todas
+  // (ex.: vencida de dezembro + pendentes de janeiro e fevereiro). So a
+  // fatura aberta mais antiga aparece; a seguinte entra no vencimento dela
+  // (ou 5 dias antes, se nao houver fatura aberta anterior).
+  const visibleInvoices = (() => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const inFiveDays = new Date(today.getTime() + 5 * 86400000);
+    const openSubscription = invoices
+      .filter((inv) => (inv.kind ?? "subscription") === "subscription" && ["pending", "overdue"].includes(inv.status))
+      .sort((a, b) => String(a.due_date).localeCompare(String(b.due_date)));
+    const earliestOpenId = openSubscription[0]?.id;
+    return invoices.filter((inv) => {
+      if (inv.status !== "pending" || (inv.kind ?? "subscription") !== "subscription") return true;
+      const due = new Date(`${String(inv.due_date).slice(0, 10)}T00:00:00`);
+      if (due > inFiveDays) return false;
+      if (due > today && earliestOpenId && inv.id !== earliestOpenId) return false;
+      const hasPaidSameDay = invoices.some((other) => other.status === "paid" && other.due_date === inv.due_date);
+      return !hasPaidSameDay;
+    });
+  })();
+
   return (
     <BusinessLayout
       companySlug={
@@ -790,7 +814,7 @@ export default function BillingManagement() {
       }
       userRole="owner"
     >
-      <div className="p-6 space-y-6 px-10">
+      <div className="p-4 sm:p-6 space-y-6 sm:px-10">
         <div className="flex items-center gap-3">
           <Button
             variant="ghost"
@@ -1219,7 +1243,7 @@ export default function BillingManagement() {
                         Vencimento
                       </TableHead>
 
-                      <TableHead>
+                      <TableHead className="hidden md:table-cell">
                         Descrição
                       </TableHead>
 
@@ -1238,7 +1262,7 @@ export default function BillingManagement() {
                   </TableHeader>
 
                   <TableBody>
-                    {invoices.length === 0 && (
+                    {visibleInvoices.length === 0 && (
                       <TableRow>
                         <TableCell
                           colSpan={5}
@@ -1249,26 +1273,7 @@ export default function BillingManagement() {
                       </TableRow>
                     )}
 
-                    {invoices
-                      .filter((inv) => {
-                        if (
-                          inv.status !==
-                          "pending"
-                        ) {
-                          return true;
-                        }
-
-                        const hasPaidSameDay =
-                          invoices.some(
-                            (s) =>
-                              s.status ===
-                                "paid" &&
-                              s.due_date ===
-                                inv.due_date
-                          );
-
-                        return !hasPaidSameDay;
-                      })
+                    {visibleInvoices
                       .map((i) => {
                         const payable =
                           isInvoicePayable(
@@ -1279,19 +1284,24 @@ export default function BillingManagement() {
                           <TableRow
                             key={i.id}
                           >
-                            <TableCell>
+                            <TableCell className="px-2 sm:px-4 whitespace-nowrap">
                               {formatDate(
                                 i.due_date
                               )}
+                              <span className="block md:hidden text-xs text-muted-foreground whitespace-normal">
+                                {translateInvoiceDescription(
+                                  i.description
+                                )}
+                              </span>
                             </TableCell>
 
-                            <TableCell>
+                            <TableCell className="hidden md:table-cell">
                               {translateInvoiceDescription(
                                 i.description
                               )}
                             </TableCell>
 
-                            <TableCell>
+                            <TableCell className="px-2 sm:px-4 whitespace-nowrap">
                               R${" "}
                               {Number(
                                 i.amount
@@ -1300,8 +1310,9 @@ export default function BillingManagement() {
                               )}
                             </TableCell>
 
-                            <TableCell>
+                            <TableCell className="px-2 sm:px-4 whitespace-nowrap">
                               <Badge
+                                className="whitespace-nowrap"
                                 variant={statusVariant(
                                   i.status
                                 )}
@@ -1312,7 +1323,7 @@ export default function BillingManagement() {
                               </Badge>
                             </TableCell>
 
-                            <TableCell className="text-right">
+                            <TableCell className="px-2 sm:px-4 text-right">
                               <div className="flex flex-wrap justify-end gap-2">
                                 {payable &&
                                   i.pix_payload && (
