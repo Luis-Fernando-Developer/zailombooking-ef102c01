@@ -345,6 +345,7 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
           p_start_time: bookingData.start_time,
           p_end_time: bookingData.end_time,
           p_hold_minutes: 10,
+          p_combo_id: bookingData.combo_id || null,
         });
 
         if (holdError) {
@@ -433,16 +434,21 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
       }
     } catch (e: any) {
       setNewCard((current) => ({ ...current, number: "", cvv: "" }));
-      // Erro ao gerar não consome o slot: libera o hold para o horário voltar.
-      if (generatedHoldId && !bookingId) {
-        await supabase.rpc("release_booking_slot_hold", { p_hold_id: generatedHoldId }).catch(() => null);
-        setHoldId(null); setHoldExpiresAt(null); setHoldSecondsLeft(null);
-      }
       const raw = String(e?.message || "");
       const unavailable = /assinatura|plano|limite|suspens|subscription|plan_limit|booking_unavailable/i.test(raw);
       if (unavailable) onBookingUnavailable?.();
       const knownPt = /[áàâãéêíóôõúç]|horário|pagamento|cartão|empresa|reserva/i.test(raw) && !/enum|invalid input|sql|function|relation|column/i.test(raw);
-      toast({ title: "Erro", description: unavailable ? "Esta empresa não está realizando agendamentos online no momento." : knownPt ? raw : "Não foi possível gerar o pagamento agora. Tente novamente em instantes.", variant: "destructive" });
+      const message = unavailable ? "Esta empresa não está realizando agendamentos online no momento." : knownPt ? raw : "Não foi possível gerar o pagamento agora. Tente novamente em instantes.";
+      // Erro ao gerar não consome o slot nem some em toast: o motivo fica
+      // na tela e a reserva continua valendo até o contador acabar, para
+      // tentar de novo no mesmo horário (mesma referência idempotente).
+      // Sem reserva viva, libera para o horário voltar.
+      if (generatedHoldId && !bookingId && unavailable) {
+        await supabase.rpc("release_booking_slot_hold", { p_hold_id: generatedHoldId }).catch(() => null);
+        setHoldId(null); setHoldExpiresAt(null); setHoldSecondsLeft(null);
+      }
+      setOutcome(generatedHoldId && !unavailable ? `${message} Seu horário continua reservado enquanto o contador estiver rodando — toque em Gerar novo pagamento para tentar de novo.` : message);
+      toast({ title: "Erro", description: message, variant: "destructive" });
     } finally { setLoading(false); }
   }
 

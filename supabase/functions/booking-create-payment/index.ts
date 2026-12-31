@@ -206,6 +206,26 @@ serve(async (req) => {
         resolvedBookingData.combo_id = hold.combo_id
         resolvedBookingData.service_id = null
       }
+      // Combo escolhido na landing precisa morar no hold (2409): sem isso
+      // a conversão cobrava/convertia só o 1º serviço e o pagamento pago
+      // podia virar órfão. Grava antes de cobrar; divergência não cobra.
+      const bodyComboId = resolvedBookingData?.combo_id ? String(resolvedBookingData.combo_id) : null
+      if (bodyComboId && hold.combo_id && String(hold.combo_id) !== bodyComboId) {
+        throw new UserError('A reserva temporária não corresponde ao combo escolhido. Escolha o horário novamente.', 409)
+      }
+      if (bodyComboId && !hold.combo_id) {
+        const { error: comboHoldError } = await supabaseClient
+          .from('booking_slot_holds')
+          .update({ combo_id: bodyComboId, updated_at: new Date().toISOString() })
+          .eq('id', hold.id)
+          .eq('company_id', companyId)
+          .eq('status', 'active')
+        if (comboHoldError) {
+          console.error('[BOOKING_PAYMENT] Hold combo update error:', comboHoldError.message)
+          throw new UserError('Não foi possível registrar o combo nesta reserva. Nenhuma cobrança foi gerada; tente novamente em instantes.', 503)
+        }
+        holdRow = { ...hold, combo_id: bodyComboId }
+      }
       if (
         String(hold.company_id) !== String(companyId) ||
         String(hold.employee_id) !== String(resolvedBookingData?.employee_id) ||
