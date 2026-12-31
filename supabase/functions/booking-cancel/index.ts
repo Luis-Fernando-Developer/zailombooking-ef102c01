@@ -95,6 +95,16 @@ Deno.serve(async (req) => {
     } else if (!isClientOwner && !companyCanCancel) {
       return json({ error: "Você não tem permissão para cancelar este agendamento." }, 403);
     }
+    // Empresa que desativou o cancelamento pelo cliente: a trava mora
+    // no servidor, não só no menu do painel do cliente. Quem tem
+    // permissão da empresa cancela normalmente.
+    if (action === "cancel" && isClientOwner && !companyCanCancel) {
+      const { data: companyRow } = await admin.from("companies")
+        .select("allow_client_cancel").eq("id", booking.company_id).maybeSingle();
+      if (companyRow?.allow_client_cancel === false) {
+        return json({ error: "Esta empresa desativou o cancelamento pelo cliente. Entre em contato com a empresa para cancelar." }, 403);
+      }
+    }
 
     let config = null;
     try {

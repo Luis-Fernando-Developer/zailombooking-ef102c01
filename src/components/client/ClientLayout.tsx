@@ -317,20 +317,27 @@ export default function ClientLayout() {
     });
   };
 
-  const canModifyBooking = (booking: Booking) => {
-    const terminal = ['completed', 'cancelled', 'no_show', 'in_progress'];
-    if (terminal.includes(booking.booking_status)) return false;
-
+  // Reagendar e cancelar são regras SEPARADAS (31/12: a antecedência
+  // mínima de reagendar barrava também o cancelar, e o cliente via só
+  // "Alteração não permitida" mesmo com a empresa permitindo cancelar).
+  // Cancelar vale até o horário do serviço: quem decide taxa/retenção é
+  // a política de cancelamento aceita, aplicada no servidor — nunca a
+  // antecedência de reagendamento.
+  const bookingStartMs = (booking: Booking) => {
     const [year, month, day] = booking.booking_date.split('-').map(Number);
     const [hours, minutes] = parseHM(booking.start_time);
-    const bookingDateTime = new Date(year, month - 1, day, hours, minutes);
-    const now = new Date();
-    if (bookingDateTime.getTime() <= now.getTime()) return false;
-
+    return new Date(year, month - 1, day, hours, minutes).getTime();
+  };
+  const isOpenFuture = (booking: Booking) =>
+    !['completed', 'cancelled', 'no_show', 'in_progress'].includes(booking.booking_status)
+    && bookingStartMs(booking) > Date.now();
+  const canCancelBooking = (booking: Booking) =>
+    isOpenFuture(booking) && company?.allow_client_cancel !== false;
+  const canRescheduleBooking = (booking: Booking) => {
+    if (!isOpenFuture(booking)) return false;
     if (company?.allow_client_reschedule === false) return false;
-    const minHours = company?.min_reschedule_hours ?? 2;
-    const minMs = minHours * 60 * 60 * 1000;
-    return (bookingDateTime.getTime() - now.getTime()) >= minMs;
+    const minMs = (company?.min_reschedule_hours ?? 2) * 60 * 60 * 1000;
+    return bookingStartMs(booking) - Date.now() >= minMs;
   };
 
 
@@ -507,29 +514,32 @@ export default function ClientLayout() {
                               align="end"
                               className="w-48 bg-card/95 backdrop-blur-md border-primary/20"
                             >
-                              {canModifyBooking(booking) ? (
-                                <>
-                                  <DropdownMenuItem
-                                    className="cursor-pointer focus:bg-primary/10 flex items-center gap-2"
-                                    onClick={() => setRescheduleBooking(booking)}
-                                  >
-                                    <RefreshCw className="h-4 w-4 text-primary" />
-                                    <span>Reagendar</span>
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem
-                                    className="cursor-pointer focus:bg-destructive/10 text-destructive focus:text-destructive flex items-center gap-2"
-                                    onClick={() => setCancelBooking(booking)}
-                                  >
-                                    <X className="h-4 w-4" />
-                                    <span>Cancelar</span>
-                                  </DropdownMenuItem>
-                                </>
-                              ) : (
+                              {canRescheduleBooking(booking) && (
+                                <DropdownMenuItem
+                                  className="cursor-pointer focus:bg-primary/10 flex items-center gap-2"
+                                  onClick={() => setRescheduleBooking(booking)}
+                                >
+                                  <RefreshCw className="h-4 w-4 text-primary" />
+                                  <span>Reagendar</span>
+                                </DropdownMenuItem>
+                              )}
+                              {canCancelBooking(booking) && (
+                                <DropdownMenuItem
+                                  className="cursor-pointer focus:bg-destructive/10 text-destructive focus:text-destructive flex items-center gap-2"
+                                  onClick={() => setCancelBooking(booking)}
+                                >
+                                  <X className="h-4 w-4" />
+                                  <span>Cancelar</span>
+                                </DropdownMenuItem>
+                              )}
+                              {!canRescheduleBooking(booking) && !canCancelBooking(booking) && (
                                 <DropdownMenuItem
                                   disabled
                                   className="text-xs italic text-muted-foreground"
                                 >
-                                  Alteração não permitida
+                                  {isOpenFuture(booking)
+                                    ? "Cancelamento pelo cliente desativado pela empresa"
+                                    : "Alteração não permitida"}
                                 </DropdownMenuItem>
                               )}
                             </DropdownMenuContent>
