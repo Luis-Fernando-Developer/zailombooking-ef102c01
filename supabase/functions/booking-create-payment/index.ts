@@ -261,7 +261,16 @@ serve(async (req) => {
     // Suspensão/limite: pagamento online bloqueado no servidor, sem vazar motivo.
     const { data: bookingGate, error: bookingGateError } = await supabaseClient.rpc('public_booking_gate', { _company_id: companyId })
     if (bookingGateError || bookingGate?.allowed !== true) {
-      throw new UserError(bookingGate?.message || 'Não temos datas disponíveis no momento.', 409)
+      // Gate unico: public_booking_gate (liberacao manual/trial/gratis conta).
+      // Nenhuma trava paralela por paid_until/fatura aqui: duplicar a regra
+      // na funcao ja barrou empresa liberada manualmente (31/12).
+      console.error('[BOOKING_PAYMENT] Gate recusou:', JSON.stringify({
+        company_id: companyId, allowed: bookingGate?.allowed ?? null,
+        reason: bookingGate?.reason ?? null, rpc_error: bookingGateError?.message ?? null,
+      }))
+      const gateErr = new UserError(bookingGate?.message || 'Não temos datas disponíveis no momento.', 409)
+      ;(gateErr as any).code = bookingGateError ? 'booking_gate_rpc_failed' : 'booking_gate_denied'
+      throw gateErr
     }
 
     // O checkout web envia payer explicitamente. O Agent/API pode enviar apenas
