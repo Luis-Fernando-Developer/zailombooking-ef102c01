@@ -143,7 +143,12 @@ Deno.serve(async (req) => {
     return json({ data: result });
   } catch (e: any) {
     const status = Number(e?.status) || 500;
-    console.error("[BOOKING_CANCEL]", e?.message);
+    // Código de etapa seguro no log e na tela: nunca mais genérico sem
+    // pista (31/12: trava do banco barrou os campos da política e a
+    // tela só dizia "falha interna").
+    const stageCode = String(e?.code ?? e?.message ?? "unknown")
+      .toLowerCase().replace(/[^a-z0-9_]+/g, "_").slice(0, 60) || "unknown";
+    console.error(`[BOOKING_CANCEL] Error stage=${stageCode}:`, e?.message);
     // Causa conhecida em português vai para a tela como está (trava do
     // banco, permissão, estado do agendamento). Só o desconhecido vira
     // genérico — e mesmo assim nomeando a etapa, nunca sucesso falso.
@@ -153,7 +158,8 @@ Deno.serve(async (req) => {
     return json({
       error: status < 500 || knownPt
         ? msg
-        : "Não foi possível cancelar agora por uma falha interna ao registrar o cancelamento. Tente novamente; se repetir, avise a empresa.",
+        : `Não foi possível cancelar agora por uma falha interna ao registrar o cancelamento (código: ${stageCode}). Tente novamente; se repetir, avise a empresa.`,
+      error_code: stageCode,
     }, status);
   }
 });
