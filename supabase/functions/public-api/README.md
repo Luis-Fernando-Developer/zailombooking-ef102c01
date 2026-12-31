@@ -56,7 +56,10 @@ Tudo é escopado à empresa da chave: recurso de outra empresa é `404`.
   (direto ou no `complete` do hold) registra o aceite; sem aceite, a
   devolução é integral. **Cancelar** (`POST /bookings/:id/cancel`, campo
   `kind`): pago online estorna pelo Pay — integral ou parcial conforme a
-  política aceita (janela curta/prazo/% de retenção), com
+  política aceita (janela curta/prazo; retenção dentro do prazo, em cima
+  da hora e na falta, cada uma percentual ou valor fixo configurado,
+  fixo com teto no total pago), com `cancellation_fee_mode`,
+  `cancellation_fee_percent`, `cancellation_fee_fixed_amount`,
   `retained_amount`/`refund_amount` na resposta; pago no local fica
   devolução manual pendente do valor a devolver. **Reagendar nunca estorna.**
 - **Confirmar pagamento** reconsulta o Pay (nunca marca pago na mão) e,

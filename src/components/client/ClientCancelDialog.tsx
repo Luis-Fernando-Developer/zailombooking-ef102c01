@@ -6,7 +6,7 @@ import { useToast } from "@/hooks/use-toast";
 import { AlertTriangle, Calendar, Clock, DollarSign } from "lucide-react";
 import { cancelBookingWithRefund, clientRefundNotice } from "@/lib/refundStatus";
 import { bookingTimeHHMM } from "@/lib/bookingTime";
-import { decideCancellation, normalizeCancellationConfig, splitRefund } from "@/lib/cancellationPolicy";
+import { decideCancellation, normalizeCancellationConfig, splitRefundByDecision } from "@/lib/cancellationPolicy";
 
 interface ClientCancelDialogProps {
   open: boolean;
@@ -128,7 +128,7 @@ export function ClientCancelDialog({
                 startsAt: booking.start_time ?? (booking.booking_date && booking.booking_time ? `${booking.booking_date}T${String(booking.booking_time).slice(0,8)}-03:00` : null),
                 accepted: !!booking.policy_accepted_at });
               const total = Number(booking.total_price ?? booking.price ?? 0);
-              const parts = splitRefund(total, decision.refund_percent);
+              const parts = splitRefundByDecision(total, decision);
               return (
                 <div className="p-3 bg-muted rounded-lg border text-sm">
                   {decision.reason}

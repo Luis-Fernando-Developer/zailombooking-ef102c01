@@ -375,14 +375,40 @@ export default function BusinessSettings() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-2"><Label>Cancelar sem taxa até (minutos antes)</Label>
                     <Input type="number" min={0} max={43200} value={cancelCfg.free_cancel_minutes} onChange={(e)=>setCancelCfg(prev=>({...prev,free_cancel_minutes:Math.max(0,Math.min(43200,parseInt(e.target.value)||0))}))} disabled={!canManageSettings} />
-                    <p className="text-xs text-muted-foreground">Ex.: 120 = cancelar até 2h antes devolve 100%.</p></div>
+                    <p className="text-xs text-muted-foreground">Ex.: 120 = cancelar até 2h antes entra na retenção dentro do prazo (padrão sem taxa).</p></div>
                   <div className="space-y-2"><Label>Agendamento de última hora (minutos)</Label>
                     <Input type="number" min={0} max={10080} value={cancelCfg.short_window_minutes} onChange={(e)=>setCancelCfg(prev=>({...prev,short_window_minutes:Math.max(0,Math.min(10080,parseInt(e.target.value)||0))}))} disabled={!canManageSettings} />
                     <p className="text-xs text-muted-foreground">Agendou faltando até isso p/ o procedimento: cancela sem taxa até o horário.</p></div>
-                  <div className="space-y-2"><Label>Retenção cancelamento em cima da hora (%)</Label>
-                    <Input type="number" min={0} max={100} value={cancelCfg.late_fee_percent} onChange={(e)=>setCancelCfg(prev=>({...prev,late_fee_percent:Math.max(0,Math.min(100,Number(e.target.value)||0))}))} disabled={!canManageSettings} /></div>
-                  <div className="space-y-2"><Label>Retenção falta / não compareceu (%)</Label>
-                    <Input type="number" min={0} max={100} value={cancelCfg.no_show_fee_percent} onChange={(e)=>setCancelCfg(prev=>({...prev,no_show_fee_percent:Math.max(0,Math.min(100,Number(e.target.value)||0))}))} disabled={!canManageSettings} /></div>
+                  <div className="space-y-2"><Label>Retenção dentro do prazo</Label>
+                    <div className="flex gap-2">
+                      <select aria-label="Tipo da taxa: Retenção dentro do prazo" className="h-10 rounded-md border border-input bg-background px-2 text-sm" value={cancelCfg.early_fee_mode} disabled={!canManageSettings} onChange={(e)=>setCancelCfg(prev=>({...prev,early_fee_mode:e.target.value as "percent"|"fixed"}))}>
+                        <option value="percent">Percentual (%)</option><option value="fixed">Valor fixo (R$)</option>
+                      </select>
+                      {cancelCfg.early_fee_mode === "percent"
+                        ? <Input type="number" min={0} max={100} step="0.01" value={cancelCfg.early_fee_percent} onChange={(e)=>setCancelCfg(prev=>({...prev,early_fee_percent:Math.max(0,Math.min(100,Number(e.target.value)||0))}))} disabled={!canManageSettings} />
+                        : <Input type="number" min={0} step="0.01" value={cancelCfg.early_fee_fixed_amount} onChange={(e)=>setCancelCfg(prev=>({...prev,early_fee_fixed_amount:Math.max(0,Number(e.target.value)||0)}))} disabled={!canManageSettings} />}
+                    </div>
+                    <p className="text-xs text-muted-foreground">Cancelou com a antecedência mínima acima. Padrão R$ 0,00 = sem taxa; ex.: R$ 10,00 fixos ou 10%.</p></div>
+                  <div className="space-y-2"><Label>Retenção cancelamento em cima da hora</Label>
+                    <div className="flex gap-2">
+                      <select aria-label="Tipo da taxa: Retenção cancelamento em cima da hora" className="h-10 rounded-md border border-input bg-background px-2 text-sm" value={cancelCfg.late_fee_mode} disabled={!canManageSettings} onChange={(e)=>setCancelCfg(prev=>({...prev,late_fee_mode:e.target.value as "percent"|"fixed"}))}>
+                        <option value="percent">Percentual (%)</option><option value="fixed">Valor fixo (R$)</option>
+                      </select>
+                      {cancelCfg.late_fee_mode === "percent"
+                        ? <Input type="number" min={0} max={100} step="0.01" value={cancelCfg.late_fee_percent} onChange={(e)=>setCancelCfg(prev=>({...prev,late_fee_percent:Math.max(0,Math.min(100,Number(e.target.value)||0))}))} disabled={!canManageSettings} />
+                        : <Input type="number" min={0} step="0.01" value={cancelCfg.late_fee_fixed_amount} onChange={(e)=>setCancelCfg(prev=>({...prev,late_fee_fixed_amount:Math.max(0,Number(e.target.value)||0)}))} disabled={!canManageSettings} />}
+                    </div>
+                    <p className="text-xs text-muted-foreground">Cancelou faltando menos que o prazo (e não é agendamento de última hora). Ex.: 50% ou R$ 25,00 fixos.</p></div>
+                  <div className="space-y-2"><Label>Retenção falta / não compareceu</Label>
+                    <div className="flex gap-2">
+                      <select aria-label="Tipo da taxa: Retenção falta / não compareceu" className="h-10 rounded-md border border-input bg-background px-2 text-sm" value={cancelCfg.no_show_fee_mode} disabled={!canManageSettings} onChange={(e)=>setCancelCfg(prev=>({...prev,no_show_fee_mode:e.target.value as "percent"|"fixed"}))}>
+                        <option value="percent">Percentual (%)</option><option value="fixed">Valor fixo (R$)</option>
+                      </select>
+                      {cancelCfg.no_show_fee_mode === "percent"
+                        ? <Input type="number" min={0} max={100} step="0.01" value={cancelCfg.no_show_fee_percent} onChange={(e)=>setCancelCfg(prev=>({...prev,no_show_fee_percent:Math.max(0,Math.min(100,Number(e.target.value)||0))}))} disabled={!canManageSettings} />
+                        : <Input type="number" min={0} step="0.01" value={cancelCfg.no_show_fee_fixed_amount} onChange={(e)=>setCancelCfg(prev=>({...prev,no_show_fee_fixed_amount:Math.max(0,Number(e.target.value)||0)}))} disabled={!canManageSettings} />}
+                    </div>
+                    <p className="text-xs text-muted-foreground">Não compareceu e não cancelou. Ex.: 100% ou R$ 40,00 fixos. Valor fixo nunca passa do total pago.</p></div>
                 </div>
                 <p className="text-xs text-muted-foreground">Variáveis dinâmicas (preenchidas automaticamente no contrato do cliente): {POLICY_VARIABLES.map(v=>`${v.key} = ${v.label}`).join(" · ")}</p>
                 <div className="space-y-2"><Label>Contrato / Política de Cancelamento (editável)</Label>

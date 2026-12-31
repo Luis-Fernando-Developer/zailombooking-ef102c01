@@ -860,7 +860,7 @@ const createBooking: Handler = async (ctx, req) => {
 const BOOKING_SELECT = `
   id, booking_date, booking_time, start_time, end_time, duration_minutes, price, total_price,
   service_id, combo_id, employee_id, client_id,
-  booking_status, payment_status, refund_status, created_at, cancellation_kind, cancellation_fee_percent, cancellation_retained_amount, cancellation_refund_amount, policy_accepted_at,
+  booking_status, payment_status, refund_status, created_at, cancellation_kind, cancellation_fee_mode, cancellation_fee_percent, cancellation_fee_fixed_amount, cancellation_retained_amount, cancellation_refund_amount, policy_accepted_at,
   service:services(id, name, duration_minutes, price),
   combo:service_combos(id, name, price),
   employee:employees(id, name),
@@ -894,7 +894,7 @@ const cancelBooking: Handler = async (ctx, req, { id }) => {
     const { data } = await ctx.sb.from("bookings").select(BOOKING_SELECT).eq("company_id", ctx.companyId).eq("id", id).single();
     if (!result.already_cancelled) fireBookingNotification(id, "booking_cancelled");
     return json({ data: { ...data, refund_status: result.refund_status, refund_message: result.refund_message,
-      refund_protocol: result.refund_protocol, refund_requested_at: result.refund_requested_at, cancellation_kind: result.cancellation_kind, cancellation_fee_percent: result.cancellation_fee_percent, retained_amount: result.retained_amount, refund_amount: result.refund_amount, decision_reason: result.decision_reason } });
+      refund_protocol: result.refund_protocol, refund_requested_at: result.refund_requested_at, cancellation_kind: result.cancellation_kind, cancellation_fee_mode: result.cancellation_fee_mode, cancellation_fee_percent: result.cancellation_fee_percent, cancellation_fee_fixed_amount: result.cancellation_fee_fixed_amount, retained_amount: result.retained_amount, refund_amount: result.refund_amount, decision_reason: result.decision_reason } });
   } catch (e: any) {
     return err(e?.message ?? "cancel_failed", Number(e?.status) || 500);
   }

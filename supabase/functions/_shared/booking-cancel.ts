@@ -28,7 +28,7 @@ import {
   type ZailomPayConfig,
 } from "./zailom-pay.ts";
 import { applyZailomPayStatus } from "./zailom-pay-apply.ts";
-import { decideCancellation, normalizeCancellationConfig, splitRefund, type CancellationKind } from "./cancellation-policy.ts";
+import { decideCancellation, normalizeCancellationConfig, splitRefundByDecision, type CancellationDecision, type CancellationKind } from "./cancellation-policy.ts";
 
 export type RefundStatus =
   | "requested" | "processing" | "refunded" | "failed"
@@ -46,7 +46,9 @@ export interface CancelResult {
   refund_protocol: string | null;
   refund_requested_at: string | null;
   cancellation_kind?: string | null;
+  cancellation_fee_mode?: string | null;
   cancellation_fee_percent?: number | null;
+  cancellation_fee_fixed_amount?: number | null;
   retained_amount?: number;
   refund_amount?: number;
   decision_reason?: string | null;
@@ -162,7 +164,7 @@ export async function cancelBookingWithRefund(
   input: { bookingId: string; reason?: string | null; kind?: CancellationKind; fetchImpl?: typeof fetch },
 ): Promise<CancelResult> {
   const { data: booking, error: bErr } = await admin.from("bookings")
-    .select("id, company_id, booking_status, payment_status, payment_method, refund_status, created_at, start_time, booking_date, booking_time, cancellation_policy_snapshot, policy_accepted_at, cancellation_kind, cancellation_fee_percent, cancellation_retained_amount, cancellation_refund_amount, cancellation_decision_reason")
+    .select("id, company_id, booking_status, payment_status, payment_method, refund_status, created_at, start_time, booking_date, booking_time, cancellation_policy_snapshot, policy_accepted_at, cancellation_kind, cancellation_fee_mode, cancellation_fee_percent, cancellation_fee_fixed_amount, cancellation_retained_amount, cancellation_refund_amount, cancellation_decision_reason")
     .eq("id", input.bookingId).maybeSingle();
   if (bErr) throw new Error(`Falha ao buscar agendamento: ${bErr.message}`);
   if (!booking) throw Object.assign(new Error("Agendamento não encontrado."), { status: 404 });
@@ -183,11 +185,15 @@ export async function cancelBookingWithRefund(
   const startsAt = booking.start_time
     ?? (booking.booking_date && booking.booking_time
       ? `${booking.booking_date}T${String(booking.booking_time).slice(0,8)}-03:00` : null);
-  const decision = already && booking.cancellation_kind
+  const decision: CancellationDecision = already && booking.cancellation_kind
     ? { kind: booking.cancellation_kind as CancellationKind,
+        fee_mode: booking.cancellation_fee_mode === "fixed" ? "fixed" : "percent",
         fee_percent: Number(booking.cancellation_fee_percent ?? 0),
+        fee_fixed_amount: Number(booking.cancellation_fee_fixed_amount ?? 0),
         refund_percent: 100 - Number(booking.cancellation_fee_percent ?? 0),
-        reason: booking.cancellation_decision_reason ?? "", free: Number(booking.cancellation_fee_percent ?? 0) === 0 }
+        reason: booking.cancellation_decision_reason ?? "",
+        free: Number(booking.cancellation_fee_percent ?? 0) === 0
+          && Number(booking.cancellation_fee_fixed_amount ?? 0) === 0 }
     : decideCancellation({ cfg, kind, bookedAt: booking.created_at, startsAt,
         accepted: !!booking.policy_accepted_at });
 
@@ -198,6 +204,30 @@ export async function cancelBookingWithRefund(
   const onlinePaid = rows.filter((p) => lower(p.provider) === "zailom_pay" &&
     (PAID.includes(lower(p.status)) || lower(p.status) === "refunded"));
   const localPaid = rows.filter((p) => lower(p.provider) === "local" && PAID.includes(lower(p.status)));
+  // Taxa fixa é por AGENDAMENTO (não por pagamento): calcula sobre o
+  // total pago e distribui proporcionalmente entre os pagamentos,
+  // com teto no total pago. Percentual segue a mesma conta.
+  const paidRows = [...localPaid, ...onlinePaid];
+  const totalPaid = paidRows.reduce((acc, p) => acc + Number(p.amount ?? 0), 0);
+  const decisionSplit = splitRefundByDecision(totalPaid, decision);
+  const partsByPayment = new Map<string, { refund: number; retained: number }>();
+  {
+    let allocated = 0;
+    paidRows.forEach((p, i) => {
+      const amount = Math.round(Number(p.amount ?? 0) * 100) / 100;
+      const retained = i === paidRows.length - 1
+        ? Math.round((decisionSplit.retained - allocated) * 100) / 100
+        : totalPaid > 0
+          ? Math.round(decisionSplit.retained * (amount / totalPaid) * 100) / 100 : 0;
+      const safeRetained = Math.min(amount, Math.max(0, retained));
+      allocated = Math.round((allocated + safeRetained) * 100) / 100;
+      partsByPayment.set(p.id, {
+        retained: safeRetained,
+        refund: Math.round((amount - safeRetained) * 100) / 100,
+      });
+    });
+  }
+  const partsOf = (p: any) => partsByPayment.get(p.id) ?? splitRefundByDecision(Number(p.amount ?? 0), decision);
 
   if (!already) {
     // Claim atômico: só uma chamada cancela; as outras caem no retry.
@@ -225,7 +255,9 @@ export async function cancelBookingWithRefund(
     // o cancelamento nem o estorno por causa do espelho.
     const { error: mirrorErr } = await admin.from("bookings").update({
       cancellation_kind: decision.kind,
+      cancellation_fee_mode: decision.fee_mode,
       cancellation_fee_percent: decision.fee_percent,
+      cancellation_fee_fixed_amount: decision.fee_fixed_amount,
       cancellation_decision_reason: decision.reason,
       cancellation_decided_at: new Date().toISOString(),
       refund_status: initial,
@@ -256,7 +288,7 @@ export async function cancelBookingWithRefund(
 
   let totalRetained = 0; let totalRefund = 0;
   for (const p of localPaid) {
-    const parts = splitRefund(Number(p.amount ?? 0), decision.refund_percent);
+    const parts = partsOf(p);
     totalRetained += parts.retained; totalRefund += parts.refund;
     if (lower(p.refund_status) === "manual_returned") { statuses.push("manual_returned"); continue; }
     if (parts.refund <= 0) {
@@ -276,7 +308,7 @@ export async function cancelBookingWithRefund(
   }
 
   for (const p of onlinePaid) {
-    const parts = splitRefund(Number(p.amount ?? 0), decision.refund_percent);
+    const parts = partsOf(p);
     totalRetained += parts.retained; totalRefund += parts.refund;
     if (lower(p.refund_status) === "partially_refunded" || lower(p.refund_status) === "retained") {
       statuses.push(lower(p.refund_status)); continue;
@@ -357,7 +389,7 @@ export async function cancelBookingWithRefund(
             .eq("external_payout_id", String(p.provider_payment_id ?? ""))
             .eq("mode", "zailom_pay").eq("status", "paid");
           for (const po of payouts ?? []) {
-            const keep = decision.refund_percent / 100;
+            const keep = Number(p.amount ?? 0) > 0 ? parts.refund / Number(p.amount) : 0;
             await admin.from("autonomous_payouts").update({
               amount_to_employee: Math.round(Number(po.amount_to_employee ?? 0) * (1 - keep) * 100) / 100,
               amount_to_company: Math.round(Number(po.amount_to_company ?? 0) * (1 - keep) * 100) / 100,
@@ -422,7 +454,9 @@ export async function cancelBookingWithRefund(
     booking_status: already ? state : targetStatus,
     refund_status: refundStatus,
     cancellation_kind: decision.kind,
+    cancellation_fee_mode: decision.fee_mode,
     cancellation_fee_percent: decision.fee_percent,
+    cancellation_fee_fixed_amount: decision.fee_fixed_amount,
     retained_amount: Math.round(totalRetained * 100) / 100,
     refund_amount: Math.round(totalRefund * 100) / 100,
     decision_reason: decision.reason,

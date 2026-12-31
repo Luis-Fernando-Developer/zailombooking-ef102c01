@@ -57,7 +57,9 @@ export interface CancelBookingResult {
   refund_protocol?: string | null;
   refund_requested_at?: string | null;
   cancellation_kind?: string | null;
+  cancellation_fee_mode?: string | null;
   cancellation_fee_percent?: number | null;
+  cancellation_fee_fixed_amount?: number | null;
   retained_amount?: number;
   refund_amount?: number;
   decision_reason?: string | null;
