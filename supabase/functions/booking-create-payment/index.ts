@@ -782,16 +782,18 @@ serve(async (req) => {
     })
 
   } catch (error: any) {
-    console.error('[BOOKING_PAYMENT] Error:', error?.message)
-    // Só mensagem conhecida (UserError/ZailomPayError) chega ao cliente;
-    // erro interno vira genérico, com o detalhe só no log acima.
+    // Código de etapa seguro (sem dado pessoal) para a tela e o suporte
+    // identificarem onde falhou; detalhe completo só no log do servidor.
+    const rawCode = String(error?.code || error?.message || 'unknown')
+    const stageCode = /^[a-z0-9_:\-]{3,80}$/i.test(rawCode) ? rawCode : 'unknown'
+    console.error(`[BOOKING_PAYMENT] Error stage=${stageCode}:`, error?.message)
     const known = error instanceof UserError || error instanceof ZailomPayError
     const status = known && typeof error.status === 'number' ? error.status : 500
     const message = known
       ? error.message
-      : 'Não foi possível gerar o pagamento agora. Nenhum pagamento foi confirmado; tente novamente.'
+      : `Não foi possível gerar o pagamento agora (código: ${stageCode}). Nenhum pagamento foi confirmado; tente novamente.`
 
-    return new Response(JSON.stringify({ error: message }), {
+    return new Response(JSON.stringify({ error: message, error_code: stageCode }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       status,
     })

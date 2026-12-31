@@ -352,7 +352,7 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
           const detail = String((holdError as any).details || "");
           const rawMessage = String(holdError.message || "");
           const slotConflict = detail.includes("slot_already_held") || rawMessage.toLowerCase().includes("acabou de ser reservado");
-          const unavailable = /assinatura|plano|limite|suspens|subscription|plan_limit|booking_unavailable/i.test(`${detail} ${rawMessage}`);
+          const unavailable = /assinatura|plano|limite|suspens|subscription|plan_limit|booking_unavailable|agendamentos online temporariamente indispon/i.test(`${detail} ${rawMessage}`);
           const message = unavailable
             ? "Esta empresa não está realizando agendamentos online no momento."
             : slotConflict
@@ -435,7 +435,7 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
     } catch (e: any) {
       setNewCard((current) => ({ ...current, number: "", cvv: "" }));
       const raw = String(e?.message || "");
-      const unavailable = /assinatura|plano|limite|suspens|subscription|plan_limit|booking_unavailable/i.test(raw);
+      const unavailable = /assinatura|plano|limite|suspens|subscription|plan_limit|booking_unavailable|agendamentos online temporariamente indispon/i.test(raw);
       if (unavailable) onBookingUnavailable?.();
       const knownPt = /[áàâãéêíóôõúç]|horário|pagamento|cartão|empresa|reserva/i.test(raw) && !/enum|invalid input|sql|function|relation|column/i.test(raw);
       const message = unavailable ? "Esta empresa não está realizando agendamentos online no momento." : knownPt ? raw : "Não foi possível gerar o pagamento agora. Tente novamente em instantes.";
