@@ -385,35 +385,51 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
         }
       }
 
-      const { data, error } = await supabase.functions.invoke("booking-create-payment", {
-        body: {
-          card,
-          // Se o booking já existe (ex.: Pagar no local -> Pagar agora),
-          // ele é a fonte de verdade e o pagamento fica vinculado a ele.
-          booking_id: bookingId || null,
-          company_id: companyId,
-          method: selected,
-          payer,
-          amount,
-          hold_id: currentHoldId || null,
-          coupon_code: couponCode || null,
-          bookingData: bookingData,
-        },
-      });
-      if (error) {
-        let serverMessage = error.message || "Erro ao gerar pagamento";
-        try {
-          const response = (error as any)?.context;
-          if (response && typeof response.json === "function") {
-            const payload = await response.json();
-            if (payload?.error) serverMessage = String(payload.error);
+      const attemptCreatePayment = async () => {
+        const { data, error } = await supabase.functions.invoke("booking-create-payment", {
+          body: {
+            card,
+            // Se o booking já existe (ex.: Pagar no local -> Pagar agora),
+            // ele é a fonte de verdade e o pagamento fica vinculado a ele.
+            booking_id: bookingId || null,
+            company_id: companyId,
+            method: selected,
+            payer,
+            amount,
+            hold_id: currentHoldId || null,
+            coupon_code: couponCode || null,
+            bookingData: bookingData,
+          },
+        });
+        if (error) {
+          let serverMessage = error.message || "Erro ao gerar pagamento";
+          try {
+            const response = (error as any)?.context;
+            if (response && typeof response.json === "function") {
+              const payload = await response.clone === "function" ? await response.clone().json() : await response.json();
+              if (payload?.error) serverMessage = String(payload.error);
+              else if (payload?.error_code) serverMessage = `Não foi possível gerar o pagamento agora (código: ${String(payload.error_code)}). Tente novamente.`;
+            }
+          } catch {
+            // Mantém a mensagem original quando a resposta da Edge Function não puder ser lida.
           }
-        } catch {
-          // Mantém a mensagem original quando a resposta da Edge Function não puder ser lida.
+          throw new Error(serverMessage);
         }
-        throw new Error(serverMessage);
+        if ((data as any)?.error) throw new Error((data as any).error);
+        return data;
+      };
+      let data: any;
+      try {
+        data = await attemptCreatePayment();
+      } catch (firstError) {
+        // A cobrança pode ter nascido no servidor e a resposta ter se
+        // perdido (rede/função): com hold vivo, uma segunda chamada
+        // idempotente recupera a MESMA cobrança pelo hold em vez de
+        // mostrar erro genérico e abandonar um pagamento já pago.
+        if (!currentHoldId) throw firstError;
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        data = await attemptCreatePayment();
       }
-      if ((data as any)?.error) throw new Error((data as any).error);
       const createdPayment = (data as any).payment;
       setOutcome(null);
       setPayment(createdPayment);
@@ -437,7 +453,7 @@ export function BookingPaymentDialog({ open, onClose, bookingId, companyId, amou
       const raw = String(e?.message || "");
       const unavailable = /assinatura|plano|limite|suspens|subscription|plan_limit|booking_unavailable|agendamentos online temporariamente indispon/i.test(raw);
       if (unavailable) onBookingUnavailable?.();
-      const knownPt = /[áàâãéêíóôõúç]|horário|pagamento|cartão|empresa|reserva/i.test(raw) && !/enum|invalid input|sql|function|relation|column/i.test(raw);
+      const knownPt = (/[áàâãéêíóôõúç]|horário|pagamento|cartão|empresa|reserva/i.test(raw) && !/enum|invalid input|sql|function|relation|column/i.test(raw)) || raw.includes("(código:");
       const message = unavailable ? "Esta empresa não está realizando agendamentos online no momento." : knownPt ? raw : "Não foi possível gerar o pagamento agora. Tente novamente em instantes.";
       // Erro ao gerar não consome o slot nem some em toast: o motivo fica
       // na tela e a reserva continua valendo até o contador acabar, para
