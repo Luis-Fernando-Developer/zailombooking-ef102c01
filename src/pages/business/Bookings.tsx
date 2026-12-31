@@ -343,7 +343,7 @@ export default function BusinessBookings() {
     setSearchParams(next, { replace: true });
   };
 
-  const updateBookingStatus = async (bookingId: string, status: 'pending' | 'confirmed' | 'cancelled' | 'completed' | 'no_show') => {
+  const updateBookingStatus = async (bookingId: string, status: 'pending' | 'confirmed' | 'cancelled' | 'completed' | 'no_show', kind?: string) => {
     if (statusBusyId) return;
     const current = bookings.find((booking) => booking.id === bookingId);
     if (!current) return;
@@ -379,14 +379,14 @@ export default function BusinessBookings() {
           p_booking_id: bookingId,
         });
         error = confirmError;
-      } else if (status === 'cancelled') {
+      } else if (status === 'cancelled' || status === 'no_show') {
         // Cancelar passa pelo servidor: pago online gera estorno
         // automático no Zailom Pay; pago no local vira devolução manual.
         try {
-          const result = await cancelBookingWithRefund(bookingId, 'Cancelado pela empresa');
+          const result = await cancelBookingWithRefund(bookingId, kind === 'no_show' ? 'Cliente não compareceu' : kind === 'company_not_performed' ? 'Não realizado pela empresa' : kind === 'client_desisted' ? 'Cliente compareceu e desistiu' : kind === 'emergency_waived' ? 'Taxa liberada pela empresa' : 'Cancelado pela empresa', kind ?? 'company_cancel');
           setBookings(prev => prev.map(b => b.id === bookingId
-            ? { ...b, booking_status: 'cancelled', refund_status: result.refund_status } : b));
-          toast({ title: 'Agendamento cancelado', description: result.refund_message });
+            ? { ...b, booking_status: result.booking_status, refund_status: result.refund_status, cancellation_kind: result.cancellation_kind, cancellation_retained_amount: result.retained_amount, cancellation_refund_amount: result.refund_amount } : b));
+          toast({ title: status === 'no_show' ? 'Falta registrada' : 'Agendamento cancelado', description: `${result.decision_reason ?? ''} ${result.refund_message}`.trim() });
           if (company?.id) await fetchBookings(company.id);
         } catch (cancelError: any) {
           toast({ title: 'Não foi possível cancelar', description: cancelError?.message || 'Tente novamente.', variant: 'destructive' });
@@ -1329,9 +1329,21 @@ description: "É sempre a mesma senha deste agendamento: vale na chegada e na sa
                                   <Check className="mr-2 h-4 w-4" />
                                   Marcar como realizado
                                 </DropdownMenuItem>
-                                <DropdownMenuItem disabled={statusBusyId === booking.id} onClick={() => updateBookingStatus(booking.id, 'no_show')}>
+                                <DropdownMenuItem disabled={statusBusyId === booking.id} onClick={() => updateBookingStatus(booking.id, 'no_show', 'no_show')}>
                                   <AlertCircle className="mr-2 h-4 w-4" />
-                                  Não Realizado
+                                  Não compareceu (falta)
+                                </DropdownMenuItem>
+                                <DropdownMenuItem disabled={statusBusyId === booking.id} onClick={() => updateBookingStatus(booking.id, 'cancelled', 'client_desisted')}>
+                                  <AlertCircle className="mr-2 h-4 w-4" />
+                                  Cliente compareceu e desistiu
+                                </DropdownMenuItem>
+                                <DropdownMenuItem disabled={statusBusyId === booking.id} onClick={() => updateBookingStatus(booking.id, 'cancelled', 'company_not_performed')}>
+                                  <AlertCircle className="mr-2 h-4 w-4" />
+                                  Não realizado pela empresa (devolve 100%)
+                                </DropdownMenuItem>
+                                <DropdownMenuItem disabled={statusBusyId === booking.id} onClick={() => updateBookingStatus(booking.id, 'cancelled', 'emergency_waived')}>
+                                  <Check className="mr-2 h-4 w-4" />
+                                  Cancelar liberando a taxa (emergência)
                                 </DropdownMenuItem>
                                 {canCancel && (
                                   <DropdownMenuItem disabled={statusBusyId === booking.id} onClick={() => updateBookingStatus(booking.id, 'cancelled')}>
@@ -1369,9 +1381,13 @@ description: "É sempre a mesma senha deste agendamento: vale na chegada e na sa
                   </div>
 
 
-                      {booking.booking_status === 'cancelled' && refundLabel(booking.refund_status) && (
+                      {['cancelled','no_show'].includes(booking.booking_status) && refundLabel(booking.refund_status) && (
                         <div className="mt-4 space-y-2 rounded-lg border border-primary/30 p-3">
                           <p className="text-sm font-medium">{refundLabel(booking.refund_status)}</p>
+                          {booking.cancellation_decision_reason && <p className="text-xs text-muted-foreground">{booking.cancellation_decision_reason}</p>}
+                          {(Number(booking.cancellation_retained_amount) > 0 || Number(booking.cancellation_refund_amount) > 0) && (
+                            <p className="text-xs text-muted-foreground">Retido pela política: R$ {Number(booking.cancellation_retained_amount || 0).toFixed(2)} · A devolver: R$ {Number(booking.cancellation_refund_amount || 0).toFixed(2)}</p>
+                          )}
                           {['failed', 'requested', 'processing'].includes(booking.refund_status) &&
                             refundProtocols[booking.id]?.refund_protocol && (
                             <p className="text-xs text-muted-foreground">

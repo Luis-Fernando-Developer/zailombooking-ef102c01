@@ -103,9 +103,18 @@ Deno.serve(async (req) => {
       // Config quebrada não impede cancelar: estorno fica falho/visível.
       console.error("[BOOKING_CANCEL] config Pay:", (e as Error).message);
     }
+    const KINDS = ["client_cancel","company_cancel","no_show","company_not_performed","client_desisted","emergency_waived"];
+    let kind = typeof body.kind === "string" && KINDS.includes(body.kind) ? body.kind : null;
+    // Cliente dono só cancela como cliente; tipos da empresa exigem permissão.
+    if (isClientOwner && !companyCanCancel) kind = "client_cancel";
+    else if (!kind) kind = companyCanCancel ? "company_cancel" : "client_cancel";
+    if (kind !== "client_cancel" && !companyCanCancel) {
+      return json({ error: "Só a empresa pode registrar falta, desistência ou não realização." }, 403);
+    }
     const result = await cancelBookingWithRefund(admin, config, {
       bookingId,
       reason: typeof body.reason === "string" ? body.reason : null,
+      kind: kind as any,
     });
     // Audiência: empresa vê o protocolo desde o início. Cliente dono só
     // recebe o protocolo do servidor após 24h sem sucesso (não é só

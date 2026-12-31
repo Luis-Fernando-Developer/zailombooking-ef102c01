@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { supabase } from "@/lib/supabaseClient";
+import { PolicyAcceptance } from "@/components/legal/PolicyAcceptance";
 import { getEdgeFunctionUrl } from "@/lib/supabaseHelpers";
 import { BookingPaymentDialog } from "@/components/booking/BookingPaymentDialog";
 import { getAvailability, filterBookableProfessionals, AVAILABILITY_REASON_LABELS, checkPublicBookingGate, BOOKING_UNAVAILABLE_MESSAGE } from "@/lib/api/availability";
@@ -107,6 +108,13 @@ export default function ClientBooking() {
   useEffect(()=>{ if(step===6&&customization?.extra?.integrations) trackMarketing(customization.extra.integrations,"schedule"); },[step,customization?.extra?.integrations]);
   const [pendingEmployeeRestore, setPendingEmployeeRestore] = useState<string | null>(null);
   const [createdBookingId, setCreatedBookingId] = useState<string | null>(null);
+  const [acceptedCompanyPolicies, setAcceptedCompanyPolicies] = useState(false);
+  const recordPolicyAcceptance = (bookingId: string) => {
+    (supabase as any).rpc("record_booking_policy_acceptance", {
+      p_booking_id: bookingId, p_source: "landing",
+      p_email: client?.email || formData.client_email || null,
+    }).then(({ error }: any) => { if (error) console.warn("[policy] aceite:", error.message); });
+  };
   const [attendanceCode, setAttendanceCode] = useState<string | null>(null);
   const [paymentSettings, setPaymentSettings] = useState<{ enabled: boolean; mode: string }>({ enabled: false, mode: 'none' });
   const [rewardAchievementId] = useState(() => new URLSearchParams(window.location.search).get('reward_id'));
@@ -837,6 +845,10 @@ export default function ClientBooking() {
    * agendamento não aparece em lugar nenhum (nem no painel da empresa).
    */
   const handleBookingSubmit = async () => {
+    if (!acceptedCompanyPolicies) {
+      toast({ title: "Aceite as políticas", description: "Leia e aceite a Política de Cancelamento e a Privacidade/LGPD da empresa para confirmar.", variant: "destructive" });
+      return;
+    }
     if (!selectedService || !selectedEmployee || !selectedDate || !selectedTime || !company) return;
     if (isSubmitting) return;
 
@@ -906,7 +918,7 @@ export default function ClientBooking() {
           return;
         }
 
-        setCreatedBookingId(booking.id);
+        setCreatedBookingId(booking.id); recordPolicyAcceptance(booking.id);
         setPaymentDialog(prev => ({
           ...prev,
           open: false,
@@ -1630,6 +1642,9 @@ export default function ClientBooking() {
                   </div>
                 </div>
 
+                <div className="mt-6">
+                  <PolicyAcceptance checked={acceptedCompanyPolicies} onChange={setAcceptedCompanyPolicies} audience="cliente" slug={slug} />
+                </div>
                 <div className="flex gap-2 mt-6">
                   <Button variant="outline" onClick={() => { setSelectedTime(""); setStep(4); }} className="flex-1" style={stepBtnStyle(cfgLogin.back_button)}>
                     {cfgLogin.back_button?.typography?.text || 'Voltar'}
@@ -2097,7 +2112,7 @@ export default function ClientBooking() {
               }
             }
 
-            setCreatedBookingId(newId);
+            setCreatedBookingId(newId); recordPolicyAcceptance(newId);
 
             // Persiste um snapshot completo. O booking já existe, então
             // "Pagar agora" não deve depender de reconstruir dados do step atual.
@@ -2168,7 +2183,7 @@ export default function ClientBooking() {
                 return false;
               }
 
-              setCreatedBookingId(paidBookingId);
+              setCreatedBookingId(paidBookingId); recordPolicyAcceptance(paidBookingId);
               setPaymentDialog(prev => ({
                 ...prev,
                 open: false,
@@ -2301,9 +2316,7 @@ export default function ClientBooking() {
               if (redeemError || !redeemed) console.error('[REWARD] Falha ao marcar brinde como resgatado:', redeemError);
             }
         
-            setCreatedBookingId(
-              newId
-            );
+            setCreatedBookingId(newId); recordPolicyAcceptance(newId);
         
             const paidCode = await issueAttendanceCode(newId);
             sendAttendanceCodeEmail(newId, paidCode);

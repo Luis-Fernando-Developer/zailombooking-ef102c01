@@ -403,6 +403,7 @@ serve(async (req) => {
       is_new_client,
       payment_status: payment_status_input,
       booking_status: booking_status_input,
+      cancellation_policy_accepted,
     } = body
 
     if (!company_id) {
@@ -585,6 +586,11 @@ serve(async (req) => {
       .single()
 
     if (bookingError) throw bookingError
+    if (cancellation_policy_accepted === true && bookingData?.id) {
+      await supabaseClient.rpc('record_booking_policy_acceptance', {
+        p_booking_id: bookingData.id, p_source: 'manual', p_email: client_email ?? null,
+      }).then(({ error }: any) => { if (error) console.warn('[policy] aceite manual:', error.message) })
+    }
 
     // WhatsApp notification (best-effort) --------------------------------
     let waDebug: any = { attempted: false }

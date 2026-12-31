@@ -6,7 +6,7 @@ import { supabase } from "@/lib/supabaseClient";
 // devolução manual com a empresa (nunca fingir estorno online).
 export type RefundStatus =
   | "requested" | "processing" | "refunded" | "failed"
-  | "manual" | "manual_returned" | null | undefined;
+  | "manual" | "manual_returned" | "partially_refunded" | "retained" | null | undefined;
 
 export const REFUND_LABEL: Record<string, string> = {
   requested: "Estorno solicitado",
@@ -15,6 +15,8 @@ export const REFUND_LABEL: Record<string, string> = {
   failed: "Estorno falhou — tentar novamente",
   manual: "Devolução no local pendente",
   manual_returned: "Devolução no local confirmada",
+  partially_refunded: "Estorno parcial (política de cancelamento)",
+  retained: "Valor retido (política de cancelamento/falta)",
 };
 
 export function refundLabel(status: RefundStatus): string | null {
@@ -54,11 +56,16 @@ export interface CancelBookingResult {
   already_cancelled: boolean;
   refund_protocol?: string | null;
   refund_requested_at?: string | null;
+  cancellation_kind?: string | null;
+  cancellation_fee_percent?: number | null;
+  retained_amount?: number;
+  refund_amount?: number;
+  decision_reason?: string | null;
 }
 
-async function invokeOnce(action: string, bookingId: string, reason?: string) {
+async function invokeOnce(action: string, bookingId: string, reason?: string, kind?: string) {
   const { data, error } = await supabase.functions.invoke("booking-cancel", {
-    body: { action, booking_id: bookingId, reason: reason ?? null },
+    body: { action, booking_id: bookingId, reason: reason ?? null, kind: kind ?? null },
   });
   if (!error) return { data, status: 200, message: null as string | null };
   // A função responde { error } em português; o gateway (JWT vencido)
@@ -81,13 +88,13 @@ async function invokeOnce(action: string, bookingId: string, reason?: string) {
   return { data: null, status, message };
 }
 
-async function invoke(action: string, bookingId: string, reason?: string): Promise<CancelBookingResult> {
-  let r = await invokeOnce(action, bookingId, reason);
+async function invoke(action: string, bookingId: string, reason?: string, kind?: string): Promise<CancelBookingResult> {
+  let r = await invokeOnce(action, bookingId, reason, kind);
   if (r.status === 401) {
     // Sessão vencida: renova uma vez e repete a mesma chamada
     // idempotente — cancelar de novo não duplica estorno.
     const { data: refreshed } = await supabase.auth.refreshSession().catch(() => ({ data: null }));
-    if (refreshed?.session) r = await invokeOnce(action, bookingId, reason);
+    if (refreshed?.session) r = await invokeOnce(action, bookingId, reason, kind);
   }
   if (r.message || !r.data) {
     throw new Error(r.message ?? "Não foi possível cancelar agora. Tente novamente.");
@@ -98,8 +105,8 @@ async function invoke(action: string, bookingId: string, reason?: string): Promi
 
 /** Cancela pelo caminho central: estorno online automático quando pago
  * online; devolução manual sinalizada quando pago no local. */
-export const cancelBookingWithRefund = (bookingId: string, reason?: string) =>
-  invoke("cancel", bookingId, reason);
+export const cancelBookingWithRefund = (bookingId: string, reason?: string, kind?: string) =>
+  invoke("cancel", bookingId, reason, kind);
 
 /** EMPRESA tenta o estorno de novo. Cliente não tem retry: o servidor
  * recusa e a tentativa automática cuida disso (protocolo após 24h). */

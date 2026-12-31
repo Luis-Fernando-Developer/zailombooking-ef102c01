@@ -140,7 +140,7 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
           // RECEBIDO: pagamento confirmado no período (paid_at; sem
           // paid_at, created_at), vinculado a agendamento.
           supabase.from("booking_payments")
-            .select("method, amount, status, refund_status, booking_id, paid_at, created_at")
+            .select("method, amount, status, refund_status, refund_amount, retained_amount, booking_id, paid_at, created_at")
             .eq("company_id", companyId).not("booking_id", "is", null)
             .or(`and(paid_at.gte.${dayStart(from)},paid_at.lte.${dayEnd(to)}),and(paid_at.is.null,created_at.gte.${dayStart(from)},created_at.lte.${dayEnd(to)})`)
             .range(0, 9999),
@@ -234,7 +234,7 @@ export function useDashboardData(companyId: string | null, range: DateRange) {
         if (paymentsRes.error) console.error("booking_payments error", paymentsRes.error);
         for (const p of (pmts ?? []) as any[]) {
           if (p.status !== "confirmed" || p.refund_status === "refunded") continue;
-          const amt = Number(p.amount ?? 0);
+          const amt = Number(p.amount ?? 0) - (p.refund_status === "partially_refunded" ? Number(p.refund_amount ?? 0) : 0);
           const m = String(p.method ?? "").toLowerCase();
           if (m.includes("pix")) pixAmt += amt;
           else if (m.includes("card") || m.includes("cartao") || m.includes("cartão")) cardAmt += amt;

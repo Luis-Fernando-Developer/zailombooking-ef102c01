@@ -87,6 +87,7 @@ export default function ClientSignup() {
       }
 
       const {error:policyError}=await supabase.rpc("record_policy_acceptance",{p_audience:"client",p_company_id:companyData.id,p_email:validatedData.email,p_version:POLICY_VERSION}); if(policyError) throw policyError;
+      await (supabase as any).rpc("record_company_policy_acceptance",{p_company_id:companyData.id,p_email:validatedData.email,p_context:"signup",p_source:"landing"});
       const cleanedCpf = cleanCPF(validatedData.cpf || "");
       const fullName = `${validatedData.firstName} ${validatedData.lastName}`;
 
@@ -385,7 +386,7 @@ export default function ClientSignup() {
             </div>
 
 
-            <PolicyAcceptance checked={acceptedPolicies} onChange={setAcceptedPolicies} audience="cliente" />
+            <PolicyAcceptance checked={acceptedPolicies} onChange={setAcceptedPolicies} audience="cliente" slug={slug} />
             <Button
               type="submit"
               variant="neon"

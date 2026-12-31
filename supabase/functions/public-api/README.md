@@ -51,10 +51,14 @@ Tudo é escopado à empresa da chave: recurso de outra empresa é `404`.
   aviso genérico (`booking_unavailable`), sem vazar motivo interno.
   Leitura, cancelamento/estorno e reagendamento de existente seguem as
   regras de cada endpoint.
-- **Cancelar** (`POST /bookings/:id/cancel`): pago online estorna
-  integral pelo Pay (`refund_status`, `refund_message`,
-  `refund_protocol`; retry automático por 24h); pago no local fica
-  devolução manual pendente. **Reagendar nunca estorna.**
+- **Política de cancelamento/falta:** `GET /policies` devolve os textos
+  da empresa já preenchidos. Criar com `cancellation_policy_accepted: true`
+  (direto ou no `complete` do hold) registra o aceite; sem aceite, a
+  devolução é integral. **Cancelar** (`POST /bookings/:id/cancel`, campo
+  `kind`): pago online estorna pelo Pay — integral ou parcial conforme a
+  política aceita (janela curta/prazo/% de retenção), com
+  `retained_amount`/`refund_amount` na resposta; pago no local fica
+  devolução manual pendente do valor a devolver. **Reagendar nunca estorna.**
 - **Confirmar pagamento** reconsulta o Pay (nunca marca pago na mão) e,
   sendo de hold, já completa o hold. **Cancelar cobrança** pendente
   libera o hold; paga, estorna pelo caminho central.
@@ -100,9 +104,10 @@ Tudo é escopado à empresa da chave: recurso de outra empresa é `404`.
 ### Agendamentos
 | Método | Rota | Descrição |
 | --- | --- | --- |
-| POST | `/bookings` | Direto/pagar no local (gate + slot + duração inteira) |
+| GET | `/policies` | Políticas da empresa (cancelamento + privacidade/LGPD, variáveis preenchidas) |
+| POST | `/bookings` | Direto/pagar no local (gate + slot + duração inteira; `cancellation_policy_accepted: true` registra o aceite) |
 | GET | `/bookings/:booking_id` | Consulta (combo, `total_price`, `refund_status`) |
-| POST | `/bookings/:booking_id/cancel` | Cancela com estorno/devolução manual |
+| POST | `/bookings/:booking_id/cancel` | Cancela/falta com estorno (integral ou parcial pela política); `kind`: `client_cancel` (padrão), `company_cancel`, `no_show`, `company_not_performed`, `client_desisted`, `emergency_waived` |
 | POST | `/bookings/:booking_id/confirm` | Confirma pendente (não confirma pagamento) |
 | POST | `/bookings/:booking_id/reschedule` | `{new_date, new_time, new_employee_id?}` sem estorno |
 

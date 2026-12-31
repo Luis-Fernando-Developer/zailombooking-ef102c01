@@ -6,6 +6,7 @@ import { useToast } from "@/hooks/use-toast";
 import { AlertTriangle, Calendar, Clock, DollarSign } from "lucide-react";
 import { cancelBookingWithRefund, clientRefundNotice } from "@/lib/refundStatus";
 import { bookingTimeHHMM } from "@/lib/bookingTime";
+import { decideCancellation, normalizeCancellationConfig, splitRefund } from "@/lib/cancellationPolicy";
 
 interface ClientCancelDialogProps {
   open: boolean;
@@ -28,7 +29,7 @@ export function ClientCancelDialog({
     setIsLoading(true);
 
     try {
-      const result = await cancelBookingWithRefund(booking.id);
+      const result = await cancelBookingWithRefund(booking.id, 'Cancelado pelo cliente', 'client_cancel');
 
       supabase.functions.invoke('notify-booking-event', {
         body: { booking_id: booking.id, event_key: 'booking_cancelled' },
@@ -120,6 +121,21 @@ export function ClientCancelDialog({
               </div>
             </div>
 
+            {(() => {
+              const cfg = normalizeCancellationConfig(booking.cancellation_policy_snapshot ?? {});
+              const decision = decideCancellation({ cfg, kind: "client_cancel",
+                bookedAt: booking.created_at ?? null,
+                startsAt: booking.start_time ?? (booking.booking_date && booking.booking_time ? `${booking.booking_date}T${String(booking.booking_time).slice(0,8)}-03:00` : null),
+                accepted: !!booking.policy_accepted_at });
+              const total = Number(booking.total_price ?? booking.price ?? 0);
+              const parts = splitRefund(total, decision.refund_percent);
+              return (
+                <div className="p-3 bg-muted rounded-lg border text-sm">
+                  {decision.reason}
+                  {total > 0 && <> Valor pago: R$ {total.toFixed(2)} · Retido: R$ {parts.retained.toFixed(2)} · A devolver: R$ {parts.refund.toFixed(2)}.</>}
+                </div>
+              );
+            })()}
             {booking.payment_method === 'online' && ['confirmed','paid'].includes(String(booking.payment_status||'').toLowerCase()) && (
               <div className="p-3 bg-muted rounded-lg border text-sm">
                 Pagamento online confirmado: ao cancelar, o estorno é solicitado automaticamente, pode levar até 24h e volta pelo mesmo meio de pagamento. Você acompanha o estado do estorno na lista de agendamentos.

@@ -16,6 +16,7 @@ import { PaymentSettings } from "@/components/business/PaymentSettings";
 import { ServicePointsManager } from "@/components/business/ServicePointsManager";
 import { usePermissions } from "@/hooks/use-permissions";
 import type { User } from "@supabase/supabase-js";
+import { normalizeCancellationConfig, renderPolicyTemplate, POLICY_VARIABLES, DEFAULT_CANCELLATION_TEMPLATE, DEFAULT_PRIVACY_TEMPLATE } from "@/lib/cancellationPolicy";
 
 interface Company {
   id: string;
@@ -67,6 +68,7 @@ export default function BusinessSettings() {
     localPaymentExpiryMinutes: 120,
     localPaymentExpiryNotifyClient: true,
   });
+  const [cancelCfg, setCancelCfg] = useState(() => normalizeCancellationConfig(null));
 
   const REMINDER_OFFSET_OPTIONS: { value: number; label: string }[] = [
     { value: 10, label: "10 minutos antes" },
@@ -140,6 +142,7 @@ export default function BusinessSettings() {
         localPaymentExpiryMinutes: Number(bs.local_payment_expiry_minutes) >= 5 && Number(bs.local_payment_expiry_minutes) <= 1440 ? Number(bs.local_payment_expiry_minutes) : 120,
         localPaymentExpiryNotifyClient: bs.local_payment_expiry_notify_client ?? true,
       });
+      setCancelCfg(normalizeCancellationConfig(bs.cancellation));
 
       // Buscar dados do funcionário
       const { data: { user } } = await supabase.auth.getUser();
@@ -212,6 +215,7 @@ export default function BusinessSettings() {
         local_payment_expiry_enabled: businessSettings.localPaymentExpiryEnabled,
         local_payment_expiry_minutes: businessSettings.localPaymentExpiryMinutes,
         local_payment_expiry_notify_client: businessSettings.localPaymentExpiryNotifyClient,
+        cancellation: { ...cancelCfg, version: new Date().toISOString() },
       };
       const { error } = await supabase
         .from('companies')
@@ -360,7 +364,37 @@ export default function BusinessSettings() {
                 </div>
               )}
               <div className="space-y-2"><Label htmlFor="advanceDays">Antecedência Máxima (dias)</Label><Input id="advanceDays" type="number" value={businessSettings.advanceBookingDays} onChange={(e) => setBusinessSettings(prev => ({...prev, advanceBookingDays: parseInt(e.target.value) || 30}))} disabled={!canManageSettings} /></div>
-              <div className="space-y-2"><Label htmlFor="cancellationPolicy">Política de Cancelamento</Label><Textarea id="cancellationPolicy" value={businessSettings.cancellationPolicy} onChange={(e) => setBusinessSettings(prev => ({...prev, cancellationPolicy: e.target.value}))} placeholder="Descreva sua política de cancelamento..." disabled={!canManageSettings} /></div>
+              <Separator />
+              <div className="space-y-4 rounded-md border border-border p-4">
+                <div className="flex items-center justify-between">
+                  <div className="space-y-0.5"><Label>Política de cancelamento e falta</Label>
+                  <p className="text-sm text-muted-foreground">Vale para site, API e agendamento manual. O cliente aceita antes de confirmar; mudar aqui não altera agendamentos já feitos.</p></div>
+                  <Switch checked={cancelCfg.enabled} onCheckedChange={(v) => setCancelCfg(prev => ({...prev, enabled: v}))} disabled={!canManageSettings} />
+                </div>
+                {cancelCfg.enabled && (<>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-2"><Label>Cancelar sem taxa até (minutos antes)</Label>
+                    <Input type="number" min={0} max={43200} value={cancelCfg.free_cancel_minutes} onChange={(e)=>setCancelCfg(prev=>({...prev,free_cancel_minutes:Math.max(0,Math.min(43200,parseInt(e.target.value)||0))}))} disabled={!canManageSettings} />
+                    <p className="text-xs text-muted-foreground">Ex.: 120 = cancelar até 2h antes devolve 100%.</p></div>
+                  <div className="space-y-2"><Label>Agendamento de última hora (minutos)</Label>
+                    <Input type="number" min={0} max={10080} value={cancelCfg.short_window_minutes} onChange={(e)=>setCancelCfg(prev=>({...prev,short_window_minutes:Math.max(0,Math.min(10080,parseInt(e.target.value)||0))}))} disabled={!canManageSettings} />
+                    <p className="text-xs text-muted-foreground">Agendou faltando até isso p/ o procedimento: cancela sem taxa até o horário.</p></div>
+                  <div className="space-y-2"><Label>Retenção cancelamento em cima da hora (%)</Label>
+                    <Input type="number" min={0} max={100} value={cancelCfg.late_fee_percent} onChange={(e)=>setCancelCfg(prev=>({...prev,late_fee_percent:Math.max(0,Math.min(100,Number(e.target.value)||0))}))} disabled={!canManageSettings} /></div>
+                  <div className="space-y-2"><Label>Retenção falta / não compareceu (%)</Label>
+                    <Input type="number" min={0} max={100} value={cancelCfg.no_show_fee_percent} onChange={(e)=>setCancelCfg(prev=>({...prev,no_show_fee_percent:Math.max(0,Math.min(100,Number(e.target.value)||0))}))} disabled={!canManageSettings} /></div>
+                </div>
+                <p className="text-xs text-muted-foreground">Variáveis dinâmicas (preenchidas automaticamente no contrato do cliente): {POLICY_VARIABLES.map(v=>`${v.key} = ${v.label}`).join(" · ")}</p>
+                <div className="space-y-2"><Label>Contrato / Política de Cancelamento (editável)</Label>
+                  <Textarea rows={10} value={cancelCfg.cancellation_template} onChange={(e)=>setCancelCfg(prev=>({...prev,cancellation_template:e.target.value}))} disabled={!canManageSettings} />
+                  <Button type="button" variant="outline" size="sm" disabled={!canManageSettings} onClick={()=>setCancelCfg(prev=>({...prev,cancellation_template:DEFAULT_CANCELLATION_TEMPLATE}))}>Restaurar modelo padrão</Button></div>
+                <div className="space-y-2"><Label>Política de Privacidade / LGPD (editável)</Label>
+                  <Textarea rows={8} value={cancelCfg.privacy_template} onChange={(e)=>setCancelCfg(prev=>({...prev,privacy_template:e.target.value}))} disabled={!canManageSettings} />
+                  <Button type="button" variant="outline" size="sm" disabled={!canManageSettings} onClick={()=>setCancelCfg(prev=>({...prev,privacy_template:DEFAULT_PRIVACY_TEMPLATE}))}>Restaurar modelo padrão</Button></div>
+                <div className="space-y-2"><Label>Prévia como o cliente vê</Label>
+                  <div className="rounded-md bg-muted p-3 text-sm whitespace-pre-wrap max-h-64 overflow-auto">{renderPolicyTemplate(cancelCfg.cancellation_template, cancelCfg, companyData.name || company?.name || "Sua empresa", company?.owner_email)}</div></div>
+                </>)}
+              </div>
               {canManageSettings && <Button onClick={handleSaveBookingSettings} disabled={saving} className="gap-2"><Save className="w-4 h-4" />{saving ? "Salvando..." : "Salvar Configurações"}</Button>}
             </CardContent>
           </Card>

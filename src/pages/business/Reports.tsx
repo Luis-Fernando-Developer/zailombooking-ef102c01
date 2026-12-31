@@ -55,7 +55,7 @@ export default function BusinessReports() {
           .range(0, 9999),
         supabase
           .from("booking_payments")
-          .select("method,amount,status,refund_status,booking_id,paid_at,created_at")
+          .select("method,amount,status,refund_status,refund_amount,retained_amount,booking_id,paid_at,created_at")
           .eq("company_id", c.id)
           .not("booking_id", "is", null)
           .range(0, 9999),
@@ -84,7 +84,7 @@ export default function BusinessReports() {
     const revenue = activeSales.reduce((sum, b) => sum + valueOf(b), 0);
     const received = payments
       .filter((p) => p.status === "confirmed" && p.refund_status !== "refunded" && inPeriod(dayOf(p.paid_at || p.created_at)))
-      .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+      .reduce((sum, p) => sum + Number(p.amount || 0) - (p.refund_status === "partially_refunded" ? Number(p.refund_amount || 0) : 0), 0);
     return {
       sales: activeSales.length,
       revenue,
@@ -94,6 +94,7 @@ export default function BusinessReports() {
       confirmed: procedure.filter((b) => ["confirmed", "in_progress", "completed"].includes(b.booking_status)).length,
       pending: procedure.filter((b) => b.booking_status === "pending").length,
       cancelled: procedure.filter((b) => b.booking_status === "cancelled").length,
+      noShow: procedure.filter((b) => b.booking_status === "no_show").length,
       procedure,
       activeSales,
     };

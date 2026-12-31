@@ -852,6 +852,7 @@ const createBooking: Handler = async (ctx, req) => {
     created_source: "api",
   }).select("*, service:services(id, name), combo:service_combos(id, name), employee:employees(id, name), client:clients(id, name, phone, email)").single();
   if (error) return err(error.message, 500);
+  await recordApiPolicyAcceptance(ctx, data.id, (b as any).cancellation_policy_accepted);
   fireBookingNotification(data.id, data.booking_status === "confirmed" ? "booking_confirmed" : "booking_pending");
   return json({ data }, 201);
 };
@@ -859,7 +860,7 @@ const createBooking: Handler = async (ctx, req) => {
 const BOOKING_SELECT = `
   id, booking_date, booking_time, start_time, end_time, duration_minutes, price, total_price,
   service_id, combo_id, employee_id, client_id,
-  booking_status, payment_status, refund_status, created_at,
+  booking_status, payment_status, refund_status, created_at, cancellation_kind, cancellation_fee_percent, cancellation_retained_amount, cancellation_refund_amount, policy_accepted_at,
   service:services(id, name, duration_minutes, price),
   combo:service_combos(id, name, price),
   employee:employees(id, name),
@@ -884,14 +885,16 @@ const cancelBooking: Handler = async (ctx, req, { id }) => {
   let config = null;
   try { config = zailomPayConfigFromEnv((n) => Deno.env.get(n)); } catch { /* estorno fica falho/visível */ }
   try {
+    const KINDS = ["client_cancel","company_cancel","no_show","company_not_performed","client_desisted","emergency_waived"];
     const result = await cancelBookingWithRefund(ctx.sb, config, {
       bookingId: id,
       reason: typeof body.reason === "string" ? body.reason : "Cancelado via API",
+      kind: KINDS.includes(body.kind) ? body.kind : "client_cancel",
     });
     const { data } = await ctx.sb.from("bookings").select(BOOKING_SELECT).eq("company_id", ctx.companyId).eq("id", id).single();
     if (!result.already_cancelled) fireBookingNotification(id, "booking_cancelled");
     return json({ data: { ...data, refund_status: result.refund_status, refund_message: result.refund_message,
-      refund_protocol: result.refund_protocol, refund_requested_at: result.refund_requested_at } });
+      refund_protocol: result.refund_protocol, refund_requested_at: result.refund_requested_at, cancellation_kind: result.cancellation_kind, cancellation_fee_percent: result.cancellation_fee_percent, retained_amount: result.retained_amount, refund_amount: result.refund_amount, decision_reason: result.decision_reason } });
   } catch (e: any) {
     return err(e?.message ?? "cancel_failed", Number(e?.status) || 500);
   }
@@ -1150,6 +1153,7 @@ const completeBookingHold: Handler = async (ctx, req, { id }) => {
   const { data: booking } = await ctx.sb.from("bookings").select(BOOKING_SELECT)
     .eq("company_id", ctx.companyId).eq("id", bookingId).maybeSingle();
   if (bookingId) {
+    await recordApiPolicyAcceptance(ctx, String(bookingId), body.cancellation_policy_accepted);
     fireBookingNotification(String(bookingId), "payment_confirmed");
     fireBookingNotification(String(bookingId), "booking_confirmed");
   }
@@ -1490,12 +1494,27 @@ const listTemplates: Handler = async (ctx) => {
 // ROUTING TABLE
 // =============================================================================
 
+const getCompanyPolicies: Handler = async (ctx) => {
+  const { data: company } = await ctx.sb.from("companies").select("slug").eq("id", ctx.companyId).maybeSingle();
+  if (!company?.slug) return err("Empresa não encontrada", 404);
+  const { data, error } = await ctx.sb.rpc("get_company_policies", { p_slug: company.slug });
+  if (error) return err(error.message, 500);
+  return json({ data });
+};
+async function recordApiPolicyAcceptance(ctx: any, bookingId: string, accepted: unknown) {
+  if (accepted === true) {
+    await ctx.sb.rpc("record_booking_policy_acceptance", {
+      p_booking_id: bookingId, p_source: "api", p_email: null,
+    });
+  }
+}
 const routes: Route[] = [
   // Health
   { method: "GET", pattern: "/v1/health", scope: "read",
     handler: async () => json({ ok: true, service: "public-api", version: "1.0.0" }) },
 
   // Services
+  { method: "GET",  pattern: "/v1/policies",                     scope: "read",  handler: getCompanyPolicies },
   { method: "GET",  pattern: "/v1/services",                     scope: "read",  handler: listServices },
   { method: "GET",  pattern: "/v1/services/details/:service_id",       scope: "read",  handler: getService },
   // Rota legada mantida para compatibilidade; novas integrações devem usar /services/details/:service_id.

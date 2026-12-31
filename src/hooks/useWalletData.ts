@@ -145,6 +145,8 @@ const isRefunded = (p: any) =>
   String(p?.refund_status || "").toLowerCase() === "refunded" ||
   !!p?.refunded_at;
 const isConfirmed = (p: any) => CONFIRMED.includes(String(p?.status || "").toLowerCase()) && !isRefunded(p);
+// Estorno parcial: recebido líquido = amount - devolvido (retido fica).
+const netAmount = (p: any) => num(p?.amount) - (String(p?.refund_status || "").toLowerCase() === "partially_refunded" ? num(p?.refund_amount) : 0);
 const num = (v: any) => Number(v || 0);
 const dateOnly = (v: any) => String(v || "").slice(0, 10);
 
@@ -282,7 +284,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
             .eq("company_id", c.id),
           supabase
             .from("booking_payments")
-            .select("id,booking_id,status,method,amount,created_at,paid_at,provider,refund_status,refunded_at")
+            .select("id,booking_id,status,method,amount,created_at,paid_at,provider,refund_status,refunded_at,refund_amount,retained_amount")
             .eq("company_id", c.id)
             .order("created_at", { ascending: false })
             .limit(2000),
@@ -355,7 +357,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
         setAllTimeGross(
           payRows
             .filter((p) => isConfirmed(p) && mine(p) && p.provider !== "local" && p.booking_id)
-            .reduce((s, p) => s + num(p.amount), 0)
+            .reduce((s, p) => s + netAmount(p), 0)
         );
 
         const payoutRows: PayoutRow[] = ((payoutsRes.data || []) as any[]).map((p) => ({
@@ -520,7 +522,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
         if (!ledgerOk) {
           const confirmedMine = payRows.filter((p) => isConfirmed(p) && mine(p) && (p.provider === "local" || p.booking_id));
           const pendingMine = payRows.filter((p) => String(p.status).toLowerCase() === "pending" && mine(p));
-          const receivedConfirmed = confirmedMine.filter((p) => p.provider !== "local").reduce((s, p) => s + num(p.amount), 0);
+          const receivedConfirmed = confirmedMine.filter((p) => p.provider !== "local").reduce((s, p) => s + netAmount(p), 0);
           const receivedCompanyBalance = confirmedMine
             .filter((p) => p.provider === "local" && ["pix_direct", "card_machine"].includes(p.method))
             .reduce((s, p) => s + num(p.amount), 0);
@@ -567,7 +569,7 @@ export function useWalletData(slug: string, mode: WalletMode, range: WalletRange
             } else if (isConfirmed(p) && (p.provider === "local" || p.booking_id)) {
               const isLocal = p.provider === "local";
               const localCategory = ["pix_direct", "card_machine"].includes(p.method) ? "company_balance" : "cash_on_hand";
-              derived.push({ id: `pay-${p.id}`, date: d, description: isLocal ? (localCategory === "company_balance" ? `Saldo da empresa (cartão/Pix direto) — ${label}` : `Caixa em espécie — ${label}`) : `Recebimento — ${label}`, category: isLocal ? localCategory : "available", direction: "in", amount: num(p.amount), source_type: "booking_payment" });
+              derived.push({ id: `pay-${p.id}`, date: d, description: isLocal ? (localCategory === "company_balance" ? `Saldo da empresa (cartão/Pix direto) — ${label}` : `Caixa em espécie — ${label}`) : `Recebimento — ${label}`, category: isLocal ? localCategory : "available", direction: "in", amount: netAmount(p), source_type: "booking_payment" });
             }
           }
           for (const p of payoutRows) {

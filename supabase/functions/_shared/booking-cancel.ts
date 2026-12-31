@@ -28,10 +28,12 @@ import {
   type ZailomPayConfig,
 } from "./zailom-pay.ts";
 import { applyZailomPayStatus } from "./zailom-pay-apply.ts";
+import { decideCancellation, normalizeCancellationConfig, splitRefund, type CancellationKind } from "./cancellation-policy.ts";
 
 export type RefundStatus =
   | "requested" | "processing" | "refunded" | "failed"
-  | "manual" | "manual_returned" | null;
+  | "manual" | "manual_returned" | "partially_refunded" | "retained" | null;
+export type { CancellationKind };
 
 export interface CancelResult {
   booking_id: string;
@@ -43,6 +45,11 @@ export interface CancelResult {
    * início; cliente dono só após 24h sem sucesso; sucesso não exibe. */
   refund_protocol: string | null;
   refund_requested_at: string | null;
+  cancellation_kind?: string | null;
+  cancellation_fee_percent?: number | null;
+  retained_amount?: number;
+  refund_amount?: number;
+  decision_reason?: string | null;
 }
 
 /** Backoff da tentativa automática (minutos), teto 6h, com jitter.
@@ -85,6 +92,8 @@ export const REFUND_MESSAGE: Record<string, string> = {
   failed: "O estorno não foi confirmado pelo Zailom Pay. Ele continua pendente e será tentado novamente automaticamente; a empresa também pode tentar pelo botão de estorno.",
   manual: "Pagamento feito no local: a devolução é manual, direto com a empresa (dinheiro, maquininha ou Pix da empresa). Não há estorno online.",
   manual_returned: "Devolução no local confirmada pela empresa.",
+  partially_refunded: "Estorno parcial realizado conforme a política de cancelamento/falta aceita; o restante foi retido pela empresa.",
+  retained: "Valor retido integralmente conforme a política de cancelamento/falta aceita. Não há valor a devolver.",
   none: "Agendamento cancelado. Não havia pagamento confirmado para estornar.",
 };
 
@@ -121,7 +130,7 @@ export function refundIdempotencyKey(
 function aggregate(statuses: (string | null)[]): RefundStatus {
   const s = statuses.filter(Boolean) as string[];
   if (!s.length) return null;
-  for (const k of ["failed", "processing", "requested", "manual", "refunded", "manual_returned"]) {
+  for (const k of ["failed", "processing", "requested", "manual", "partially_refunded", "retained", "refunded", "manual_returned"]) {
     if (s.includes(k)) {
       // refunded+manual_returned juntos = tudo devolvido
       if (k === "refunded" && s.every((x) => x === "refunded" || x === "manual_returned")) return "refunded";
@@ -150,24 +159,37 @@ async function refreshWallet(admin: any, companyId: string | null) {
 export async function cancelBookingWithRefund(
   admin: any,
   config: ZailomPayConfig | null,
-  input: { bookingId: string; reason?: string | null; fetchImpl?: typeof fetch },
+  input: { bookingId: string; reason?: string | null; kind?: CancellationKind; fetchImpl?: typeof fetch },
 ): Promise<CancelResult> {
   const { data: booking, error: bErr } = await admin.from("bookings")
-    .select("id, company_id, booking_status, payment_status, payment_method, refund_status")
+    .select("id, company_id, booking_status, payment_status, payment_method, refund_status, created_at, start_time, booking_date, booking_time, cancellation_policy_snapshot, policy_accepted_at, cancellation_kind, cancellation_fee_percent, cancellation_retained_amount, cancellation_refund_amount, cancellation_decision_reason")
     .eq("id", input.bookingId).maybeSingle();
   if (bErr) throw new Error(`Falha ao buscar agendamento: ${bErr.message}`);
   if (!booking) throw Object.assign(new Error("Agendamento não encontrado."), { status: 404 });
 
   const state = lower(booking.booking_status);
-  const already = state === "cancelled" || state === "canceled";
-  if (!already && (state === "completed" || state === "no_show")) {
+  const kind: CancellationKind = input.kind ?? "client_cancel";
+  const targetStatus = kind === "no_show" ? "no_show" : "cancelled";
+  const already = state === "cancelled" || state === "canceled" || state === "no_show";
+  if (!already && state === "completed") {
     throw Object.assign(
-      new Error(state === "completed"
-        ? "Agendamento já realizado não pode ser cancelado. Para devolver um pagamento, fale com a empresa."
-        : "Agendamento com falta registrada não pode ser cancelado; reagende ou fale com a empresa."),
+      new Error("Agendamento já realizado não pode ser cancelado. Para devolver um pagamento, fale com a empresa."),
       { status: 409 },
     );
   }
+  // Decisão da política sobre o SNAPSHOT aceito (retry reaproveita a
+  // decisão gravada: nunca recalcula com relógio/config novos).
+  const cfg = normalizeCancellationConfig(booking.cancellation_policy_snapshot ?? {});
+  const startsAt = booking.start_time
+    ?? (booking.booking_date && booking.booking_time
+      ? `${booking.booking_date}T${String(booking.booking_time).slice(0,8)}-03:00` : null);
+  const decision = already && booking.cancellation_kind
+    ? { kind: booking.cancellation_kind as CancellationKind,
+        fee_percent: Number(booking.cancellation_fee_percent ?? 0),
+        refund_percent: 100 - Number(booking.cancellation_fee_percent ?? 0),
+        reason: booking.cancellation_decision_reason ?? "", free: Number(booking.cancellation_fee_percent ?? 0) === 0 }
+    : decideCancellation({ cfg, kind, bookedAt: booking.created_at, startsAt,
+        accepted: !!booking.policy_accepted_at });
 
   const { data: payments, error: pErr } = await admin.from("booking_payments")
     .select("*").eq("booking_id", booking.id).order("created_at", { ascending: true });
@@ -187,8 +209,8 @@ export async function cancelBookingWithRefund(
     // quando ela faltava numa, a 1ª tentativa morria com erro genérico
     // e nada era gravado (visto em 2026-12-27, empresa e cliente).
     const { data: claimed, error: cErr } = await admin.from("bookings").update({
-      booking_status: "cancelled",
-      cancellation_reason: input.reason?.trim() || "Cancelado",
+      booking_status: targetStatus,
+      cancellation_reason: input.reason?.trim() || decision.reason || "Cancelado",
     }).eq("id", booking.id)
       .not("booking_status", "in", "(cancelled,completed,no_show)") // enum booking_status não tem "canceled" (1 L): incluí-lo faz o PostgREST recusar o UPDATE inteiro
       .select("id");
@@ -202,6 +224,10 @@ export async function cancelBookingWithRefund(
     // a fonte do estado e o espelho final tenta de novo — nunca trava
     // o cancelamento nem o estorno por causa do espelho.
     const { error: mirrorErr } = await admin.from("bookings").update({
+      cancellation_kind: decision.kind,
+      cancellation_fee_percent: decision.fee_percent,
+      cancellation_decision_reason: decision.reason,
+      cancellation_decided_at: new Date().toISOString(),
       refund_status: initial,
       refund_error: null,
       refund_updated_at: new Date().toISOString(),
@@ -228,11 +254,21 @@ export async function cancelBookingWithRefund(
     }
   }
 
+  let totalRetained = 0; let totalRefund = 0;
   for (const p of localPaid) {
+    const parts = splitRefund(Number(p.amount ?? 0), decision.refund_percent);
+    totalRetained += parts.retained; totalRefund += parts.refund;
     if (lower(p.refund_status) === "manual_returned") { statuses.push("manual_returned"); continue; }
+    if (parts.refund <= 0) {
+      await admin.from("booking_payments").update({
+        refund_status: "retained", refund_amount: 0, retained_amount: parts.retained,
+        refund_requested_at: p.refund_requested_at ?? new Date().toISOString(), refund_error: null,
+      }).eq("id", p.id);
+      statuses.push("retained"); continue;
+    }
     if (lower(p.refund_status) !== "manual") {
       await admin.from("booking_payments").update({
-        refund_status: "manual", refund_amount: Number(p.amount ?? 0),
+        refund_status: "manual", refund_amount: parts.refund, retained_amount: parts.retained,
         refund_requested_at: new Date().toISOString(), refund_error: null,
       }).eq("id", p.id);
     }
@@ -240,6 +276,19 @@ export async function cancelBookingWithRefund(
   }
 
   for (const p of onlinePaid) {
+    const parts = splitRefund(Number(p.amount ?? 0), decision.refund_percent);
+    totalRetained += parts.retained; totalRefund += parts.refund;
+    if (lower(p.refund_status) === "partially_refunded" || lower(p.refund_status) === "retained") {
+      statuses.push(lower(p.refund_status)); continue;
+    }
+    if (parts.refund <= 0 && lower(p.status) !== "refunded") {
+      await admin.from("booking_payments").update({
+        refund_status: "retained", refund_amount: 0, retained_amount: parts.retained,
+        refund_requested_at: p.refund_requested_at ?? new Date().toISOString(),
+        refund_error: null, refund_next_attempt_at: null, refund_claimed_until: null,
+      }).eq("id", p.id);
+      statuses.push("retained"); continue;
+    }
     if (lower(p.status) === "refunded" || lower(p.refund_status) === "refunded") {
       if (lower(p.refund_status) !== "refunded") {
         await admin.from("booking_payments").update({
@@ -259,7 +308,8 @@ export async function cancelBookingWithRefund(
     const { data: claimedPay } = await admin.from("booking_payments").update({
       refund_status: "requested",
       refund_idempotency_key: key,
-      refund_amount: Number(p.amount ?? 0),
+      refund_amount: parts.refund,
+      retained_amount: parts.retained,
       refund_requested_at: requestedAt,
       refund_attempts: Number(p.refund_attempts ?? 0) + 1,
       refund_last_attempt_at: new Date(nowMs).toISOString(),
@@ -287,21 +337,47 @@ export async function cancelBookingWithRefund(
       const refund = await refundZailomPayCharge(config, {
         chargeId: String(p.provider_payment_id ?? ""),
         idempotencyKey: key,
-        amount: Number(p.amount ?? 0),
-        reason: "Agendamento cancelado",
+        amount: parts.refund,
+        reason: decision.reason || "Agendamento cancelado",
         externalReference: p.external_reference ?? null,
       }, input.fetchImpl);
       if (refund.status === "refunded") {
+        if (parts.retained > 0) {
+          // Parcial: NÃO marca status/refund_status='refunded' (2393
+          // zeraria o retido na carteira). Retido fica confirmado.
+          await admin.from("booking_payments").update({
+            refund_status: "partially_refunded", refund_id: refund.id,
+            refund_amount: refund.amount ?? parts.refund, retained_amount: parts.retained,
+            partial_refunded_at: new Date().toISOString(), refund_error: null,
+            refund_next_attempt_at: null, refund_claimed_until: null,
+          }).eq("id", p.id);
+          // Repasse do autônomo reduz proporcionalmente ao estornado.
+          const { data: payouts } = await admin.from("autonomous_payouts")
+            .select("id, amount_to_employee, amount_to_company, amount_total")
+            .eq("external_payout_id", String(p.provider_payment_id ?? ""))
+            .eq("mode", "zailom_pay").eq("status", "paid");
+          for (const po of payouts ?? []) {
+            const keep = decision.refund_percent / 100;
+            await admin.from("autonomous_payouts").update({
+              amount_to_employee: Math.round(Number(po.amount_to_employee ?? 0) * (1 - keep) * 100) / 100,
+              amount_to_company: Math.round(Number(po.amount_to_company ?? 0) * (1 - keep) * 100) / 100,
+              updated_at: new Date().toISOString(),
+            }).eq("id", po.id);
+          }
+          await refreshWallet(admin, booking.company_id);
+          statuses.push("partially_refunded");
+        } else {
         // Prova do Pay: reverte repasse/carteira pelo caminho do webhook.
         await applyZailomPayStatus(admin, p, "refunded", null);
         await admin.from("booking_payments").update({
           refund_status: "refunded", refund_id: refund.id,
-          refund_amount: refund.amount ?? Number(p.amount ?? 0),
+          refund_amount: refund.amount ?? Number(p.amount ?? 0), retained_amount: 0,
           refunded_at: new Date().toISOString(), refund_error: null,
           refund_next_attempt_at: null, refund_claimed_until: null,
         }).eq("id", p.id);
         await refreshWallet(admin, booking.company_id);
         statuses.push("refunded");
+        }
       } else if (refund.status === "failed") {
         const msg = refund.message ??
           "O Zailom Pay recusou o estorno agora. Ele continua pendente: tente novamente.";
@@ -335,12 +411,21 @@ export async function cancelBookingWithRefund(
   }
 
   const refundStatus = aggregate(statuses);
+  await admin.from("bookings").update({
+    cancellation_retained_amount: Math.round(totalRetained * 100) / 100,
+    cancellation_refund_amount: Math.round(totalRefund * 100) / 100,
+  }).eq("id", booking.id);
   await mirrorBookingRefund(admin, booking.id, refundStatus, firstError, refundRequestedAt);
   const pendingOnline = ["requested", "processing", "failed"].includes(refundStatus ?? "");
   return {
     booking_id: booking.id,
-    booking_status: "cancelled",
+    booking_status: already ? state : targetStatus,
     refund_status: refundStatus,
+    cancellation_kind: decision.kind,
+    cancellation_fee_percent: decision.fee_percent,
+    retained_amount: Math.round(totalRetained * 100) / 100,
+    refund_amount: Math.round(totalRefund * 100) / 100,
+    decision_reason: decision.reason,
     refund_message: firstError && refundStatus === "failed"
       ? `Agendamento cancelado, mas o estorno não foi confirmado: ${firstError}`
       : REFUND_MESSAGE[refundStatus ?? "none"],
@@ -357,7 +442,7 @@ export async function markManualRefundReturned(admin: any, bookingId: string): P
   const { data: booking } = await admin.from("bookings")
     .select("id, company_id, booking_status").eq("id", bookingId).maybeSingle();
   if (!booking) throw Object.assign(new Error("Agendamento não encontrado."), { status: 404 });
-  if (!["cancelled", "canceled"].includes(lower(booking.booking_status))) {
+  if (!["cancelled", "canceled", "no_show"].includes(lower(booking.booking_status))) {
     throw Object.assign(new Error("Só agendamento cancelado tem devolução para confirmar."), { status: 409 });
   }
   const { data: updated, error } = await admin.from("booking_payments").update({
@@ -368,7 +453,11 @@ export async function markManualRefundReturned(admin: any, bookingId: string): P
   if (!updated?.length) {
     throw Object.assign(new Error("Não há devolução no local pendente neste agendamento."), { status: 409 });
   }
-  await admin.from("bookings").update({ payment_status: "refunded" }).eq("id", bookingId);
+  const { data: retainedRows } = await admin.from("booking_payments")
+    .select("retained_amount").eq("booking_id", bookingId).gt("retained_amount", 0);
+  await admin.from("bookings").update({
+    payment_status: retainedRows?.length ? "partially_refunded" : "refunded",
+  }).eq("id", bookingId);
   await refreshWallet(admin, booking.company_id);
   // Recalcula o espelho (pode haver também estorno online).
   const { data: rows } = await admin.from("booking_payments")

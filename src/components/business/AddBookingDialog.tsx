@@ -60,6 +60,7 @@ export function AddBookingDialog({ companyId, companySlug, companyName, onBookin
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [printTicket, setPrintTicket] = useState(true);
+  const [policyAccepted, setPolicyAccepted] = useState(false);
   const [step, setStep] = useState<Step>('service');
   const { toast } = useToast();
 
@@ -460,7 +461,8 @@ export function AddBookingDialog({ companyId, companySlug, companyName, onBookin
           client_email: clientForm.email,
           client_phone: clientForm.phone,
           client_password: clientForm.password,
-          is_new_client: !existingClient
+          is_new_client: !existingClient,
+          cancellation_policy_accepted: policyAccepted
         }
       });
 
@@ -879,6 +881,11 @@ export function AddBookingDialog({ companyId, companySlug, companyName, onBookin
                   </div>
                 )}
 
+                <label className="flex min-h-[44px] items-start gap-2 text-sm">
+                  <input type="checkbox" className="h-5 w-5 mt-0.5" checked={policyAccepted}
+                    onChange={(e) => setPolicyAccepted(e.target.checked)} />
+                  <span>Cliente foi informado e aceitou a <a className="underline" target="_blank" href={`/${companySlug}/politicas/cancelamento`}>Política de Cancelamento</a> e a <a className="underline" target="_blank" href={`/${companySlug}/politicas/privacidade`}>Privacidade/LGPD</a> da empresa (sem aceite, cancelamento/falta devolve 100%).</span>
+                </label>
                 <label className="flex min-h-[44px] items-center gap-2 text-sm">
                   <input type="checkbox" className="h-5 w-5" checked={printTicket}
                     onChange={(e) => setPrintTicket(e.target.checked)} />
