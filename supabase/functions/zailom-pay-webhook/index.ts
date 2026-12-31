@@ -214,6 +214,27 @@ serve(async (req) => {
 
     const newStatus = mapZailomPayStatus(String(charge?.status ?? ""));
     let result = "ignored_status";
+    // Estorno PARCIAL (política de cancelamento/falta): cobrança segue
+    // paga; só registra o parcial. Nunca marca refunded (zeraria o retido).
+    if (String(eventType).toLowerCase() === "charge.partially_refunded") {
+      const refund = (event as any)?.refund ?? charge?.refund ?? {};
+      const refundedAmt = Number(refund.total_refunded_amount ?? refund.amount ?? 0);
+      const retainedAmt = Math.max(0, Number(paymentRow.amount ?? 0) - refundedAmt);
+      await supabase.from("booking_payments").update({
+        refund_status: "partially_refunded",
+        refund_amount: refundedAmt || null,
+        retained_amount: retainedAmt,
+        partial_refunded_at: new Date().toISOString(),
+        refund_error: null, refund_next_attempt_at: null, refund_claimed_until: null,
+      }).eq("id", paymentRow.id);
+      if (paymentRow.booking_id) {
+        await supabase.from("bookings").update({
+          refund_status: "partially_refunded", refund_error: null,
+          refund_updated_at: new Date().toISOString(),
+        }).eq("id", paymentRow.booking_id);
+      }
+      result = "applied:partially_refunded";
+    } else
     if (newStatus && newStatus !== "pending") {
       const applied = await applyZailomPayStatus(
         supabase,
