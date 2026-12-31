@@ -18,13 +18,18 @@ DECLARE
   v_def TEXT := pg_get_functiondef('public.prevent_locked_booking_update()'::regprocedure);
   v_before TEXT := v_def;
   v_old_keys CONSTANT TEXT := 'ARRAY[''booking_status'',''cancellation_reason'',''refund_status'',''refund_error'',''refund_updated_at'',''payment_status'',''updated_at'']';
+  -- Variante viva (31/12): a lista real já tinha refund_requested_at.
+  v_old_keys2 CONSTANT TEXT := 'ARRAY[''booking_status'',''cancellation_reason'',''refund_status'',''refund_error'',''refund_updated_at'',''refund_requested_at'',''payment_status'',''updated_at'']';
   v_new_keys CONSTANT TEXT := 'ARRAY[''booking_status'',''cancellation_reason'',''refund_status'',''refund_error'',''refund_updated_at'',''refund_requested_at'',''payment_status'',''updated_at'',''cancellation_kind'',''cancellation_fee_mode'',''cancellation_fee_percent'',''cancellation_fee_fixed_amount'',''cancellation_retained_amount'',''cancellation_refund_amount'',''cancellation_decision_reason'',''cancellation_decided_at'']';
 BEGIN
   IF position('cancellation_kind' IN v_def) = 0 THEN
-    IF position(v_old_keys IN v_def) = 0 THEN
+    IF position(v_old_keys2 IN v_def) > 0 THEN
+      v_def := replace(v_def, v_old_keys2, v_new_keys);
+    ELSIF position(v_old_keys IN v_def) > 0 THEN
+      v_def := replace(v_def, v_old_keys, v_new_keys);
+    ELSE
       RAISE EXCEPTION '2410: lista de chaves v_refund_only nao encontrada, parar';
     END IF;
-    v_def := replace(v_def, v_old_keys, v_new_keys);
   END IF;
 
   -- Falta (no_show) grava a mesma decisão: entra na exceção.
