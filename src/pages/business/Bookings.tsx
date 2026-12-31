@@ -128,6 +128,16 @@ export default function BusinessBookings() {
     applyFilters();
   }, [bookings, filters, focusBookingId, refundProtocols, protocolSearchIds]);
 
+  // Estorno pode confirmar segundos depois da resposta do cancelamento
+  // (webhook do Pay). Enquanto houver pendente, recarrega sozinho para a
+  // tela não ficar presa em "em processamento" com o dinheiro já devolvido.
+  useEffect(() => {
+    if (!company?.id) return;
+    if (!bookings.some((b: any) => ['requested', 'processing'].includes(b.refund_status))) return;
+    const t = setInterval(() => { fetchBookings(company.id); }, 4000);
+    return () => clearInterval(t);
+  }, [bookings, company?.id]);
+
   // Busca por protocolo de estorno (EST-...) no servidor, só do tenant.
   useEffect(() => {
     const q = filters.search.trim().toUpperCase();

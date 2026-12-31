@@ -442,6 +442,22 @@ export async function cancelBookingWithRefund(
     }
   }
 
+  // O webhook do Pay pode ter confirmado durante a chamada (resposta
+  // ambígua/processando): relê o banco antes de responder, para não
+  // devolver "em processamento" com o estorno já realizado.
+  if (statuses.includes("processing") || statuses.includes("requested")) {
+    const { data: fresh } = await admin.from("booking_payments")
+      .select("refund_status, status").eq("booking_id", booking.id);
+    const freshStatuses = (fresh ?? [])
+      .filter((r: any) => lower(r.status) === "refunded" || lower(r.refund_status) === "refunded")
+      .map(() => "refunded");
+    if (freshStatuses.length && freshStatuses.length >= statuses.filter((s) => s === "processing" || s === "requested").length) {
+      for (let i = 0; i < statuses.length; i++) {
+        if (statuses[i] === "processing" || statuses[i] === "requested") statuses[i] = "refunded";
+      }
+      firstError = null;
+    }
+  }
   const refundStatus = aggregate(statuses);
   await admin.from("bookings").update({
     cancellation_retained_amount: Math.round(totalRetained * 100) / 100,
