@@ -270,6 +270,9 @@ END $$;
 
 -- Overload usado pelas edge functions com p_kind (chatbot/broadcast):
 -- mesma cota, delega para a reserva canonica.
+-- No vivo esta sobrecarga retornava jsonb; CREATE OR REPLACE nao troca
+-- tipo de retorno (42P13), entao derruba antes de recriar como boolean.
+DROP FUNCTION IF EXISTS public.whatsapp_reserve_message(uuid,text);
 CREATE OR REPLACE FUNCTION public.whatsapp_reserve_message(p_company uuid,p_kind text)
 RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path=public AS $$
  SELECT public.whatsapp_reserve_message(p_company)
