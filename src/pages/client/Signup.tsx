@@ -36,6 +36,9 @@ export default function ClientSignup() {
     email: searchParams.get("email") || "",
     phone: "",
     cpf: "",
+    whatsapp_marketing: false,
+    email_transactional: false,
+    email_marketing: false,
   });
 
   const [isLoading, setIsLoading] = useState(false);
@@ -62,12 +65,8 @@ export default function ClientSignup() {
     setErrors({});
 
     try {
-      const dataToValidate = {
-        ...formData,
-        cpf: cleanCPF(formData.cpf),
-      };
-
-      const validatedData = signupSchema.parse(dataToValidate);
+      const { whatsapp_marketing, email_transactional, email_marketing, ...restForm } = formData;
+      const validatedData = signupSchema.parse({ ...restForm, cpf: cleanCPF(formData.cpf) });
       if(!acceptedPolicies) throw new Error("Aceite as políticas para continuar.");
 
       // Buscar a empresa atual
@@ -87,6 +86,7 @@ export default function ClientSignup() {
       }
 
       const {error:policyError}=await supabase.rpc("record_policy_acceptance",{p_audience:"client",p_company_id:companyData.id,p_email:validatedData.email,p_version:POLICY_VERSION}); if(policyError) throw policyError;
+      await (supabase as any).rpc("record_client_communication_preferences",{p_company_id:companyData.id,p_email:validatedData.email,p_phone:validatedData.phone,p_whatsapp_marketing:whatsapp_marketing,p_email_transactional:email_transactional,p_email_marketing:email_marketing});
       await (supabase as any).rpc("record_company_policy_acceptance",{p_company_id:companyData.id,p_email:validatedData.email,p_context:"signup",p_source:"landing"});
       const cleanedCpf = cleanCPF(validatedData.cpf || "");
       const fullName = `${validatedData.firstName} ${validatedData.lastName}`;
@@ -386,6 +386,17 @@ export default function ClientSignup() {
             </div>
 
 
+            <div className="space-y-3 rounded-lg border p-4">
+              <p className="text-sm font-medium">Como você quer receber comunicações?</p>
+              <p className="text-xs text-muted-foreground">Avisos do agendamento no WhatsApp são obrigatórios. Marketing e e-mail são opcionais, com aceites separados.</p>
+              {([["whatsapp_marketing","Campanhas e ofertas no WhatsApp"],["email_transactional","E-mail de confirmação e lembrete do agendamento"],["email_marketing","Campanhas e ofertas por e-mail"]] as const).map(([k,label]) => (
+                <label key={k} className="flex items-start gap-3 cursor-pointer">
+                  <input type="checkbox" className="mt-0.5 h-5 w-5 accent-emerald-600" checked={(formData as any)[k]}
+                    onChange={(e)=>setFormData(prev=>({...prev,[k]:e.target.checked}))} />
+                  <span className="text-sm">{label}</span>
+                </label>
+              ))}
+            </div>
             <PolicyAcceptance checked={acceptedPolicies} onChange={setAcceptedPolicies} audience="cliente" slug={slug} />
             <Button
               type="submit"

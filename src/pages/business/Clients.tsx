@@ -26,7 +26,7 @@ export default function BusinessClients() {
   const [accessLoadingId, setAccessLoadingId] = useState<string | null>(null);
   const [deletingClientId, setDeletingClientId] = useState<string | null>(null);
   const [deletionRequests,setDeletionRequests]=useState<any[]>([]);
-  const [form, setForm] = useState({ name: "", email: "", phone: "", cpf: "", birth_date: "", marketing_whatsapp_opt_in: false });
+  const [form, setForm] = useState({ name: "", email: "", phone: "", cpf: "", birth_date: "", marketing_whatsapp_opt_in: false, email_transactional_opt_in: false, email_marketing_opt_in: false });
 
   useEffect(() => { load(); }, [slug]);
 
@@ -44,7 +44,7 @@ export default function BusinessClients() {
 
       const { data, error } = await supabase
         .from("clients")
-        .select("id,name,email,phone,cpf,birth_date,marketing_whatsapp_opt_in,marketing_whatsapp_opt_in_at,user_id,created_at")
+        .select("id,name,email,phone,cpf,birth_date,marketing_whatsapp_opt_in,marketing_whatsapp_opt_in_at,email_transactional_opt_in,email_marketing_opt_in,user_id,created_at")
         .eq("company_id", c.id)
         .order("name", { ascending: true });
       if (error) throw error;
@@ -73,13 +73,13 @@ export default function BusinessClients() {
 
   function openNew() {
     setEditing(null);
-    setForm({ name: "", email: "", phone: "", cpf: "", birth_date: "", marketing_whatsapp_opt_in: false });
+    setForm({ name: "", email: "", phone: "", cpf: "", birth_date: "", marketing_whatsapp_opt_in: false, email_transactional_opt_in: false, email_marketing_opt_in: false });
     setDialogOpen(true);
   }
 
   function openEdit(client: any) {
     setEditing(client);
-    setForm({ name: client.name || "", email: client.email || "", phone: client.phone || "", cpf: client.cpf ? formatCPF(client.cpf) : "", birth_date: client.birth_date ? client.birth_date.split("-").reverse().join("/") : "", marketing_whatsapp_opt_in: Boolean(client.marketing_whatsapp_opt_in) });
+    setForm({ name: client.name || "", email: client.email || "", phone: client.phone || "", cpf: client.cpf ? formatCPF(client.cpf) : "", birth_date: client.birth_date ? client.birth_date.split("-").reverse().join("/") : "", marketing_whatsapp_opt_in: Boolean(client.marketing_whatsapp_opt_in), email_transactional_opt_in: Boolean(client.email_transactional_opt_in), email_marketing_opt_in: Boolean(client.email_marketing_opt_in) });
     setDialogOpen(true);
   }
 
@@ -105,6 +105,9 @@ export default function BusinessClients() {
         birth_date: birthDate,
         marketing_whatsapp_opt_in: form.marketing_whatsapp_opt_in,
         marketing_whatsapp_opt_in_at: form.marketing_whatsapp_opt_in ? (editing?.marketing_whatsapp_opt_in && editing?.marketing_whatsapp_opt_in_at ? editing.marketing_whatsapp_opt_in_at : new Date().toISOString()) : null,
+        email_transactional_opt_in: form.email_transactional_opt_in,
+        email_marketing_opt_in: form.email_marketing_opt_in,
+        email_opt_in_at: (form.email_transactional_opt_in || form.email_marketing_opt_in) ? new Date().toISOString() : null,
       };
       if (editing) {
         const { error } = await supabase.from("clients").update(payload).eq("id", editing.id).eq("company_id", company.id);
@@ -245,6 +248,8 @@ export default function BusinessClients() {
             <div><Label>E-mail</Label><Input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3"><div><Label>Telefone</Label><Input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></div><div><Label>CPF *</Label><Input inputMode="numeric" placeholder="000.000.000-00" value={form.cpf} onChange={(e) => setForm({ ...form, cpf: formatCPF(e.target.value) })} /></div></div><div><Label>Data de aniversário</Label><Input inputMode="numeric" placeholder="DD/MM/AAAA" maxLength={10} value={form.birth_date} onChange={(e) => { const v=e.target.value.replace(/\D/g,"").slice(0,8); setForm({ ...form, birth_date: v.replace(/(\d{2})(\d)/,"$1/$2").replace(/(\d{2})\/(\d{2})(\d)/,"$1/$2/$3") }); }} /><p className="text-xs text-muted-foreground mt-1">Formato DD/MM/AAAA. Usada para aniversariantes do mês no Dashboard.</p></div>
             <label className="flex items-start gap-3 rounded-lg border p-3 cursor-pointer"><input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-emerald-600" checked={form.marketing_whatsapp_opt_in} onChange={(e) => setForm({ ...form, marketing_whatsapp_opt_in: e.target.checked })} /><span><span className="block text-sm font-medium">Cliente autorizou receber campanhas no WhatsApp</span><span className="block text-xs text-muted-foreground mt-0.5">Marque somente com a autorização do cliente. Sem isso, ele não pode ser selecionado nos disparos de campanha (inclusive aniversariantes do Dashboard). Avisos do agendamento continuam normalmente.</span></span></label>
+            <label className="flex items-start gap-3 rounded-lg border p-3 cursor-pointer"><input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-emerald-600" checked={form.email_transactional_opt_in} onChange={(e) => setForm({ ...form, email_transactional_opt_in: e.target.checked })} /><span><span className="block text-sm font-medium">Cliente optou por receber e-mail de confirmação/lembrete</span><span className="block text-xs text-muted-foreground mt-0.5">E-mail é opcional do cliente. Sem isso, confirmação vai só pelo WhatsApp (obrigatório quando configurado).</span></span></label>
+            <label className="flex items-start gap-3 rounded-lg border p-3 cursor-pointer"><input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-emerald-600" checked={form.email_marketing_opt_in} onChange={(e) => setForm({ ...form, email_marketing_opt_in: e.target.checked })} /><span><span className="block text-sm font-medium">Cliente autorizou campanhas por e-mail</span><span className="block text-xs text-muted-foreground mt-0.5">Aceite separado do e-mail de confirmação e das campanhas de WhatsApp.</span></span></label>
           </div>
           <DialogFooter><Button variant="outline" onClick={() => setDialogOpen(false)}>Cancelar</Button><Button variant="neon" disabled={saving} onClick={save}>{saving ? "Salvando..." : "Salvar"}</Button></DialogFooter>
         </DialogContent>

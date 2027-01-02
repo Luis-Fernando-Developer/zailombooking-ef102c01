@@ -92,3 +92,6 @@ verify_jwt = false
 # trocar employee_id); JWT do usuário obrigatório.
 [functions.booking-reallocate]
 verify_jwt = true
+
+[functions.email-addon-billing]
+verify_jwt = true

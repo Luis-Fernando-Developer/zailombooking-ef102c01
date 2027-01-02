@@ -57,6 +57,7 @@ import {
 } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
 import { PixQrCode } from "@/components/booking/PixQrCode";
+import { EmailAddonCard } from "@/components/business/EmailAddonCard";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useToast } from "@/hooks/use-toast";
 import {
@@ -363,7 +364,7 @@ export default function BillingManagement() {
           max_chatbot_messages: -1,
           max_integrations: -1,
           features: {
-            support: "Gerente de conta dedicado",
+            support: "Suporte prioritário",
             api: "Completa",
           },
         },
@@ -1096,6 +1097,7 @@ export default function BillingManagement() {
                   </div>
                 </div>
 
+                <div className="pt-4"><EmailAddonCard companyId={company?.id} /></div>
                 <div className="flex gap-2 pt-2">
                   <Button
                     onClick={() =>

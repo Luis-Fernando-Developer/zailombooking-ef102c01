@@ -100,12 +100,37 @@ Deno.serve(async (req) => {
       const { data: prev } = await db.from("email_send_log").select("id").eq("dedupe_key", dedupe).maybeSingle();
       if (prev) return { skipped: true };
     }
+    // Aceites separados: e-mail e opcional do cliente. Confirmacao/
+    // lembrete exige email_transactional_opt_in; marketing exige
+    // email_marketing_opt_in ou opt-in da lista. WhatsApp de
+    // agendamento e obrigatorio e nao passa por aqui.
+    if (!dedupe?.startsWith("test:")) {
+      const { data: cli } = await db.from("clients")
+        .select("email_transactional_opt_in,email_marketing_opt_in")
+        .eq("company_id", companyId).ilike("email", to).maybeSingle();
+      let opted = kind === "marketing" ? !!cli?.email_marketing_opt_in : !!cli?.email_transactional_opt_in;
+      if (!opted) {
+        const { data: pref } = await db.from("client_communication_preferences")
+          .select("email_transactional_opt_in,email_marketing_opt_in")
+          .eq("company_id", companyId).eq("email", to.toLowerCase()).maybeSingle();
+        opted = kind === "marketing" ? !!pref?.email_marketing_opt_in : !!pref?.email_transactional_opt_in;
+      }
+      if (!opted && kind === "marketing") {
+        const { data: opt } = await db.from("email_optins").select("opted_in")
+          .eq("company_id", companyId).eq("email", to.toLowerCase()).maybeSingle();
+        opted = !!opt?.opted_in;
+      }
+      if (!opted) {
+        await db.from("email_send_log").insert({ company_id: companyId, kind, recipient: to, recipient_email: to, subject, status: "blocked_optin", dedupe_key: dedupe ?? null, error: kind === "marketing" ? "Cliente nao autorizou e-mail de marketing." : "Cliente nao optou por receber e-mail de confirmacao/lembrete." });
+        return { blocked: true, reason: "optin" };
+      }
+    }
     const { data: s } = await db.from("company_email_settings").select("*").eq("company_id", companyId).maybeSingle();
     const own = s && s.provider_mode !== "platform";
     const { data: quota, error: qErr } = await db.rpc("reserve_email_send", { p_company: companyId, p_kind: kind, p_own_provider: !!own });
     if (qErr) throw new Error("Nao foi possivel conferir a cota de e-mail.");
     if (!quota?.allowed) {
-      await db.from("email_send_log").insert({ company_id: companyId, kind, recipient: to, recipient_email: to, subject, status: "blocked_quota", dedupe_key: dedupe ?? null, error: quota?.reason === "subscription_suspended" ? "Envios pausados: assinatura suspensa." : "Cota mensal atingida e excedente nao autorizado." });
+      await db.from("email_send_log").insert({ company_id: companyId, kind, recipient: to, recipient_email: to, subject, status: "blocked_quota", dedupe_key: dedupe ?? null, error: quota?.reason === "subscription_suspended" ? "Envios pausados: assinatura suspensa." : quota?.reason === "email_addon_required" ? "Sem adicional de e-mail Zailom ativo e sem provedor proprio." : "Cota mensal atingida e excedente nao autorizado." });
       return { blocked: true, quota };
     }
     let footer = "";
@@ -155,8 +180,8 @@ Deno.serve(async (req) => {
       return json({ ok: true });
     }
     if (action === "test") {
-      const r = await deliver(body.company_id, "transactional", body.to, "Teste de e-mail Zailom", "<p>Seu provedor de e-mail esta funcionando.</p>");
-      if ((r as any).blocked) return json({ error: "Cota mensal atingida. Autorize o excedente ou use provedor proprio." }, 422);
+      const r = await deliver(body.company_id, "transactional", body.to, "Teste de e-mail Zailom", "<p>Seu provedor de e-mail esta funcionando.</p>", `test:${Date.now()}`);
+      if ((r as any).blocked) return json({ error: (r as any).quota?.reason === "email_addon_required" ? "E-mail pelo provedor Zailom exige o adicional ativo. Contrate o adicional ou configure seu provedor proprio." : "Cota mensal atingida. Compre pacote extra, autorize o excedente ou use provedor proprio." }, 422);
       await db.from("company_email_settings").update({ verified_at: new Date().toISOString() }).eq("company_id", body.company_id);
       return json({ ok: true });
     }

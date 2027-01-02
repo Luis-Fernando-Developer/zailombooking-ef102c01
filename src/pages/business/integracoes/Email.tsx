@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useToast } from "@/hooks/use-toast";
 import { loadCompanyBySlug, invokeCompanyEmail } from "@/lib/companyEmail";
 import { Mail, AlertTriangle } from "lucide-react";
+import { EmailAddonCard } from "@/components/business/EmailAddonCard";
 
 export default function IntegracaoEmail() {
   const { slug } = useParams(); const { user } = useAuth(); const { toast } = useToast();
@@ -28,12 +29,10 @@ export default function IntegracaoEmail() {
     const month = new Date().toISOString().slice(0, 7) + "-01";
     const { data: u } = await supabase.from("email_usage_monthly").select("*").eq("company_id", company.id).eq("month", month);
     setUsage(u ?? []);
-    const { data: sub } = await supabase.from("company_subscriptions").select("plan_id").eq("company_id", company.id).maybeSingle();
-    if (sub?.plan_id) {
-      const { data: pl } = await supabase.from("plan_limits")
-        .select("email_transactional_month,email_marketing_month,email_package_size,email_package_price_cents,email_overage_cents_per_email")
-        .eq("plan_id", sub.plan_id).maybeSingle();
-      setLimits(pl);
+    const { data: addon } = await supabase.from("company_email_addons").select("tier_id,status,current_period_end").eq("company_id", company.id).maybeSingle();
+    if (addon?.status === "active" && addon.tier_id) {
+      const { data: tier } = await supabase.from("email_addon_tiers").select("*").eq("id", addon.tier_id).maybeSingle();
+      if (tier) setLimits({ email_transactional_month: tier.transactional_month, email_marketing_month: tier.marketing_month });
     }
   })(); }, [company]);
   const used = (k: string) => usage.find((u) => u.kind === k)?.sent ?? 0;
@@ -50,25 +49,26 @@ export default function IntegracaoEmail() {
     <BusinessLayout companySlug={slug!} companyName={company?.name ?? ""} companyId={company?.id} userRole="owner" currentUser={user}>
       <div className="p-4 sm:p-6 space-y-6 max-w-3xl">
         <div><h1 className="text-2xl font-bold flex items-center gap-2"><Mail className="h-6 w-6" /> Integracao E-mail</h1>
-          <p className="text-muted-foreground">Provedor proprio nao paga taxa nossa. Nosso provedor usa a cota mensal do plano.</p></div>
+          <p className="text-muted-foreground">Provedor proprio nao paga taxa nossa. Provedor Zailom e adicional opcional. E-mail so vai para cliente que optou; WhatsApp de agendamento continua obrigatorio quando configurado.</p></div>
         <Card><CardHeader><CardTitle>Uso do mes</CardTitle>
-          <CardDescription>{form.provider_mode === "platform" ? "Contando na cota do plano." : "Provedor proprio: sem cota e sem taxa nossa."}</CardDescription></CardHeader>
+          <CardDescription>{form.provider_mode === "platform" ? "Contando na cota do adicional contratado." : "Provedor proprio: sem cota e sem taxa nossa."}</CardDescription></CardHeader>
           <CardContent className="space-y-3 text-sm">
-            {([["Transacional", "transactional", limits?.email_transactional_month], ["Marketing", "marketing", limits?.email_marketing_month]] as any[]).map(([label, kind, limit]) => (
+            {([["Confirmacao/lembrete", "transactional", limits?.email_transactional_month], ["Marketing", "marketing", limits?.email_marketing_month]] as any[]).map(([label, kind, limit]) => (
               <div key={kind}><div className="flex justify-between"><span>{label}</span><span>{used(kind)}{limit ? ` / ${limit}` : ""}</span></div>
                 <div className="h-2 rounded bg-muted"><div className={`h-2 rounded ${pct(kind, limit) >= 80 ? "bg-amber-500" : "bg-primary"}`} style={{ width: `${pct(kind, limit)}%` }} /></div>
                 {pct(kind, limit) >= 80 && form.provider_mode === "platform" && <p className="flex items-center gap-1 text-amber-600 mt-1"><AlertTriangle className="h-4 w-4" /> Voce passou de 80% da cota.</p>}
               </div>))}
-            {limits && <p className="text-muted-foreground">Pacote extra: {limits.email_package_size} e-mails por R$ {(limits.email_package_price_cents / 100).toFixed(2).replace(".", ",")} · Excedente autorizado: R$ {(limits.email_overage_cents_per_email / 100).toFixed(2).replace(".", ",")} por e-mail, reservado na carteira. Creditos: {form.email_credits ?? 0}.</p>}
-            <label className="flex items-center justify-between gap-3"><span>Autorizar excedente na carteira quando a cota acabar</span>
+            <p className="text-muted-foreground">Pacote extra e faixas no card do adicional abaixo. Creditos: {form.email_credits ?? 0}.</p>
+            <label className="flex items-center justify-between gap-3"><span>Autorizar pacote extra automatico (1000 por R$ 9,90) quando a cota acabar</span>
               <Switch checked={!!form.overage_authorized} onCheckedChange={(c) => setForm({ ...form, overage_authorized: c })} /></label>
           </CardContent></Card>
+        <EmailAddonCard companyId={company?.id} />
         <Card><CardHeader><CardTitle>Provedor</CardTitle></CardHeader>
           <CardContent className="space-y-4">
             <div><Label>Quem envia</Label>
               <Select value={form.provider_mode} onValueChange={(v) => setForm({ ...form, provider_mode: v })}>
                 <SelectTrigger><SelectValue /></SelectTrigger><SelectContent>
-                  <SelectItem value="platform">Provedor Zailom (cota do plano)</SelectItem>
+                  <SelectItem value="platform">Provedor Zailom (adicional opcional)</SelectItem>
                   <SelectItem value="own_api">Meu provedor por chave de API (Resend/SendGrid)</SelectItem>
                   <SelectItem value="own_smtp">Meu servidor SMTP</SelectItem>
                 </SelectContent></Select></div>

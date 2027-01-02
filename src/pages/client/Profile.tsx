@@ -64,7 +64,9 @@ export default function ClientProfile() {
     city: "",
     state: "",
     zip_code: "",
-    accepts_marketing: false
+    accepts_marketing: false,
+    email_transactional: false,
+    email_marketing: false
   });
 
   useEffect(() => {
@@ -122,7 +124,9 @@ export default function ClientProfile() {
         city: "",
         state: "",
         zip_code: "",
-        accepts_marketing: Boolean((clientData as any).marketing_whatsapp_opt_in)
+        accepts_marketing: Boolean((clientData as any).marketing_whatsapp_opt_in),
+        email_transactional: Boolean((clientData as any).email_transactional_opt_in),
+        email_marketing: Boolean((clientData as any).email_marketing_opt_in)
       });
     } catch (error) {
       console.error("Error fetching data:", error);
@@ -172,7 +176,10 @@ export default function ClientProfile() {
           cpf: cleanedCpf,
           birth_date: (() => { const m=formData.birth_date.match(/^(\d{2})\/(\d{2})\/(\d{4})$/); return m ? `${m[3]}-${m[2]}-${m[1]}` : null; })(),
           marketing_whatsapp_opt_in: formData.accepts_marketing,
-          marketing_whatsapp_opt_in_at: formData.accepts_marketing ? ((client as any).marketing_whatsapp_opt_in && (client as any).marketing_whatsapp_opt_in_at ? (client as any).marketing_whatsapp_opt_in_at : new Date().toISOString()) : null
+          marketing_whatsapp_opt_in_at: formData.accepts_marketing ? ((client as any).marketing_whatsapp_opt_in && (client as any).marketing_whatsapp_opt_in_at ? (client as any).marketing_whatsapp_opt_in_at : new Date().toISOString()) : null,
+          email_transactional_opt_in: formData.email_transactional,
+          email_marketing_opt_in: formData.email_marketing,
+          email_opt_in_at: (formData.email_transactional || formData.email_marketing) ? new Date().toISOString() : null
         })
         .eq('id', client.id);
 
@@ -484,13 +491,29 @@ export default function ClientProfile() {
                   <CardContent className="p-6">
                     <div className="flex items-center justify-between">
                       <div className="space-y-1">
-                        <h4 className="font-bold">Comunicações de Marketing</h4>
-                        <p className="text-sm text-muted-foreground">Receba ofertas e campanhas da empresa no WhatsApp. Desligado, você só recebe avisos do seu agendamento.</p>
+                        <h4 className="font-bold">Marketing no WhatsApp</h4>
+                        <p className="text-sm text-muted-foreground">Campanhas e ofertas no WhatsApp. Avisos do agendamento no WhatsApp são obrigatórios e continuam mesmo desligado.</p>
                       </div>
                       <Switch
                         checked={formData.accepts_marketing}
                         onCheckedChange={(checked) => setFormData(prev => ({ ...prev, accepts_marketing: checked }))}
                       />
+                    </div>
+                    <div className="flex items-center justify-between mt-6">
+                      <div className="space-y-1">
+                        <h4 className="font-bold">E-mail do agendamento</h4>
+                        <p className="text-sm text-muted-foreground">Confirmação e lembrete por e-mail. Opcional: desligado, você recebe só pelo WhatsApp.</p>
+                      </div>
+                      <Switch checked={formData.email_transactional}
+                        onCheckedChange={(checked) => setFormData(prev => ({ ...prev, email_transactional: checked }))} />
+                    </div>
+                    <div className="flex items-center justify-between mt-6">
+                      <div className="space-y-1">
+                        <h4 className="font-bold">Marketing por e-mail</h4>
+                        <p className="text-sm text-muted-foreground">Campanhas e ofertas por e-mail, aceite separado do e-mail do agendamento.</p>
+                      </div>
+                      <Switch checked={formData.email_marketing}
+                        onCheckedChange={(checked) => setFormData(prev => ({ ...prev, email_marketing: checked }))} />
                     </div>
                   </CardContent>
                 </Card>

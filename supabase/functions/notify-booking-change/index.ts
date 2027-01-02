@@ -8,6 +8,23 @@
 // verify_jwt = false (validamos manualmente; aceita chamadas autenticadas do app)
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 
+
+// Gate e-mail transacional: aceite do cliente + adicional Zailom
+// (provedor proprio sai pela company-email). WhatsApp obrigatorio
+// nao passa por aqui.
+async function reserveTransactionalEmail(db:any,companyId:string,email:string){
+ const to=String(email??"").toLowerCase();
+ const {data:cli}=await db.from("clients").select("email_transactional_opt_in").eq("company_id",companyId).ilike("email",to).maybeSingle();
+ let opted=!!cli?.email_transactional_opt_in;
+ if(!opted){const {data:pref}=await db.from("client_communication_preferences").select("email_transactional_opt_in").eq("company_id",companyId).eq("email",to).maybeSingle();opted=!!pref?.email_transactional_opt_in;}
+ if(!opted)return{allowed:false,reason:"email_optin_required"};
+ const {data:s}=await db.from("company_email_settings").select("provider_mode").eq("company_id",companyId).maybeSingle();
+ if(s&&s.provider_mode!=="platform")return{allowed:false,reason:"own_provider_via_company_email"};
+ const {data:quota,error}=await db.rpc("reserve_email_send",{p_company:companyId,p_kind:"transactional",p_own_provider:false});
+ if(error||!quota?.allowed)return{allowed:false,reason:quota?.reason??"quota_check_failed"};
+ return{allowed:true,quota};
+}
+
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -559,6 +576,8 @@ Deno.serve(async (req) => {
         emailResult = { via: "email", ok: false, error: "no_client_email" };
       } else if (!resendKey) {
         emailResult = { via: "email", ok: false, error: "resend_not_configured" };
+      } else if (!(await reserveTransactionalEmail(admin, c.company_id, clientEmail)).allowed) {
+        emailResult = { via: "email", ok: false, error: "email_optin_or_addon_required" };
       } else {
         try {
           const emailRes = await fetch("https://api.resend.com/emails", {

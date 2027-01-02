@@ -211,6 +211,7 @@ serve(async (req) => {
           subscriptionInvoiceId ?? (data as any)?.invoice_id ?? null;
         if (invoiceIdForChange) {
           await supabaseClient.rpc('apply_paid_plan_change', { _invoice_id: invoiceIdForChange });
+          await supabaseClient.rpc('apply_paid_email_addon', { _invoice_id: invoiceIdForChange });
           // Upgrade pago via PIX: recorrencia Asaas passa ao novo valor/ciclo.
           try {
             const { data: inv } = await supabaseClient.from('company_invoices')

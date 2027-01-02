@@ -1,6 +1,23 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+
+// Gate e-mail transacional: aceite do cliente + adicional Zailom
+// (provedor proprio sai pela company-email). WhatsApp obrigatorio
+// nao passa por aqui.
+async function reserveTransactionalEmail(db:any,companyId:string,email:string){
+ const to=String(email??"").toLowerCase();
+ const {data:cli}=await db.from("clients").select("email_transactional_opt_in").eq("company_id",companyId).ilike("email",to).maybeSingle();
+ let opted=!!cli?.email_transactional_opt_in;
+ if(!opted){const {data:pref}=await db.from("client_communication_preferences").select("email_transactional_opt_in").eq("company_id",companyId).eq("email",to).maybeSingle();opted=!!pref?.email_transactional_opt_in;}
+ if(!opted)return{allowed:false,reason:"email_optin_required"};
+ const {data:s}=await db.from("company_email_settings").select("provider_mode").eq("company_id",companyId).maybeSingle();
+ if(s&&s.provider_mode!=="platform")return{allowed:false,reason:"own_provider_via_company_email"};
+ const {data:quota,error}=await db.rpc("reserve_email_send",{p_company:companyId,p_kind:"transactional",p_own_provider:false});
+ if(error||!quota?.allowed)return{allowed:false,reason:quota?.reason??"quota_check_failed"};
+ return{allowed:true,quota};
+}
+
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -210,6 +227,12 @@ serve(async (req) => {
       const attendanceCode = typeof resolved === "string" && resolved ? resolved : null;
       if (!attendanceCode) {
         return new Response(JSON.stringify({ ok: false, skipped: "code_unavailable" }), {
+          status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      const gate = await reserveTransactionalEmail(supabaseClient, booking.company_id, clientEmail);
+      if (!gate.allowed) {
+        return new Response(JSON.stringify({ ok: false, skipped: gate.reason }), {
           status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
       }

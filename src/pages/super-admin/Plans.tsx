@@ -5,7 +5,9 @@ import { BookingLogo } from "@/components/BookingLogo";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { CreditCard, Pencil, Infinity as InfinityIcon } from "lucide-react";
+import { CreditCard, Pencil, Infinity as InfinityIcon, Mail } from "lucide-react";
+import { Button as Btn } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { supabase } from "@/lib/supabaseClient";
 import { PlanEditDialog, type PlanLimitRow } from "@/components/admin/PlanEditDialog";
 
@@ -19,11 +21,14 @@ export default function SuperAdminPlans() {
   const [editing, setEditing] = useState<PlanLimitRow | null>(null);
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [tiers, setTiers] = useState<any[]>([]);
 
   const load = useCallback(async () => {
     setLoading(true);
     const { data } = await supabase.from("plan_limits").select("*").order("max_employees");
     setPlans((data ?? []) as PlanLimitRow[]);
+    const { data: t } = await supabase.from("email_addon_tiers").select("*").order("sort_order");
+    setTiers(t ?? []);
     setLoading(false);
   }, []);
 
@@ -90,8 +95,6 @@ export default function SuperAdminPlans() {
                           <LimitLine label="Mensagens / mes" v={p.max_chatbot_messages} />
                           <LimitLine label="Integracoes" v={p.max_integrations} />
                           <LimitLine label="Instancias WhatsApp" v={p.max_whatsapp_instances} />
-                          <LimitLine label="E-mails transacionais / mes" v={p.email_transactional_month} />
-                          <LimitLine label="E-mails marketing / mes" v={p.email_marketing_month} />
                         </CardContent>
                       </Card>
                     ))}
@@ -103,6 +106,28 @@ export default function SuperAdminPlans() {
         </SidebarInset>
       </div>
 
+      <div className="px-4 lg:px-8 pb-8 max-w-7xl mx-auto">
+        <Card className="card-glow bg-card/50 backdrop-blur-sm border-primary/20">
+          <CardHeader><CardTitle className="flex items-center gap-2"><Mail className="w-5 h-5 text-primary" /> Adicional de e-mail Zailom</CardTitle>
+          <CardDescription>Faixas opcionais para qualquer plano. Preco em R$/mes; cotas renovam no aniversario mensal.</CardDescription></CardHeader>
+          <CardContent className="grid md:grid-cols-3 gap-6">
+            {tiers.map((t) => (
+              <div key={t.id} className="rounded-lg border border-primary/10 p-4 space-y-3">
+                <p className="font-bold">{t.name}</p>
+                {([["price_cents","Preco (R$)",100],["transactional_month","Confirmacoes/lembretes/mes",1],["marketing_month","Marketing/mes",1],["extra_package_size","Pacote extra (e-mails)",1],["extra_package_price_cents","Pacote extra (R$)",100]] as any[]).map(([k,label,div]) => (
+                  <label key={k} className="block text-sm"><span className="text-muted-foreground">{label}</span>
+                    <Input type="number" step={div===100?"0.01":"1"} value={t[k]/div}
+                      onChange={(e)=>setTiers(tiers.map((x)=>x.id===t.id?{...x,[k]:Math.round(Number(e.target.value)*div)}:x))} /></label>
+                ))}
+                <Btn size="sm" onClick={async()=>{ await supabase.from("email_addon_tiers").update({
+                  price_cents:t.price_cents,transactional_month:t.transactional_month,marketing_month:t.marketing_month,
+                  extra_package_size:t.extra_package_size,extra_package_price_cents:t.extra_package_price_cents,
+                  updated_at:new Date().toISOString()}).eq("id",t.id); load(); }}>Salvar faixa</Btn>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      </div>
       <PlanEditDialog plan={editing} open={open} onOpenChange={setOpen} onSaved={load} />
     </SidebarProvider>
   );

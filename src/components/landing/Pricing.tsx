@@ -27,6 +27,7 @@ export function Pricing() {
   const [plans, setPlans] = useState<Plan[]>([]);
   const [billingPeriod, setBillingPeriod] = useState<'monthly' | 'quarterly' | 'annual'>('monthly');
   const [loading, setLoading] = useState(true);
+  const [emailTiers, setEmailTiers] = useState<any[]>([]);
 
   useEffect(() => {
     fetchPlans();
@@ -49,8 +50,7 @@ export function Pricing() {
             '1 Chatbot básico',
             '1 conexão para whatsapp',
             '700 Mensagens por mes',
-            '500 e-mails transacionais/mes + 100 de marketing',
-            'Provedor de e-mail proprio sem taxa extra',
+            'E-mail: provedor proprio sem taxa, ou adicional Zailom opcional',
             'Suporte por email'
           ] 
         },
@@ -68,8 +68,7 @@ export function Pricing() {
             '3 Chatbots inclusos',
             '3 conexões para whatsapp',
             '5.000 Mensagens por mes',
-            '2.000 e-mails transacionais/mes + 1.000 de marketing',
-            'Provedor de e-mail proprio sem taxa extra',
+            'E-mail: provedor proprio sem taxa, ou adicional Zailom opcional',
             'Relatórios avançados',
             'Suporte prioritário'
           ] 
@@ -88,10 +87,8 @@ export function Pricing() {
             'Chatbots Ilimitados',
             'Conexões para whatsapp Ilimitadas',
             'Mensagens por mes Ilimitadas',
-            '10.000 e-mails transacionais/mes + 5.000 de marketing',
-            'Provedor de e-mail proprio sem taxa extra',
-            'API Completa',
-            'Gerente de conta dedicado'
+            'E-mail: provedor proprio sem taxa, ou adicional Zailom opcional',
+            'API Completa'
           ] 
         },
       ];
@@ -109,10 +106,12 @@ export function Pricing() {
       if (!error && data && data.length > 0) {
         const parsedPlans = data.map(plan => ({
           ...plan,
-          features: Array.isArray(plan.features) ? plan.features : JSON.parse(plan.features as string || '[]')
+          features: (Array.isArray(plan.features) ? plan.features : JSON.parse(plan.features as string || '[]')).filter((f: string) => !/gerente de conta/i.test(f) && !/e-?mails? transacion/i.test(f))
         }));
         setPlans(parsedPlans);
       }
+      const { data: tiers } = await supabase.from('email_addon_tiers').select('*').eq('is_active', true).order('sort_order');
+      if (tiers?.length) setEmailTiers(tiers);
     } catch (error) {
       console.error('Error fetching plans:', error);
     } finally {
@@ -218,6 +217,14 @@ export function Pricing() {
             })}
           </div>
         )}
+        <div className="mt-10 rounded-2xl border border-primary/20 bg-card/40 p-6 text-center">
+          <h3 className="text-xl font-bold mb-2">E-mail pelo provedor Zailom: adicional opcional</h3>
+          <p className="text-muted-foreground text-sm max-w-3xl mx-auto">
+            {emailTiers.length ? emailTiers.map((t: any) => `${t.name} ${(t.price_cents/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'})}/mês (${t.transactional_month.toLocaleString('pt-BR')} confirmações/lembretes + ${t.marketing_month.toLocaleString('pt-BR')} marketing)`).join(' · ') : 'A partir de R$ 19/mês'}
+            . Qualquer plano pode contratar qualquer faixa. Com seu provedor próprio, sem taxa e sem cota.
+            E-mail só vai para cliente que optou por receber; a confirmação por WhatsApp continua obrigatória quando configurada.
+          </p>
+        </div>
       </div>
     </section>
   );
