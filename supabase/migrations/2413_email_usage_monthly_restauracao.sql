@@ -9,6 +9,10 @@
 -- Gatilhos), sem inventar uso: nenhuma linha de uso e semeada.
 -- email_send_log ganha recipient_email, coluna que company-email
 -- grava e a 2357 nao criava.
+-- Banco com schema antigo divergente (tabelas ja existentes sem as
+-- colunas novas): os ADD COLUMN IF NOT EXISTS abaixo alinham cada
+-- tabela antes dos grants, sem apagar nem renomear nada. Foram os
+-- ajustes necessarios na aplicacao no vivo em 02/01/2027.
 BEGIN;
 
 -- Colunas de cota no plan_limits (padrao 2357), se faltarem.
@@ -28,6 +32,13 @@ CREATE TABLE IF NOT EXISTS public.company_email_settings(
  overage_authorized boolean NOT NULL DEFAULT false,
  email_credits int NOT NULL DEFAULT 0 CHECK(email_credits>=0),
  verified_at timestamptz, updated_at timestamptz NOT NULL DEFAULT now());
+ALTER TABLE public.company_email_settings
+ ADD COLUMN IF NOT EXISTS provider_name text,
+ ADD COLUMN IF NOT EXISTS smtp_user text,
+ ADD COLUMN IF NOT EXISTS secret_hint text,
+ ADD COLUMN IF NOT EXISTS overage_authorized boolean NOT NULL DEFAULT false,
+ ADD COLUMN IF NOT EXISTS email_credits int NOT NULL DEFAULT 0 CHECK(email_credits>=0),
+ ADD COLUMN IF NOT EXISTS verified_at timestamptz;
 
 -- Uso mensal por empresa/tipo: month e a chave do ciclo (2412 grava
 -- a data de inicio do ciclo mensal; reserve_email_send idem).
@@ -60,6 +71,12 @@ CREATE TABLE IF NOT EXISTS public.email_triggers(
  enabled boolean NOT NULL DEFAULT true, hours_before int NOT NULL DEFAULT 24,
  days_after int NOT NULL DEFAULT 30, subject text, body text,
  PRIMARY KEY(company_id,trigger_key));
+ALTER TABLE public.email_triggers
+ ADD COLUMN IF NOT EXISTS trigger_key text CHECK(trigger_key IN('confirmation','reminder','birthday','return','post_service')),
+ ADD COLUMN IF NOT EXISTS hours_before int NOT NULL DEFAULT 24,
+ ADD COLUMN IF NOT EXISTS days_after int NOT NULL DEFAULT 30,
+ ADD COLUMN IF NOT EXISTS subject text,
+ ADD COLUMN IF NOT EXISTS body text;
 
 CREATE TABLE IF NOT EXISTS public.email_campaigns(
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -67,12 +84,16 @@ CREATE TABLE IF NOT EXISTS public.email_campaigns(
  name text NOT NULL, subject text NOT NULL, body text NOT NULL,
  status text NOT NULL DEFAULT 'draft' CHECK(status IN('draft','sending','sent','failed')),
  sent_count int NOT NULL DEFAULT 0, created_at timestamptz NOT NULL DEFAULT now(), sent_at timestamptz);
+ALTER TABLE public.email_campaigns
+ ADD COLUMN IF NOT EXISTS body text;
 
 CREATE TABLE IF NOT EXISTS public.email_optins(
  company_id uuid NOT NULL REFERENCES public.companies(id) ON DELETE CASCADE,
  email text NOT NULL, name text, opted_in boolean NOT NULL DEFAULT true,
  source text, updated_at timestamptz NOT NULL DEFAULT now(),
  PRIMARY KEY(company_id,email));
+ALTER TABLE public.email_optins
+ ADD COLUMN IF NOT EXISTS name text;
 
 ALTER TABLE public.company_email_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.email_usage_monthly ENABLE ROW LEVEL SECURITY;
