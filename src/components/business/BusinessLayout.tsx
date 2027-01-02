@@ -168,6 +168,21 @@ export function BusinessLayout({
   useEffect(() => {
     applyTheme(getInitialTheme("admin"));
   }, []);
+
+  // Ao entrar no painel, pede ao servidor para emitir os alertas de
+  // cota do plano (80%/100%) uma única vez por empresa montada.
+  // Silencioso em erro: alerta nunca pode travar o painel.
+  const quotaAlertsEmittedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!companyId || quotaAlertsEmittedRef.current === companyId) return;
+    quotaAlertsEmittedRef.current = companyId;
+    supabase
+      .rpc("emit_plan_quota_alerts", { _company_id: companyId })
+      .then(
+        () => {},
+        () => {}
+      );
+  }, [companyId]);
   const [copied, setCopied] = useState(false);
   const [publicUrl, setPublicUrl] = useState(`https://booking.zailom.com/${companySlug}`);
 

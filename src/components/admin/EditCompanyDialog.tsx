@@ -18,7 +18,7 @@ import { supabase } from "@/lib/supabaseClient";
 import { syncBuilderPlan } from "@/lib/syncBuilderPlan";
 import { useToast } from "@/hooks/use-toast";
 import { Calculator, Percent, AlertTriangle, X, ArrowRightCircle, CalendarClock, MessageSquare } from "lucide-react";
-import { calculateSubscriptionChange, type BillingPeriod, formatBRL, periodLabel } from "@/lib/proration";
+import { calculateSubscriptionChange, type BillingPeriod, formatBRL, periodLabel, planPricesFromRow } from "@/lib/proration";
 import { CompanyCreditsPanel } from "./CompanyCreditsPanel";
 import { CompanyInvoiceManagement } from "./CompanyInvoiceManagement";
 import { getEdgeFunctionUrl } from "@/lib/supabaseHelpers";
@@ -159,16 +159,17 @@ export function EditCompanyDialog({ company, open, onOpenChange, onSuccess }: Ed
       .eq('is_active', true);
     
     if (data && data.length > 0) {
-      // Merging database data with dummy data to ensure values are correct even if DB is outdated
+      // Fonte canônica é subscription_plans; os valores locais só
+      // preenchem preço ausente/zerado no banco, nunca sobrescrevem.
       const updatedPlans = data.map(dbPlan => {
         const dummy = dummyPlans.find(d => d.name.toLowerCase() === dbPlan.name.toLowerCase());
         if (dummy) {
-          return { 
-            ...dbPlan, 
-            monthly_price: dummy.monthly_price,
-            quarterly_price: dummy.quarterly_price,
-            annual_price: dummy.annual_price,
-            id: dbPlan.id 
+          return {
+            ...dbPlan,
+            monthly_price: Number(dbPlan.monthly_price) > 0 ? dbPlan.monthly_price : dummy.monthly_price,
+            quarterly_price: Number(dbPlan.quarterly_price) > 0 ? dbPlan.quarterly_price : dummy.quarterly_price,
+            annual_price: Number(dbPlan.annual_price) > 0 ? dbPlan.annual_price : dummy.annual_price,
+            id: dbPlan.id
           };
         }
         return dbPlan;
@@ -307,13 +308,22 @@ export function EditCompanyDialog({ company, open, onOpenChange, onSuccess }: Ed
     
     const nextBillingDate = subscription.next_billing_date ? new Date(subscription.next_billing_date) : new Date(Date.now() + 30 * 86400000);
 
+    // calculateSubscriptionChange espera o nome do plano
+    // (starter/professional/enterprise), não o UUID: com UUID o
+    // nível caía em 0 e a prévia mostrava sempre R$ 0.
+    const currentPlan = plans.find(p => p.id === subscription.plan_id);
+    const newPlan = plans.find(p => p.id === selectedPlanId);
     return calculateSubscriptionChange(
-      subscription.plan_id,
+      currentPlan?.name.toLowerCase() || "",
       (subscription.billing_period as BillingPeriod) || "monthly",
       nextBillingDate,
-      selectedPlanId,
+      newPlan?.name.toLowerCase() || "",
       billingPeriod as BillingPeriod,
-      new Date()
+      new Date(),
+      {
+        current: planPricesFromRow(currentPlan),
+        new: planPricesFromRow(newPlan),
+      }
     );
   })();
 
@@ -643,41 +653,62 @@ export function EditCompanyDialog({ company, open, onOpenChange, onSuccess }: Ed
           </div>
           {selectedPlanId && (
             <p className="text-xs text-muted-foreground -mt-2">
-              Valor base ({getPeriodLabel(billingPeriod)}): {formatPrice(getCurrentPlanPrice())}. Alterações aplicam-se imediatamente.
+              Valor base ({getPeriodLabel(billingPeriod)}): {formatPrice(getCurrentPlanPrice())}. Upgrade vale já; redução de plano/ciclo vale na renovação.
             </p>
           )}
 
-          {/* Preview de alteração temporal */}
+          {/* Prévia da troca com a conta aberta */}
           {proration && (
             <Card className="border-primary/20 bg-primary/5">
               <CardContent className="pt-4 space-y-3 text-sm">
                 <div className="flex items-center gap-2 font-semibold text-primary">
-                  <ArrowRightCircle className="w-4 h-4" /> 
-                  {proration.changeType === "plan_upgrade" && "Upgrade de Plano"}
-                  {proration.changeType === "plan_downgrade" && "Downgrade de Plano"}
-                  {proration.changeType === "cycle_change" && "Mudança de Ciclo"}
-                  {proration.changeType === "upgrade_with_cycle_change" && "Upgrade + Mudança de Ciclo"}
-                </div>
-                
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="space-y-1">
-                    <p className="text-[10px] uppercase text-muted-foreground font-bold">Data Efetiva</p>
-                    <p className="font-medium">{new Date(proration.effectiveDate).toLocaleDateString("pt-BR")}</p>
-                  </div>
-                  <div className="space-y-1">
-                    <p className="text-[10px] uppercase text-muted-foreground font-bold">Upgrade Proporcional</p>
-                    <p className="font-medium text-green-600">{formatBRL(proration.upgradeAmount)}</p>
-                  </div>
-                  <div className="space-y-1">
-                    <p className="text-[10px] uppercase text-muted-foreground font-bold">Dias restantes</p>
-                    <p className="font-medium">{proration.remainingDays} dias</p>
-                  </div>
+                  <ArrowRightCircle className="w-4 h-4" />
+                  {proration.changeKind === "same_cycle_upgrade" && "Upgrade no mesmo ciclo (imediato)"}
+                  {proration.changeKind === "cycle_upgrade" && "Ciclo maior (imediato, com crédito)"}
+                  {proration.changeKind === "scheduled_downgrade" && "Troca agendada para a renovação"}
+                  {proration.changeKind === "none" && "Sem alteração"}
                 </div>
 
+                <div className="space-y-1.5 text-xs">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-muted-foreground">Preço do novo plano ({getPeriodLabel(billingPeriod)}):</span>
+                    <span className="font-medium">{formatBRL(proration.newPrice)}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-muted-foreground">Dias do ciclo atual:</span>
+                    <span className="font-medium">{proration.usedDays} usados / {proration.remainingDays} restantes</span>
+                  </div>
+                  {proration.changeKind === "cycle_upgrade" && (
+                    <div className="flex justify-between gap-2">
+                      <span className="text-muted-foreground">Crédito dos dias não usados:</span>
+                      <span className="font-medium text-green-600">− {formatBRL(proration.creditAmount)}</span>
+                    </div>
+                  )}
+                  {proration.changeKind === "same_cycle_upgrade" && (
+                    <div className="flex justify-between gap-2">
+                      <span className="text-muted-foreground">Diferença proporcional aos dias restantes:</span>
+                      <span className="font-medium">{formatBRL(proration.amountDue)}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between gap-2 border-t border-primary/10 pt-1.5">
+                    <span className="text-muted-foreground font-semibold">Total a pagar agora:</span>
+                    <span className="font-bold text-green-600">{formatBRL(proration.amountDue)}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-muted-foreground">
+                      {proration.changeKind === "scheduled_downgrade" ? "Vale na renovação em:" : "Novo vencimento:"}
+                    </span>
+                    <span className="font-medium">{new Date(proration.newNextBillingDate).toLocaleDateString("pt-BR")}</span>
+                  </div>
+                </div>
 
                 <div className="pt-2 border-t border-primary/10">
                   <p className="text-xs text-muted-foreground">
-                    O acesso pago atual será mantido integralmente. O novo plano/ciclo entrará em vigor para fins de cobrança apenas na data indicada acima.
+                    {proration.changeKind === "scheduled_downgrade"
+                      ? "A troca só vale na renovação: até lá o plano atual continua, sem devolução do que já foi pago e sem corte de acesso."
+                      : proration.changeKind === "cycle_upgrade"
+                        ? "O ciclo novo começa hoje já com o crédito abatido; o próximo vencimento é o indicado acima."
+                        : "O upgrade vale já e o vencimento continua o mesmo; paga-se só a diferença dos dias restantes."}
                   </p>
                 </div>
               </CardContent>

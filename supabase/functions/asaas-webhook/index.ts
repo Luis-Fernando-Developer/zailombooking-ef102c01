@@ -1,6 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
-import { pauseRecurrenceAndDeleteFuture, reactivateRecurrence } from '../_shared/asaas-recurrence.ts'
+import { pauseRecurrenceAndDeleteFuture, reactivateRecurrence, listSubscriptionPayments, asaasReq } from '../_shared/asaas-recurrence.ts'
 
 async function getGatewayConfig(
   adminClient: any,
@@ -222,9 +222,25 @@ serve(async (req) => {
               if (key && subRow?.asaas_subscription_id) {
                 const sandbox = key.includes('hmlg') || !key.startsWith('$aact_');
                 const cycle = { monthly:'MONTHLY', quarterly:'QUARTERLY', annual:'YEARLY' }[inv.metadata.billing_period ?? 'monthly'];
+                // cycle_upgrade: ciclo novo comeca no pagamento, entao a
+                // recorrencia passa a vencer no novo vencimento.
+                const isCycleUpgrade = inv.metadata.change_kind === 'cycle_upgrade';
+                const nextDueDate = isCycleUpgrade && inv.metadata.new_next_billing_date
+                  ? String(inv.metadata.new_next_billing_date).slice(0,10) : undefined;
                 await fetch(`${sandbox?'https://sandbox.asaas.com/api/v3':'https://www.asaas.com/api/v3'}/subscriptions/${subRow.asaas_subscription_id}`,
                   { method:'PUT', headers:{access_token:key,'Content-Type':'application/json'},
-                    body: JSON.stringify({ value:Number(inv.metadata.new_price), cycle, updatePendingPayments:false }) });
+                    body: JSON.stringify({ value:Number(inv.metadata.new_price), cycle, updatePendingPayments:false,
+                      ...(nextDueDate ? { nextDueDate } : {}) }) });
+                if (isCycleUpgrade) {
+                  // Pendente da recorrencia e do ciclo antigo: exclui no
+                  // Asaas p/ nao duplicar (vencida nunca e apagada).
+                  const payments = await listSubscriptionPayments(key, subRow.asaas_subscription_id);
+                  for (const pay of payments) {
+                    if (String(pay.status).toUpperCase() === 'PENDING') {
+                      await asaasReq(key, `/payments/${pay.id}`, { method:'DELETE' });
+                    }
+                  }
+                }
               }
             }
           } catch (e) { console.error('[ASAAS_WEBHOOK] sync recorrencia:', (e as Error).message); }

@@ -63,8 +63,21 @@ import {
   calculateSubscriptionChange,
   formatBRL,
   periodLabel,
-  PLAN_PRICES,
+  planPricesFromRow,
+  type BillingPeriod,
 } from "@/lib/proration";
+import {
+  fetchPlanQuotaUsage,
+  type PlanQuotaUsage,
+} from "@/hooks/usePlanLimits";
+
+/** Preço do plano no ciclo, direto da linha de subscription_plans. */
+function priceOfPlan(plan: Plan | undefined, period: string): number {
+  if (!plan) return 0;
+  if (period === "annual") return Number(plan.annual_price) || 0;
+  if (period === "quarterly") return Number(plan.quarterly_price) || 0;
+  return Number(plan.monthly_price) || 0;
+}
 
 type Plan = {
   id: string;
@@ -143,6 +156,9 @@ export default function BillingManagement() {
   const [methods, setMethods] = useState<PaymentMethod[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [limits, setLimits] = useState<Limits | null>(null);
+  // Cotas de todos os recursos numa chamada só (plan_quota_usage).
+  // null = RPC ausente/falhou: os cards caem no caminho antigo.
+  const [quotaUsage, setQuotaUsage] = useState<PlanQuotaUsage[] | null>(null);
 
   const [changePlanOpen, setChangePlanOpen] = useState(false);
   const [selectedPlan, setSelectedPlan] = useState<string>("");
@@ -269,6 +285,7 @@ export default function BillingManagement() {
         { data: plans },
         { data: pm },
         { data: inv },
+        quotas,
       ] = await Promise.all([
         supabase
           .from("company_subscriptions")
@@ -294,7 +311,11 @@ export default function BillingManagement() {
           .eq("company_id", comp.id)
           .order("due_date", { ascending: false })
           .limit(50),
+
+        fetchPlanQuotaUsage(comp.id),
       ]);
+
+      setQuotaUsage(quotas);
 
       setSubscription(sub as any);
       setAllPlans((plans as any) || []);
@@ -585,6 +606,9 @@ export default function BillingManagement() {
       const nextDate = formatDate(
         result.next_billing_date
       );
+      const changeAmount = Number(
+        result.amount_due ?? result.proration_amount ?? result.amount ?? 0
+      );
 
       if (
         result?.immediate &&
@@ -593,11 +617,11 @@ export default function BillingManagement() {
         toast({
           title: "Upgrade aplicado",
           description:
-            result.proration_amount
-              ? `Cobrança de proração de ${formatBRL(
-                  result.proration_amount
-                )} confirmada no cartão.`
-              : "Novo plano já está ativo.",
+            changeAmount > 0
+              ? `Valor da troca de plano de ${formatBRL(
+                  changeAmount
+                )} confirmado no cartão. Novo plano já está ativo.`
+              : "Novo plano já está ativo, sem valor a pagar agora.",
         });
       } else if (
         result?.immediate &&
@@ -608,8 +632,7 @@ export default function BillingManagement() {
 
         setPixInvoice({
           id: invoiceId,
-          amount:
-            result.proration_amount,
+          amount: changeAmount,
           status: "pending",
           billing_type: "PIX",
           due_date:
@@ -619,7 +642,7 @@ export default function BillingManagement() {
             result.invoice_url ?? null,
           bank_slip_url: null,
           description:
-            "Proração do upgrade de plano",
+            "Valor da troca de plano",
           pix_payload:
             result.pix_payload,
           pix_qr_code:
@@ -634,15 +657,15 @@ export default function BillingManagement() {
 
         toast({
           title:
-            "Pague a proração para ativar",
-          description: `O upgrade é liberado assim que o PIX de ${formatBRL(
-            result.proration_amount
+            "Pague o valor da troca para ativar",
+          description: `A troca de plano é liberada assim que o PIX de ${formatBRL(
+            changeAmount
           )} for confirmado.`,
         });
       } else {
         toast({
           title: "Alteração agendada",
-          description: `O novo plano será aplicado após o término do período atual. Próxima cobrança: ${nextDate}`,
+          description: `Sem cobrança agora e sem devolução: o novo plano vale na renovação, em ${nextDate}. Até lá, o plano atual continua.`,
         });
       }
 
@@ -1012,103 +1035,64 @@ export default function BillingManagement() {
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                    <LimitCard
-                      label="Mensagens"
-                      value={
-                        limits?.max_chatbot_messages ??
-                        null
+                    {(() => {
+                      // Uma chamada (plan_quota_usage) alimenta todos os
+                      // cards; sem a RPC, cada card busca o uso antigo.
+                      const quotaFor = (resource: string) =>
+                        quotaUsage?.find((q) => q.resource === resource) ??
+                        (resource === "services"
+                          ? quotaUsage?.find((q) => q.resource === "combos")
+                          : undefined);
+                      const cards: {
+                        label: string;
+                        resource: string;
+                        fallbackLimit: number | null;
+                      }[] = [
+                        { label: "Mensagens do chatbot", resource: "chatbot_messages", fallbackLimit: limits?.max_chatbot_messages ?? null },
+                        { label: "Funcionários", resource: "employees", fallbackLimit: limits?.max_employees ?? null },
+                        { label: "Serviços/combos", resource: "services", fallbackLimit: limits?.max_services ?? null },
+                        { label: "Chatbots", resource: "chatbots", fallbackLimit: limits?.max_chatbots ?? null },
+                        { label: "Instâncias WhatsApp", resource: "whatsapp_instances", fallbackLimit: limits?.max_whatsapp_instances ?? null },
+                        { label: "Agendamentos/mês", resource: "bookings_month", fallbackLimit: limits?.max_bookings_month ?? null },
+                        { label: "Integrações", resource: "integrations", fallbackLimit: limits?.max_integrations ?? null },
+                      ];
+                      // E-mail só aparece com a cota vinda da RPC.
+                      if (quotaFor("email_transactional")) {
+                        cards.push({ label: "E-mail transacional", resource: "email_transactional", fallbackLimit: null });
                       }
-                      icon={
-                        <MessageSquare className="w-4 h-4 text-green-500" />
+                      if (quotaFor("email_marketing")) {
+                        cards.push({ label: "E-mail marketing", resource: "email_marketing", fallbackLimit: null });
                       }
-                      companyId={
-                        company?.id
+                      if (
+                        quotaFor("email") &&
+                        !quotaFor("email_transactional") &&
+                        !quotaFor("email_marketing")
+                      ) {
+                        cards.push({ label: "E-mail", resource: "email", fallbackLimit: null });
                       }
-                    />
-
-                    <LimitCard
-                      label="Funcionários"
-                      value={
-                        limits?.max_employees ??
-                        null
-                      }
-                      icon={
-                        <Check className="w-4 h-4 text-green-500" />
-                      }
-                      companyId={
-                        company?.id
-                      }
-                    />
-
-                    <LimitCard
-                      label="Serviços"
-                      value={
-                        limits?.max_services ??
-                        null
-                      }
-                      icon={
-                        <Check className="w-4 h-4 text-green-500" />
-                      }
-                      companyId={
-                        company?.id
-                      }
-                    />
-
-                    <LimitCard
-                      label="Chatbots"
-                      value={
-                        limits?.max_chatbots ??
-                        null
-                      }
-                      icon={
-                        <Check className="w-4 h-4 text-green-500" />
-                      }
-                      companyId={
-                        company?.id
-                      }
-                    />
-
-                    <LimitCard
-                      label="Instâncias"
-                      value={
-                        limits?.max_whatsapp_instances ??
-                        null
-                      }
-                      icon={
-                        <Check className="w-4 h-4 text-green-500" />
-                      }
-                      companyId={
-                        company?.id
-                      }
-                    />
-
-                    <LimitCard
-                      label="Agendamentos"
-                      value={
-                        limits?.max_bookings_month ??
-                        null
-                      }
-                      icon={
-                        <Check className="w-4 h-4 text-green-500" />
-                      }
-                      companyId={
-                        company?.id
-                      }
-                    />
-
-                    <LimitCard
-                      label="Integrações"
-                      value={
-                        limits?.max_integrations ??
-                        null
-                      }
-                      icon={
-                        <Check className="w-4 h-4 text-green-500" />
-                      }
-                      companyId={
-                        company?.id
-                      }
-                    />
+                      return cards.map((card) => {
+                        const quota = quotaFor(card.resource);
+                        return (
+                          <LimitCard
+                            key={card.resource}
+                            label={card.label}
+                            value={quota ? quota.limit : card.fallbackLimit}
+                            usage={quota ? quota.usage : null}
+                            percent={quota ? quota.percent : null}
+                            resetsAt={quota?.resetsAt ?? null}
+                            fallbackResource={quotaUsage === null ? card.resource : null}
+                            icon={
+                              card.resource === "chatbot_messages" ? (
+                                <MessageSquare className="w-4 h-4 text-green-500" />
+                              ) : (
+                                <Check className="w-4 h-4 text-green-500" />
+                              )
+                            }
+                            companyId={company?.id}
+                          />
+                        );
+                      });
+                    })()}
                   </div>
                 </div>
 
@@ -1609,28 +1593,9 @@ export default function BillingManagement() {
                       value={p.id}
                     >
                       {p.name} —{" "}
-                      {formatBRL(
-                        selectedPeriod ===
-                          "annual"
-                          ? PLAN_PRICES[
-                              p.name.toLowerCase()
-                            ]?.annual ||
-                              0
-                          : selectedPeriod ===
-                            "quarterly"
-                          ? PLAN_PRICES[
-                              p.name.toLowerCase()
-                            ]?.quarterly ||
-                              0
-                          : PLAN_PRICES[
-                              p.name.toLowerCase()
-                            ]?.monthly ||
-                            0
-                      )}
+                      {formatBRL(priceOfPlan(p, selectedPeriod))}
                       /
-                      {periodLabel(
-                        selectedPeriod
-                      )}
+                      {periodLabel(selectedPeriod)}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -1672,24 +1637,27 @@ export default function BillingManagement() {
               selectedPlan && (
                 <div className="bg-muted/50 rounded-lg p-3 space-y-2">
                   {(() => {
-                    const change =
-                      calculateSubscriptionChange(
-                        subscription.subscription_plans.name.toLowerCase(),
-                        subscription.billing_period as any,
-                        new Date(
-                          subscription.next_billing_date ||
-                            new Date()
+                    const newPlan = allPlans.find(
+                      (p) => p.id === selectedPlan
+                    );
+                    const change = calculateSubscriptionChange(
+                      subscription.subscription_plans.name.toLowerCase(),
+                      subscription.billing_period as BillingPeriod,
+                      new Date(
+                        subscription.next_billing_date || new Date()
+                      ),
+                      newPlan?.name.toLowerCase() || "",
+                      selectedPeriod as BillingPeriod,
+                      new Date(),
+                      {
+                        current: planPricesFromRow(
+                          subscription.subscription_plans
                         ),
-                        allPlans
-                          .find(
-                            (p) =>
-                              p.id ===
-                              selectedPlan
-                          )
-                          ?.name.toLowerCase() ||
-                          "",
-                        selectedPeriod as any
-                      );
+                        new: planPricesFromRow(newPlan),
+                      }
+                    );
+                    const scheduled =
+                      change.changeKind === "scheduled_downgrade";
 
                     return (
                       <>
@@ -1699,163 +1667,102 @@ export default function BillingManagement() {
                           ) : (
                             <Package className="w-4 h-4 text-amber-500" />
                           )}
-
-                          Informações da alteração
+                          {change.changeKind === "same_cycle_upgrade" &&
+                            "Upgrade no mesmo ciclo"}
+                          {change.changeKind === "cycle_upgrade" &&
+                            "Ciclo maior, com crédito dos dias não usados"}
+                          {scheduled && "Troca agendada para a renovação"}
+                          {change.changeKind === "none" &&
+                            "Você já está neste plano e ciclo"}
                         </h4>
 
                         <div className="space-y-1.5 text-xs">
-                          <div className="flex justify-between">
+                          <div className="flex justify-between gap-2">
                             <span className="text-muted-foreground">
-                              Tipo da alteração:
+                              Novo plano ({periodLabel(selectedPeriod)}):
                             </span>
-
-                            <span className="font-medium">
-                              {change.changeType ===
-                                "plan_upgrade" &&
-                                "Upgrade de Plano"}
-
-                              {change.changeType ===
-                                "plan_downgrade" &&
-                                "Downgrade Agendado"}
-
-                              {change.changeType ===
-                                "cycle_change" &&
-                                "Mudança de Ciclo Agendada"}
-
-                              {change.changeType ===
-                                "upgrade_with_cycle_change" &&
-                                "Upgrade Imediato + Ciclo Agendado"}
+                            <span className="font-medium text-right">
+                              {newPlan?.name} — {formatBRL(change.newPrice)}
                             </span>
                           </div>
 
-                          <div className="flex justify-between">
+                          <div className="flex justify-between gap-2">
                             <span className="text-muted-foreground">
-                              Dias restantes:
+                              Ciclo atual ({periodLabel(subscription.billing_period)}):
                             </span>
-
-                            <span className="font-medium">
-                              {change.remainingDays} dias
+                            <span className="font-medium text-right">
+                              {change.usedDays} dias usados /{" "}
+                              {change.remainingDays} dias restantes
                             </span>
                           </div>
 
-                          {change.upgradeAmount >
-                            0 && (
-                            <div className="flex justify-between border-t border-border/50 pt-2">
-                              <span className="text-muted-foreground font-semibold">
-                                Valor proporcional a
-                                pagar:
+                          {change.changeKind === "cycle_upgrade" && (
+                            <>
+                              <div className="flex justify-between gap-2">
+                                <span className="text-muted-foreground">
+                                  Preço do ciclo novo:
+                                </span>
+                                <span className="font-medium">
+                                  {formatBRL(change.newPrice)}
+                                </span>
+                              </div>
+                              <div className="flex justify-between gap-2">
+                                <span className="text-muted-foreground">
+                                  Crédito dos {change.remainingDays} dias não
+                                  usados do ciclo atual:
+                                </span>
+                                <span className="font-medium text-green-600">
+                                  − {formatBRL(change.creditAmount)}
+                                </span>
+                              </div>
+                            </>
+                          )}
+
+                          {change.changeKind === "same_cycle_upgrade" && (
+                            <div className="flex justify-between gap-2">
+                              <span className="text-muted-foreground">
+                                Diferença proporcional aos{" "}
+                                {change.remainingDays} dias restantes:
                               </span>
-
-                              <span className="font-bold text-green-600">
-                                {formatBRL(
-                                  change.upgradeAmount
-                                )}
+                              <span className="font-medium">
+                                {formatBRL(change.amountDue)}
                               </span>
                             </div>
                           )}
 
-                          <div className="flex justify-between">
-                            <span className="text-muted-foreground">
-                              Data da alteração:
+                          <div className="flex justify-between gap-2 border-t border-border/50 pt-2">
+                            <span className="text-muted-foreground font-semibold">
+                              Total a pagar agora:
                             </span>
+                            <span className="font-bold text-green-600">
+                              {formatBRL(change.amountDue)}
+                            </span>
+                          </div>
 
+                          <div className="flex justify-between gap-2">
+                            <span className="text-muted-foreground">
+                              {scheduled
+                                ? "A troca vale na renovação em:"
+                                : change.changeKind === "cycle_upgrade"
+                                  ? "Novo vencimento (ciclo novo a partir de hoje):"
+                                  : "Vencimento (continua o mesmo):"}
+                            </span>
                             <span className="font-medium">
                               {formatDate(
-                                change.effectiveDate.toISOString()
+                                change.newNextBillingDate.toISOString()
                               )}
                             </span>
                           </div>
                         </div>
 
-                        {(subscription.plan_id !==
-                          selectedPlan ||
-                          subscription.billing_period !==
-                            selectedPeriod) && (
-                          <div className="mt-3 p-2 rounded border border-blue-500/20 bg-blue-500/5 text-[11px] text-blue-700 leading-tight">
-                            <p className="font-semibold mb-1">
-                              Resumo do Ciclo:
-                            </p>
-
-                            <p>
-                              Atualmente em{" "}
-                              <strong>
-                                {periodLabel(
-                                  subscription.billing_period
-                                )}
-                              </strong>
-                              .
-
-                              {change.upgradeAmount >
-                                0 &&
-                                ` A diferença cobrada agora (${formatBRL(
-                                  change.upgradeAmount
-                                )}) refere-se ao upgrade proporcional.`}
-                            </p>
-
-                            <p className="mt-1">
-                              No próximo ciclo (
-                              {formatDate(
-                                change.effectiveDate.toISOString()
-                              )}
-                              ), você passará a
-                              ser cobrado o valor total
-                              de{" "}
-                              {formatBRL(
-                                selectedPeriod ===
-                                  "annual"
-                                  ? PLAN_PRICES[
-                                      allPlans.find(
-                                        (p) =>
-                                          p.id ===
-                                          selectedPlan
-                                      )?.name.toLowerCase() ||
-                                        ""
-                                    ]?.annual ||
-                                    0
-                                  : selectedPeriod ===
-                                    "quarterly"
-                                  ? PLAN_PRICES[
-                                      allPlans.find(
-                                        (p) =>
-                                          p.id ===
-                                          selectedPlan
-                                      )?.name.toLowerCase() ||
-                                        ""
-                                    ]?.quarterly ||
-                                    0
-                                  : PLAN_PRICES[
-                                      allPlans.find(
-                                        (p) =>
-                                          p.id ===
-                                          selectedPlan
-                                      )?.name.toLowerCase() ||
-                                        ""
-                                    ]?.monthly ||
-                                    0
-                              )} referente ao plano{" "}
-                              <strong>
-                                {
-                                  allPlans.find(
-                                    (p) =>
-                                      p.id ===
-                                      selectedPlan
-                                  )?.name
-                                }{" "}
-                                (
-                                {periodLabel(
-                                  selectedPeriod
-                                )}
-                                )
-                              </strong>
-                              .
-                            </p>
-                          </div>
-                        )}
-
-                        <div className="pt-2 border-t border-border/50 text-[10px] text-muted-foreground">
-                          {change.isImmediate
-                            ? "O upgrade será aplicado imediatamente após a confirmação do pagamento proporcional."
-                            : "A alteração será aplicada automaticamente na próxima data de renovação."}
+                        <div className="pt-2 border-t border-border/50 text-[11px] text-muted-foreground leading-tight">
+                          {scheduled
+                            ? "Sem cobrança agora: o plano atual continua até a renovação, sem devolução do que já foi pago e sem corte de acesso. Na renovação, passa a valer o novo plano/ciclo."
+                            : change.changeKind === "cycle_upgrade"
+                              ? "O ciclo novo começa hoje: você paga o preço dele já com o crédito dos dias não usados abatido, e o próximo vencimento é o indicado acima."
+                              : change.changeKind === "same_cycle_upgrade"
+                                ? "O upgrade vale já após a confirmação do pagamento; você paga só a diferença dos dias restantes e o vencimento não muda."
+                                : "Nenhuma cobrança e nenhuma mudança de vencimento."}
                         </div>
                       </>
                     );
@@ -2120,108 +2027,116 @@ function LimitCard({
   value,
   icon,
   companyId,
+  usage: usageProp = null,
+  percent: percentProp = null,
+  resetsAt = null,
+  fallbackResource = null,
 }: {
   label: string;
+  /** Limite do plano; null/-1 = ilimitado. */
   value: number | null;
   icon?: React.ReactNode;
   companyId?: string;
+  /** Uso vindo da cota única (plan_quota_usage), quando houver. */
+  usage?: number | null;
+  percent?: number | null;
+  resetsAt?: string | null;
+  /**
+   * Recurso para buscar o uso no caminho antigo (check_plan_limit),
+   * só quando a RPC de cotas não respondeu. null = não buscar.
+   */
+  fallbackResource?: string | null;
 }) {
-  const [usage, setUsage] =
-    useState<number | null>(null);
+  const [fetchedUsage, setFetchedUsage] = useState<number | null>(null);
 
   useEffect(() => {
-    if (!companyId) return;
-
-    const fetchUsage =
-      async () => {
-        const labelMap: Record<
-          string,
-          string
-        > = {
-          Mensagens:
-            "chatbot_messages",
-          Funcionários:
-            "employees",
-          Serviços:
-            "services",
-          Chatbots:
-            "chatbots",
-          Instâncias:
-            "whatsapp_instances",
-          Agendamentos:
-            "bookings_month",
-          Integrações:
-            "integrations",
-        };
-
-        const resource =
-          labelMap[label];
-
-        if (!resource) return;
-
-        try {
-          const {
-            data,
-            error,
-          } = await supabase.rpc(
-            "check_plan_limit",
-            {
-              _company_id:
-                companyId,
-              _resource:
-                resource,
-            }
-          );
-
-          if (
-            !error &&
-            data
-          ) {
-            setUsage(
-              (data as any)
-                .current
-            );
-          }
-        } catch (e) {
-          console.error(
-            `Error fetching usage for ${label}:`,
-            e
-          );
+    if (!companyId || !fallbackResource) return;
+    let active = true;
+    (async () => {
+      try {
+        const { data, error } = await supabase.rpc("check_plan_limit", {
+          _company_id: companyId,
+          _resource: fallbackResource,
+        });
+        if (active && !error && data) {
+          setFetchedUsage(Number((data as any).current ?? 0));
         }
-      };
+      } catch (e) {
+        console.error(`Error fetching usage for ${label}:`, e);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [label, companyId, fallbackResource]);
 
-    fetchUsage();
-  }, [label, companyId]);
-
-  const displayValue =
-    value === null ||
-    value === -1 ||
-    value >= 999999
-      ? "Ilimitado"
-      : value;
+  const usage = usageProp ?? fetchedUsage;
+  const unlimited = value === null || value === -1 || value >= 999999;
+  const limit = unlimited ? null : value;
+  const percent =
+    percentProp ??
+    (usage !== null && limit !== null && limit > 0
+      ? (usage / limit) * 100
+      : null);
+  const barColor =
+    percent !== null && percent >= 100
+      ? "bg-destructive"
+      : percent !== null && percent >= 80
+        ? "bg-amber-500"
+        : "bg-green-500";
+  const percentColor =
+    percent !== null && percent >= 100
+      ? "text-destructive"
+      : percent !== null && percent >= 80
+        ? "text-amber-600"
+        : "text-muted-foreground";
 
   return (
-    <div className="flex items-center gap-3 rounded-lg border bg-card p-4 shadow-sm transition-all hover:border-green-500/50">
-      <div className="flex h-10 w-10 items-center justify-center rounded-full bg-green-500/10">
+    <div className="flex items-start gap-3 rounded-lg border bg-card p-4 shadow-sm transition-all hover:border-green-500/50">
+      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-green-500/10">
         {icon}
       </div>
 
-      <div className="flex-1">
-        <div className="flex items-center justify-between mb-1">
-          <p className="text-sm font-medium text-muted-foreground">
+      <div className="flex-1 min-w-0">
+        <div className="flex items-center justify-between gap-2 mb-1">
+          <p className="text-sm font-medium text-muted-foreground truncate">
             {label}
           </p>
-
-          {usage !== null && (
-            <span className="text-[10px] font-bold bg-muted px-1.5 py-0.5 rounded uppercase">
-              Em uso: {usage}
+          {percent !== null && (
+            <span className={`text-xs font-bold ${percentColor}`}>
+              {Math.round(percent)}%
             </span>
           )}
         </div>
 
         <p className="text-xl font-bold">
-          {displayValue}
+          {unlimited ? "Ilimitado" : limit}
         </p>
+
+        {usage !== null && (
+          <p className="text-xs text-muted-foreground mt-0.5">
+            {unlimited
+              ? `${usage} em uso`
+              : `${usage} de ${limit} usados`}
+            {resetsAt ? ` · cota renova em ${formatDate(resetsAt)}` : ""}
+          </p>
+        )}
+
+        {!unlimited && percent !== null && (
+          <div
+            className="mt-2 h-2 w-full overflow-hidden rounded-full bg-muted"
+            role="progressbar"
+            aria-valuenow={Math.round(percent)}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label={`${label}: ${Math.round(percent)}% do limite`}
+          >
+            <div
+              className={`h-full rounded-full transition-all ${barColor}`}
+              style={{ width: `${Math.min(100, Math.max(0, percent))}%` }}
+            />
+          </div>
+        )}
       </div>
     </div>
   );

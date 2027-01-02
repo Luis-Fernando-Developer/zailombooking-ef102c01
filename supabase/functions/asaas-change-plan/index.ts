@@ -1,15 +1,21 @@
 // Edge function: asaas-change-plan
-// Troca de plano da assinatura da plataforma.
-//   - UPGRADE  -> cobrança imediata com PRORAÇÃO (diferença diária x dias
-//                 restantes do ciclo). Se houver cartão tokenizado padrão,
-//                 a cobrança é capturada na hora e o plano é aplicado.
-//                 Caso contrário, gera PIX e o plano é aplicado pelo webhook.
-//   - DOWNGRADE / troca de ciclo -> agendado para o fim do ciclo atual.
+// Troca de plano/ciclo da assinatura da plataforma (preços da tabela):
+//   - same_cycle_upgrade (mesmo ciclo, plano maior): cobra a diferença
+//     proporcional aos dias restantes; vencimento não muda.
+//   - cycle_upgrade (ciclo maior, plano >= atual): cobra o preço cheio
+//     do novo ciclo menos o crédito dos dias não usados do ciclo atual;
+//     o ciclo novo começa no pagamento e vence pagamento + ciclo
+//     (calendário). Ex.: Starter R$79 faltando 15/30 dias -> anual
+//     R$1.579 - R$39,50 de crédito = R$1.539,50.
+//   - scheduled_downgrade (plano/ciclo menor, incl. plano maior com
+//     ciclo menor): agenda para a renovação, sem cobrança/devolução.
+// Cobrança imediata: cartão tokenizado captura na hora; senão PIX e o
+// plano é aplicado pelo webhook (RPC recalcula as datas do paid_at).
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { checkEmployeePermission, permissionDeniedResponse } from "../_shared/employee-permissions.ts";
-import { pauseRecurrenceAndDeleteFuture, reactivateRecurrence } from "../_shared/asaas-recurrence.ts";
+import { pauseRecurrenceAndDeleteFuture, reactivateRecurrence, listSubscriptionPayments, asaasReq } from "../_shared/asaas-recurrence.ts";
 
 async function getGatewayConfig(
   adminClient: any,
@@ -77,6 +83,32 @@ function json(body: unknown, status = 200) {
 
 const PLAN_LEVELS: Record<string, number> = { starter: 1, professional: 2, enterprise: 3 };
 const PERIOD_DAYS: Record<string, number> = { monthly: 30, quarterly: 90, annual: 365 };
+const PERIOD_RANK: Record<string, number> = { monthly: 1, quarterly: 2, annual: 3 };
+const PERIOD_MONTHS: Record<string, number> = { monthly: 1, quarterly: 3, annual: 12 };
+const PERIOD_LABEL: Record<string, string> = { monthly: "mensal", quarterly: "trimestral", annual: "anual" };
+const round2 = (v: number) => Math.round(v * 100) / 100;
+const brl = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+// Soma meses de calendário (31/jan + 1 mês = 28/fev), preservando a hora.
+function addMonthsCalendar(from: Date, months: number): Date {
+  const d = new Date(from.getTime());
+  const day = d.getUTCDate();
+  d.setUTCDate(1);
+  d.setUTCMonth(d.getUTCMonth() + months);
+  const lastDay = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+  d.setUTCDate(Math.min(day, lastDay));
+  return d;
+}
+// Troca de ciclo: cobranca PENDING da recorrencia e do ciclo antigo;
+// exclui no Asaas p/ nao duplicar (vencida nunca e apagada aqui).
+async function deletePendingRecurrenceCharges(key: string, subId: string | null) {
+  if (!key || !subId) return;
+  const payments = await listSubscriptionPayments(key, subId);
+  for (const pay of payments) {
+    if (String(pay.status).toUpperCase() === "PENDING") {
+      await asaasReq(key, `/payments/${pay.id}`, { method: "DELETE" });
+    }
+  }
+}
 const CYCLE: Record<string,string> = { monthly:"MONTHLY", quarterly:"QUARTERLY", annual:"YEARLY" };
 async function asaasCall(key:string,path:string,init:RequestInit={}){
  const sandbox=key.includes("hmlg")||!key.startsWith("$aact_");
@@ -328,14 +360,27 @@ serve(async (req) => {
       Math.ceil((nextBilling.getTime() - now.getTime()) / 86400000),
     );
 
-    const isUpgrade = newLevel > currentLevel;
+    const currentPrice = priceOf(currentPlan, currentPeriod);
     const newPrice = priceOf(newPlan, newPeriod);
+    const cycleDays = PERIOD_DAYS[currentPeriod] || 30;
+    const remainingCalc = Math.min(remainingDays, cycleDays);
+    const usedDays = cycleDays - remainingCalc;
+    // Crédito dos dias não usados do ciclo atual (teto: preço atual).
+    const creditAmount = round2(Math.min(currentPrice, currentPrice * remainingCalc / cycleDays));
 
-    if (!isUpgrade) {
+    const changeKind =
+      PERIOD_RANK[newPeriod] > PERIOD_RANK[currentPeriod] && newLevel >= currentLevel
+        ? "cycle_upgrade"
+        : newPeriod === currentPeriod && newLevel > currentLevel
+          ? "same_cycle_upgrade"
+          : "scheduled_downgrade";
+
+    if (changeKind === "scheduled_downgrade") {
       const pending = {
         plan_id: newPlanId,
         billing_period: newPeriod,
         price: newPrice,
+        change_kind: changeKind,
         effective_at: nextBilling.toISOString(),
         requested_at: now.toISOString(),
       };
@@ -349,36 +394,141 @@ serve(async (req) => {
       return json({
         ok: true,
         immediate: false,
+        change_kind: changeKind,
         change_type: newLevel < currentLevel ? "plan_downgrade" : "cycle_change",
+        amount_due: 0,
+        credit_amount: 0,
+        used_days: usedDays,
+        remaining_days: remainingCalc,
+        new_next_billing_date: nextBilling.toISOString(),
         next_billing_date: nextBilling.toISOString(),
         proration_amount: 0,
       });
     }
 
-    const currentDaily = priceOf(currentPlan, currentPeriod) / (PERIOD_DAYS[currentPeriod] || 30);
-    const newDaily = newPrice / (PERIOD_DAYS[newPeriod] || 30);
-    const prorationRaw = Math.max(0, (newDaily - currentDaily) * remainingDays);
-    const prorationAmount = Math.round(prorationRaw * 100) / 100;
+    // Troca imediata com fatura de assinatura vencida aberta duplicaria
+    // a cobranca / ressuscitaria ciclo nao pago: pagar a vencida antes.
+    const { data: overdueInvoice } = await admin
+      .from("company_invoices")
+      .select("id")
+      .eq("company_id", company.id)
+      .eq("status", "overdue")
+      .or("kind.eq.subscription,kind.is.null")
+      .limit(1)
+      .maybeSingle();
+    if (overdueInvoice) {
+      return json({
+        error: "Você tem uma fatura de assinatura vencida em aberto. Pague a fatura vencida primeiro e depois faça a troca de plano.",
+      }, 409);
+    }
 
-    if (prorationAmount < 1) {
-      await syncAsaasSubscription(ASAAS_API_KEY, sub.asaas_subscription_id, newPrice, newPeriod);
-      await admin
-        .from("company_subscriptions")
-        .update({
-          plan_id: newPlanId,
-          billing_period: newPeriod,
-          original_price: newPrice,
-          pending_plan_change: null,
-          updated_at: now.toISOString(),
-        })
-        .eq("id", sub.id);
+    const isCycleUpgrade = changeKind === "cycle_upgrade";
+    // Ciclo novo comeca no pagamento: vencimento estimado = agora +
+    // ciclo (calendario); a RPC recalcula a partir do paid_at real.
+    const newNextBilling = isCycleUpgrade
+      ? addMonthsCalendar(now, PERIOD_MONTHS[newPeriod])
+      : nextBilling;
+    const amountDue = isCycleUpgrade
+      ? round2(Math.max(0, newPrice - creditAmount))
+      : round2(Math.max(0, (newPrice - currentPrice) * remainingCalc / cycleDays));
+    const description = isCycleUpgrade
+      ? `Troca para ${newPlan.name} ${PERIOD_LABEL[newPeriod]}: ${brl(newPrice)} (preço cheio do novo ciclo) − ${brl(creditAmount)} de crédito de ${remainingCalc} dia(s) não usado(s) do ciclo atual = ${brl(amountDue)}`
+      : `Upgrade para ${newPlan.name}: ${brl(round2(newPrice * remainingCalc / cycleDays))} (novo plano proporcional a ${remainingCalc} dia(s) restantes) − ${brl(creditAmount)} de crédito do plano atual = ${brl(amountDue)}`;
+
+    // Idempotencia: mesma troca ja cobrada e pendente -> devolve a
+    // fatura existente (PIX/link) em vez de criar outra cobranca.
+    if (amountDue >= 1) {
+      const { data: pendingChanges } = await admin
+        .from("company_invoices")
+        .select("*")
+        .eq("company_id", company.id)
+        .eq("kind", "plan_change")
+        .eq("status", "pending")
+        .not("asaas_payment_id", "is", null)
+        .order("created_at", { ascending: false })
+        .limit(20);
+      const existing = (pendingChanges ?? []).find((inv: any) =>
+        inv.metadata?.new_plan_id === newPlanId &&
+        inv.metadata?.billing_period === newPeriod &&
+        Math.abs(Number(inv.amount) - amountDue) < 0.005);
+      if (existing) {
+        return json({
+          ok: true,
+          immediate: true,
+          applied: false,
+          reused: true,
+          change_kind: existing.metadata?.change_kind ?? changeKind,
+          change_type: isCycleUpgrade ? "upgrade_with_cycle_change" : "plan_upgrade",
+          amount_due: amountDue,
+          credit_amount: Number(existing.metadata?.credit_amount ?? creditAmount),
+          used_days: Number(existing.metadata?.used_days ?? usedDays),
+          remaining_days: remainingCalc,
+          proration_amount: amountDue,
+          invoice_id: existing.id,
+          billing_type: existing.billing_type ?? "PIX",
+          invoice_url: existing.invoice_url ?? null,
+          pix_payload: existing.pix_payload ?? null,
+          pix_qr_code: existing.pix_qr_code ?? null,
+          new_next_billing_date: existing.metadata?.new_next_billing_date ?? newNextBilling.toISOString(),
+          next_billing_date: existing.metadata?.new_next_billing_date ?? newNextBilling.toISOString(),
+        });
+      }
+    }
+
+    if (amountDue < 1) {
+      await syncAsaasSubscription(ASAAS_API_KEY, sub.asaas_subscription_id, newPrice, newPeriod,
+        isCycleUpgrade ? newNextBilling.toISOString().slice(0, 10) : undefined);
+      const subUpdate: Record<string, unknown> = {
+        plan_id: newPlanId,
+        billing_period: newPeriod,
+        original_price: newPrice,
+        pending_plan_change: null,
+        updated_at: now.toISOString(),
+      };
+      if (isCycleUpgrade) {
+        const { data: graceDays } = await admin.rpc("plan_grace_days", { _company_id: company.id });
+        const grace = Number(graceDays ?? 2);
+        subUpdate.paid_until = newNextBilling.toISOString();
+        subUpdate.next_billing_date = newNextBilling.toISOString();
+        subUpdate.next_invoice_at = new Date(newNextBilling.getTime() - 5 * 86400000).toISOString();
+        subUpdate.grace_until = new Date(newNextBilling.getTime() + (Number.isFinite(grace) ? grace : 2) * 86400000).toISOString();
+        subUpdate.cycle_start_at = now.toISOString();
+        subUpdate.next_renewal_at = addMonthsCalendar(now, 1).toISOString();
+        subUpdate.last_paid_at = now.toISOString();
+      }
+      const { error: applyErr } = await admin
+        .from("company_subscriptions").update(subUpdate).eq("id", sub.id);
+      if (applyErr) return json({ error: `Falha ao aplicar a troca: ${applyErr.message}` }, 500);
+      // Espelho em companies (plan_id/billing_period existem desde 2095).
+      await admin.from("companies")
+        .update({ plan_id: newPlanId, billing_period: newPeriod }).eq("id", company.id);
+      if (isCycleUpgrade) {
+        // Pendentes do ciclo antigo somem (local e Asaas); vencida nao
+        // existe aqui (bloqueio acima) e nunca e apagada.
+        await admin.from("company_invoices")
+          .update({ status: "cancelled", updated_at: now.toISOString() })
+          .eq("company_id", company.id).eq("status", "pending")
+          .or("kind.eq.subscription,kind.is.null");
+        try {
+          await deletePendingRecurrenceCharges(ASAAS_API_KEY, sub.asaas_subscription_id);
+        } catch (e) {
+          console.warn(`[CHANGE_PLAN][${rid}] excluir pendentes Asaas:`, (e as Error).message);
+        }
+      }
 
       return json({
         ok: true,
         immediate: true,
         applied: true,
-        proration_amount: 0,
-        next_billing_date: nextBilling.toISOString(),
+        change_kind: changeKind,
+        change_type: isCycleUpgrade ? "upgrade_with_cycle_change" : "plan_upgrade",
+        amount_due: amountDue,
+        credit_amount: creditAmount,
+        used_days: usedDays,
+        remaining_days: remainingCalc,
+        proration_amount: amountDue,
+        new_next_billing_date: newNextBilling.toISOString(),
+        next_billing_date: newNextBilling.toISOString(),
       });
     }
 
@@ -390,18 +540,25 @@ serve(async (req) => {
       .from("company_invoices")
       .insert({
         company_id: company.id,
-        amount: prorationAmount,
+        amount: amountDue,
         status: "pending",
         due_date: now.toISOString().slice(0, 10),
-        description: `Upgrade para ${newPlan.name} (proração de ${remainingDays} dia(s))`,
+        description,
         kind: "plan_change",
         billing_period: newPeriod,
         metadata: {
           new_plan_id: newPlanId,
           billing_period: newPeriod,
+          change_kind: changeKind,
+          current_price: currentPrice,
           new_price: newPrice,
-          remaining_days: remainingDays,
+          credit_amount: creditAmount,
+          used_days: usedDays,
+          remaining_days: remainingCalc,
           previous_plan_id: sub.plan_id,
+          previous_billing_period: currentPeriod,
+          // Estimado (pagamento agora); a RPC recalcula do paid_at.
+          new_next_billing_date: newNextBilling.toISOString(),
         },
       })
       .select("*")
@@ -468,7 +625,7 @@ serve(async (req) => {
     const externalReference = `subscription:${invoice.id}:${company.id}`;
     const basePayment = {
       customer: customerId,
-      value: prorationAmount,
+      value: amountDue,
       dueDate: now.toISOString().slice(0, 10),
       description: invoice.description,
       externalReference,
@@ -530,12 +687,25 @@ serve(async (req) => {
     );
 
     if (paidNow) {
-      await admin.rpc("mark_subscription_invoice_paid", {
+      // v2: fatura plan_change nao renova o ciclo (a v1 renovava e
+      // estendia o vencimento por preco de diferenca no cartao).
+      const { error: markErr } = await admin.rpc("mark_subscription_invoice_paid_v2", {
         _asaas_payment_id: payment.id,
         _invoice_id: invoice.id,
+        _paid_at: now.toISOString(),
       });
-      await admin.rpc("apply_paid_plan_change", { _invoice_id: invoice.id });
-      await syncAsaasSubscription(ASAAS_API_KEY, sub.asaas_subscription_id, newPrice, newPeriod);
+      if (markErr) throw new Error(`Falha ao confirmar pagamento da troca: ${markErr.message}`);
+      const { error: applyErr } = await admin.rpc("apply_paid_plan_change", { _invoice_id: invoice.id });
+      if (applyErr) throw new Error(`Pagamento confirmado, mas falha ao aplicar a troca: ${applyErr.message}`);
+      await syncAsaasSubscription(ASAAS_API_KEY, sub.asaas_subscription_id, newPrice, newPeriod,
+        isCycleUpgrade ? newNextBilling.toISOString().slice(0, 10) : undefined);
+      if (isCycleUpgrade) {
+        try {
+          await deletePendingRecurrenceCharges(ASAAS_API_KEY, sub.asaas_subscription_id);
+        } catch (e) {
+          console.warn(`[CHANGE_PLAN][${rid}] excluir pendentes Asaas:`, (e as Error).message);
+        }
+      }
     } else {
       await admin
         .from("company_subscriptions")
@@ -544,6 +714,7 @@ serve(async (req) => {
             plan_id: newPlanId,
             billing_period: newPeriod,
             price: newPrice,
+            change_kind: changeKind,
             awaiting_invoice_id: invoice.id,
             effective_at: null,
             requested_at: now.toISOString(),
@@ -557,15 +728,20 @@ serve(async (req) => {
       ok: true,
       immediate: true,
       applied: paidNow,
-      change_type: currentPeriod !== newPeriod ? "upgrade_with_cycle_change" : "plan_upgrade",
-      proration_amount: prorationAmount,
-      remaining_days: remainingDays,
+      change_kind: changeKind,
+      change_type: isCycleUpgrade ? "upgrade_with_cycle_change" : "plan_upgrade",
+      amount_due: amountDue,
+      credit_amount: creditAmount,
+      used_days: usedDays,
+      proration_amount: amountDue,
+      remaining_days: remainingCalc,
       invoice_id: invoice.id,
       billing_type: usedCard ? "CREDIT_CARD" : "PIX",
       invoice_url: payment?.invoiceUrl ?? null,
       pix_payload: pixPayload,
       pix_qr_code: pixQrCode,
-      next_billing_date: nextBilling.toISOString(),
+      new_next_billing_date: newNextBilling.toISOString(),
+      next_billing_date: newNextBilling.toISOString(),
       environment: isSandbox ? "sandbox" : "production",
     });
   } catch (err) {
